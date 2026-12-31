@@ -406,6 +406,8 @@ struct Entry {
     thread_start: Option<u64>,
     /// Kernel creation state outlives the guest thread's TEB and scheduler entry.
     thread_creation_flags: u32,
+    /// UTF-16 bytes of the thread's description.
+    thread_name: Vec<u8>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -519,6 +521,7 @@ impl Objects {
                 native_name: None,
                 thread_start: None,
                 thread_creation_flags: 0,
+                thread_name: Vec::new(),
             },
         );
         self.next = next;
@@ -638,6 +641,35 @@ impl Objects {
         let entry = self.objs.get(&id)?;
         // Foreign/synthetic thread objects do not acquire invented kernel state.
         entry.thread_start.map(|_| entry.thread_creation_flags)
+    }
+
+    /// ThreadHideFromDebugger, which cannot be cleared again. `false` if the
+    /// thread belongs to no guest process.
+    pub(crate) fn hide_thread(&mut self, id: ObjId) -> bool {
+        match self.objs.get_mut(&id) {
+            Some(entry) if entry.thread_start.is_some() => {
+                entry.thread_creation_flags |= 4;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The description of a guest thread, empty until it is set.
+    pub(crate) fn thread_name(&self, id: ObjId) -> Option<&[u8]> {
+        let entry = self.objs.get(&id)?;
+        entry.thread_start.map(|_| &entry.thread_name[..])
+    }
+
+    /// `false` if the thread belongs to no guest process.
+    pub(crate) fn set_thread_name(&mut self, id: ObjId, name: Vec<u8>) -> bool {
+        match self.objs.get_mut(&id) {
+            Some(entry) if entry.thread_start.is_some() => {
+                entry.thread_name = name;
+                true
+            }
+            _ => false,
+        }
     }
 
     pub(crate) fn create_registry_key(

@@ -666,6 +666,7 @@ fn worker_loop(shared: &SyncState<'_>, tid: u32) {
                 || g.proc.vm.has_code_bitmap()
                 || t.cpu.is_arm64ec());
 
+        let begun = rax_core::timing::tsc();
         let stop = if is_hybrid {
             run_cpu(g.proc, &mut t.cpu, shared.slice_insns)
         } else {
@@ -697,6 +698,7 @@ fn worker_loop(shared: &SyncState<'_>, tid: u32) {
             }
             stop
         };
+        t.cycles += rax_core::timing::tsc().wrapping_sub(begun);
 
         // If a sibling is quiescing right now (e.g. SuspendThread / ExitProcess),
         // park our `Thread` in `Proc.threads` immediately before processing a

@@ -17,6 +17,13 @@ mod teb;
 const BASIC: u32 = 0;
 const WIN32_START: u32 = 9;
 const AM_I_LAST: u32 = 12;
+// PHNT gives the layouts of ThreadCycleTime (two ULONG64: accumulated, current)
+// and ThreadSuspendCount (one ULONG). They have no native capture; checks are in
+// the order of the measured classes.
+const CYCLE_TIME: u32 = 23;
+const SUSPEND_COUNT: u32 = 35;
+/// ThreadNameInformation: a UNICODE_STRING and, right behind it, its text.
+const NAME: u32 = 38;
 // The selected native kernel recognizes class60, newer than retained PHNT;
 // native boundary observations reject classes61,64 and65535.
 const MAX_THREAD_INFO_CLASS: u32 = 61;
@@ -104,10 +111,15 @@ fn query(c: &mut Ctx) -> ApiResult {
         // class9/12 output stores instead reject write protection first.
         return guard_result(c, Err(fault.into()));
     }
+    if class == NAME && c.arch() != WinArch::X86 {
+        return name(c, handle, output, length, returned);
+    }
     let required = match class {
         BASIC => 48,
         WIN32_START => 8,
         AM_I_LAST => 4,
+        CYCLE_TIME if c.arch() != WinArch::X86 => 16,
+        SUSPEND_COUNT if c.arch() != WinArch::X86 => 4,
         _ if class >= MAX_THREAD_INFO_CLASS => {
             return Flow::ret(STATUS_INVALID_INFO_CLASS.into());
         }
@@ -125,6 +137,26 @@ fn query(c: &mut Ctx) -> ApiResult {
             };
             let start = start(c, id)?;
             c.mem().w64(output, start)?;
+        }
+        CYCLE_TIME | SUSPEND_COUNT => {
+            let id = match target(c, handle, class) {
+                Ok(id) => id,
+                Err(status) => return Flow::ret(status.into()),
+            };
+            let thread = if id == c.t.obj {
+                &*c.t
+            } else {
+                c.p.threads
+                    .values()
+                    .find(|thread| thread.obj == id)
+                    .ok_or_else(|| c.unsupported("state of an ended or external thread"))?
+            };
+            if class == SUSPEND_COUNT {
+                c.mem().w32(output, thread.suspend)?;
+            } else {
+                c.mem().w64(output, thread.cycles)?;
+                c.mem().w64(output + 8, rax_core::timing::tsc())?;
+            }
         }
         BASIC => {
             let id = match target(c, handle, class) {
@@ -146,6 +178,34 @@ fn query(c: &mut Ctx) -> ApiResult {
     Flow::ret(0)
 }
 
+/// There is no native capture. A short buffer gives `STATUS_BUFFER_TOO_SMALL`
+/// and the length that is needed, as for other queries of variable size.
+fn name(c: &mut Ctx, handle: u64, output: u64, length: u32, returned: u64) -> ApiResult {
+    const HEADER: u32 = 16;
+    let id = match target(c, handle, NAME) {
+        Ok(id) => id,
+        Err(status) => return Flow::ret(status.into()),
+    };
+    let text =
+        c.p.objects
+            .thread_name(id)
+            .ok_or_else(|| c.unsupported("name of an external thread"))?
+            .to_vec();
+    let required = HEADER + text.len() as u32;
+    if length < required {
+        return_length(c, returned, required)?;
+        return Flow::ret(STATUS_BUFFER_TOO_SMALL.into());
+    }
+    let mut record = [0; HEADER as usize];
+    record[..2].copy_from_slice(&(text.len() as u16).to_le_bytes());
+    record[2..4].copy_from_slice(&(text.len() as u16).to_le_bytes());
+    record[8..].copy_from_slice(&(output + u64::from(HEADER)).to_le_bytes());
+    c.mem().wr(output, &record)?;
+    c.mem().wr(output + u64::from(HEADER), &text)?;
+    return_length(c, returned, required)?;
+    Flow::ret(0)
+}
+
 fn target(c: &Ctx, handle: u64, class: u32) -> Result<ObjId, u32> {
     if handle == c.arch().ptr(CURRENT_THREAD) {
         return Ok(c.t.obj);
@@ -157,7 +217,11 @@ fn target(c: &Ctx, handle: u64, class: u32) -> Result<ObjId, u32> {
     if !matches!(c.p.objects.obj(id), Some(Object::Thread { .. })) {
         return Err(STATUS_OBJECT_TYPE_MISMATCH);
     }
-    let allowed = if class == BASIC { 0x840 } else { 0x40 };
+    let allowed = if matches!(class, BASIC | CYCLE_TIME | NAME) {
+        0x840
+    } else {
+        0x40
+    };
     if c.p.objects.access(handle).unwrap_or(0) & allowed == 0 {
         return Err(STATUS_ACCESS_DENIED);
     }

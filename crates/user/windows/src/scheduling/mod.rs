@@ -242,7 +242,9 @@ impl Scheduler {
                 begin_apcs(p, &mut t, None)
             } else {
                 p.record_thread(tid);
+                let begun = rax_core::timing::tsc();
                 let stop = run_cpu(p, &mut t.cpu, p.cfg.slice_insns.max(1));
+                t.cycles += rax_core::timing::tsc().wrapping_sub(begun);
                 handle_stop(p, &mut t, stop)
             };
             apply_outcome(p, t, outcome, &mut self.last_exit);
@@ -1048,6 +1050,7 @@ mod tests {
             main: false,
             suspend: 0,
             relative_priority: 0,
+            cycles: 0,
             apcs: VecDeque::new(),
             user_alerted: false,
             wait_status: None,

@@ -1,10 +1,15 @@
 //! Measured ThreadSchedulerSharedDataSlot (57), native24 B / WoW64 12 B.
+//! ThreadBasePriority (3) and ThreadHideFromDebugger (17) follow the Wine
+//! conformance test
+//! `docs/specifications/windows/native-processor-features/wine-info.c`.
+//! ThreadNameInformation (38) has the PHNT layout and no reference test.
 use super::query::{guard_result, probe_write};
 use crate::arch::WinArch;
 use crate::hle::{ApiResult, Ctx, Flow};
 use crate::memory::Mem;
 use crate::nt::status::*;
-use crate::objects::Object;
+use crate::objects::{ObjId, Object};
+use crate::process::thread::ThreadState;
 
 pub(super) fn information(c: &mut Ctx) -> ApiResult {
     let result = checked(c);
@@ -12,6 +17,15 @@ pub(super) fn information(c: &mut Ctx) -> ApiResult {
 }
 fn checked(c: &mut Ctx) -> ApiResult {
     let (handle, class, input, length) = (c.ptr(0)?, c.u32(1)?, c.ptr(2)?, c.u32(3)?);
+    if class == 3 && c.arch() != WinArch::X86 {
+        return base_priority(c, handle, input, length);
+    }
+    if class == 38 && c.arch() != WinArch::X86 {
+        return name(c, handle, input, length);
+    }
+    if class == 17 {
+        return hide(c, handle, length);
+    }
     if class != 57 {
         return Err(c.unsupported(format!("NtSetInformationThread class {class}")));
     }
@@ -49,6 +63,93 @@ fn checked(c: &mut Ctx) -> ApiResult {
         c.mem().wr(input + 16, &data[16..24])?;
     }
     Flow::ret(status.into())
+}
+/// The record is a UNICODE_STRING.
+fn name(c: &mut Ctx, handle: u64, input: u64, length: u32) -> ApiResult {
+    if length != 16 {
+        return Flow::ret(STATUS_INFO_LENGTH_MISMATCH.into());
+    }
+    if input % 4 != 0 {
+        return Flow::ret(STATUS_DATATYPE_MISALIGNMENT.into());
+    }
+    let bytes = c.mem().u16(input)?;
+    if bytes % 2 != 0 {
+        return Flow::ret(STATUS_INVALID_PARAMETER.into());
+    }
+    let mut text = vec![0; bytes.into()];
+    let buffer = c.mem().u64(input + 8)?;
+    c.mem().rd(buffer, &mut text)?;
+    let id = match target(c, handle, 0x420) {
+        Ok(id) => id,
+        Err(status) => return Flow::ret(status.into()),
+    };
+    if !c.p.objects.set_thread_name(id, text) {
+        return Err(c.unsupported("name of an external thread"));
+    }
+    Flow::ret(STATUS_SUCCESS.into())
+}
+/// The increment that `SetThreadPriority` passes on, with the same values. The
+/// real-time values need a priority class that the guest process cannot have.
+fn base_priority(c: &mut Ctx, handle: u64, input: u64, length: u32) -> ApiResult {
+    if length != 4 {
+        return Flow::ret(STATUS_INFO_LENGTH_MISMATCH.into());
+    }
+    if input % 4 != 0 {
+        return Flow::ret(STATUS_DATATYPE_MISALIGNMENT.into());
+    }
+    let priority = c.mem().u32(input)? as i32;
+    if !matches!(priority, -15 | -2..=2 | 15) {
+        return Flow::ret(STATUS_INVALID_PARAMETER.into());
+    }
+    let id = match target(c, handle, 0x20) {
+        Ok(id) => id,
+        Err(status) => return Flow::ret(status.into()),
+    };
+    let thread = if id == c.t.obj {
+        Some(&mut *c.t)
+    } else {
+        c.p.threads.values_mut().find(|thread| thread.obj == id)
+    };
+    match thread {
+        Some(thread) if !matches!(thread.state, ThreadState::Exited(_)) => {
+            thread.relative_priority = priority;
+            Flow::ret(STATUS_SUCCESS.into())
+        }
+        _ => Err(c.unsupported("base priority of an ended or external thread")),
+    }
+}
+/// The class has no input record. The guest has no debugger to hide from, so
+/// the flag is only what `NtQueryInformationThread` reports.
+fn hide(c: &mut Ctx, handle: u64, length: u32) -> ApiResult {
+    if length != 0 {
+        return Flow::ret(STATUS_INFO_LENGTH_MISMATCH.into());
+    }
+    let id = match target(c, handle, 0x20) {
+        Ok(id) => id,
+        Err(status) => return Flow::ret(status.into()),
+    };
+    if !c.p.objects.hide_thread(id) {
+        return Err(c.unsupported("thread hidden state belongs to an external process"));
+    }
+    Flow::ret(STATUS_SUCCESS.into())
+}
+/// The thread of a handle that has one of the rights in `allowed`:
+/// THREAD_SET_INFORMATION (0x20), THREAD_SET_LIMITED_INFORMATION (0x400).
+fn target(c: &Ctx, handle: u64, allowed: u32) -> Result<ObjId, u32> {
+    if handle == c.arch().ptr(u64::MAX - 1) {
+        return Ok(c.t.obj);
+    }
+    if handle == c.arch().ptr(u64::MAX) {
+        return Err(STATUS_OBJECT_TYPE_MISMATCH);
+    }
+    let id = c.p.objects.id(handle).ok_or(STATUS_INVALID_HANDLE)?;
+    if !matches!(c.p.objects.obj(id), Some(Object::Thread { .. })) {
+        return Err(STATUS_OBJECT_TYPE_MISMATCH);
+    }
+    if c.p.objects.access(handle).unwrap_or(0) & allowed == 0 {
+        return Err(STATUS_ACCESS_DENIED);
+    }
+    Ok(id)
 }
 fn apply(
     c: &mut Ctx,

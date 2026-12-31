@@ -9,6 +9,8 @@ mod boundary;
 
 mod hidden;
 
+mod hide;
+
 mod teb;
 
 fn call(p: &mut Proc, t: &mut Thread, args: [u64; 5]) -> u32 {

@@ -127,6 +127,9 @@ pub struct Thread {
     pub main: bool,
     /// Suspend count.
     pub suspend: u32,
+    /// Time stamp counter ticks that passed while the thread ran. When guest
+    /// threads run in parallel, this includes the ticks of the others.
+    pub(crate) cycles: u64,
     /// Win32 relative priority for the cooperative guest thread.
     pub(crate) relative_priority: i32,
     /// Queued user APCs in delivery order.
@@ -540,6 +543,7 @@ fn create_inner(
             main,
             suspend: 0,
             relative_priority: 0,
+            cycles: 0,
             apcs: VecDeque::new(),
             user_alerted: false,
             wait_status: None,
