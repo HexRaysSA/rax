@@ -494,7 +494,7 @@ impl MemoryDomain {
         domain
     }
 
-    /// What [`DeviceMemory`], [`write_from_device`] and [`write_scatter`] store.
+    /// What [`DeviceMemory`], [`write_from_device`] and `write_scatter` store.
     pub fn device_journal(&self) -> &DeviceJournal {
         &self.device_journal
     }
@@ -1090,7 +1090,7 @@ pub fn write(memory: &GuestMemoryMmap, address: u64, bytes: &[u8]) -> Result<(),
     MemoryDomain::for_memory(memory).write(memory, address, bytes)
 }
 
-/// [`write`] for a device or for a service of the platform, see
+/// [`write()`] for a device or for a service of the platform, see
 /// [`MemoryDomain::write_from_device`].
 pub fn write_from_device(
     memory: &GuestMemoryMmap,

@@ -2,7 +2,8 @@
 //!
 //! - Each live guest thread (`tid`) executes guest instructions off-lock on
 //!   its own `"rax-darwin-{tid}"` OS thread against the lock-free
-//!   [`AddressSpace`], pinned with [`EpochDomain`] and assigned a virtual CPU
+//!   [`AddressSpace`](rax_user_core::mm::AddressSpace), pinned with
+//!   [`EpochDomain`](rax_core::sync::ebr::EpochDomain) and assigned a virtual CPU
 //!   slot via [`CpuSlotAllocator`].
 //! - Syscalls, Mach traps, MIG servers, exceptions, signals, `ulock`, and
 //!   `psynch` acquire the process mutex briefly and notify sleeping sibling

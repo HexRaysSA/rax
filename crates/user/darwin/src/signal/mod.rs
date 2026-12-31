@@ -1172,7 +1172,7 @@ pub fn ux_exception(abi: crate::abi::DarwinAbi, exception: i32, code: i64) -> Si
 }
 
 /// The signal a machine exception raises when no exception port takes
-/// it (before the stack-overflow correction of [`raise_exception`]).
+/// it (before the stack-overflow correction of [`raise_mach`]).
 pub fn exception_signal(abi: crate::abi::DarwinAbi, e: &Exception) -> Signal {
     let (exception, code, _) = mach_exception(e, 0);
     ux_exception(abi, exception, code)

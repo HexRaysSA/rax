@@ -1,8 +1,8 @@
-//! Self-contained RISC-V architecture interpreter.
+//! Self-contained RISC-V architecture engine.
 //!
 //! This module provides a foundational, spec-faithful software interpreter for
-//! the RISC-V instruction set, structured to parallel [`crate::isa::arm`]. It is
-//! intentionally decoupled from the VMM/backend layer so that it can be driven
+//! the RISC-V instruction set, with native execution in builds with `smir-jit`.
+//! It is structured to parallel [`crate::isa::arm`]. It is intentionally decoupled from the VMM/backend layer so that it can be driven
 //! directly by unit tests and the differential oracle in
 //! `tests/suites/differential/riscv/scalar.rs`
 //! (which checks every instruction against `qemu-riscv64`).
@@ -20,9 +20,12 @@
 //! - **Zicsr / Zifencei** — control/status registers and instruction-fence
 //! - **Zba / Zbb / Zbc / Zbs** — bit-manipulation
 //!
+//! Harts can also have the vector (V), hypervisor (H), half-precision (Zfh) and
+//! scalar cryptography extensions.
+//!
 //! # Design
 //!
-//! [`decode`] turns raw bytes into a fully-resolved [`Insn`]; [`cpu::RiscVCpu`]
+//! [`decode()`] turns raw bytes into a fully-resolved [`Insn`]; [`cpu::RiscVCpu`]
 //! holds architectural state ([`x`](cpu::RiscVCpu) registers, FP registers,
 //! CSRs, PC) and executes one decoded instruction per [`step`](cpu::RiscVCpu::step).
 //! Memory is abstracted by the [`Memory`] trait, with [`FlatMemory`] as the

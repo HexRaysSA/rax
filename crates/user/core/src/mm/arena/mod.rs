@@ -276,7 +276,7 @@ impl FrameArena {
     }
 
     /// Returns `frames` to the pool. When parallel reader threads are active on
-    /// this arena's [`EpochDomain`], recycling is deferred until every pinned
+    /// this arena's [`EpochDomain`](rax_core::sync::EpochDomain), recycling is deferred until every pinned
     /// reader passes a quiescent point.
     pub fn free_all(&self, frames: Vec<u64>) {
         debug_assert!(

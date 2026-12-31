@@ -210,7 +210,7 @@ impl X86_64Vcpu {
     }
 
     /// Reset architectural CPU state to power-on defaults, preserving the
-    /// attached guest memory. Mirrors the field initialisation in [`new`] for
+    /// attached guest memory. Mirrors the field initialisation in [`Self::new`] for
     /// every architectural and cache field touched by execution.
     pub fn reset_state(&mut self) {
         self.apic_base = identity::initial_apic_base(self.id);

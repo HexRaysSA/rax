@@ -1,10 +1,10 @@
 //! Bounded asynchronous host I/O worker pool for DMA-capable devices
 //! (NVMe, AHCI, Virtio block/net, etc.).
 //!
-//! In [`ThreadingMode::Parallel`] / wall-clock SMP mode, blocking host file
+//! In [`ThreadingMode::Parallel`](rax_core::guest::ThreadingMode::Parallel) / wall-clock SMP mode, blocking host file
 //! I/O (`pread`/`pwrite`/`fsync`) and DMA transfers can be offloaded to a
 //! bounded pool of `"rax-io-{i}"` worker threads so vCPU threads never stall
-//! on host storage latency. In [`ThreadingMode::Deterministic`] mode (or when
+//! on host storage latency. In [`ThreadingMode::Deterministic`](rax_core::guest::ThreadingMode::Deterministic) mode (or when
 //! `io_threads == 0`), [`AsyncIoPool::sync`] executes every job inline on the
 //! submitting thread so execution order remains 100% deterministic.
 //!

@@ -3,7 +3,7 @@
 //! On a decode-cache MISS the big `execute` opcode match still runs once (to
 //! produce the result for the current instruction); alongside it we resolve the
 //! instruction's handler to a uniform-signature function pointer and stash it in
-//! the [`DecodeCacheEntry`]. On a subsequent HIT the stored pointer is called
+//! the [`DecodeCacheEntry`](crate::cpu::DecodeCacheEntry). On a subsequent HIT the stored pointer is called
 //! directly, skipping the `execute` match and the two-byte / escape call chain.
 //!
 //! The mapping here MIRRORS `dispatch/legacy.rs::execute` exactly (same opcode

@@ -1,13 +1,15 @@
 //! Host-parallel 1:1 OS-thread execution engine for [`LinuxProcess`].
 //!
-//! When [`UserThreadingMode::Parallel`] or [`UserThreadingMode::Auto`] runs a
-//! Linux process with more than one live guest thread, each guest TID executes
-//! on its own OS thread (`"rax-linux-{tid}"`) inside a scoped thread pool:
+//! When [`Parallel`](rax_user_core::sched::UserThreadingMode::Parallel) or
+//! [`Auto`](rax_user_core::sched::UserThreadingMode::Auto) threading runs a Linux
+//! process with more than one live guest thread, each guest TID executes on its
+//! own OS thread (`"rax-linux-{tid}"`) inside a scoped thread pool:
 //!
 //! - **Hot guest execution**: runs completely off-lock against the lock-free
-//!   [`AddressSpace`] page table, atomic RAM operations, per-thread EBR epoch
-//!   pin ([`EpochDomain`]), and lock-free virtual `cpu_id`/`mm_cid` slot
-//!   ([`CpuSlotAllocator`]).
+//!   [`AddressSpace`](rax_user_core::mm::AddressSpace) page table, atomic RAM
+//!   operations, per-thread EBR epoch pin
+//!   ([`EpochDomain`](rax_core::sync::ebr::EpochDomain)), and lock-free virtual
+//!   `cpu_id`/`mm_cid` slot ([`CpuSlotAllocator`]).
 //! - **Kernel trap / syscall boundary**: acquires the process kernel mutex
 //!   briefly to dispatch system calls, signals, `rseq` updates, and thread
 //!   lifecycle transitions; releases it immediately before returning to user

@@ -17,7 +17,7 @@
 //! |---|---|
 //! | this one | the table and the calls without a module of their own |
 //! | [`arm`] | ARM EABI's calls that differ from i386's, and those past the table |
-//! | [`file`] | split and 32-bit offsets, `_llseek`, `fcntl`'s locks |
+//! | [`mod@file`] | split and 32-bit offsets, `_llseek`, `fcntl`'s locks |
 //! | [`ipc`] | the `ipc` multiplexer and System V IPC's 32-bit structures |
 //! | [`net`] | the `socketcall` multiplexer |
 //! | [`resource`] | resource limits and CPU masks |

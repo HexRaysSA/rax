@@ -4,7 +4,7 @@
 //! named files. A closed namespace keeps nameless backing handles. Attaches are the kernel's: each mapping (VMA) of a segment counts
 //! one (`shm_open`, `shm_close`), a fork copies them, `munmap`, `execve`,
 //! and exit drop them. A process publishes how many mappings of each
-//! segment it has after the calls that change its mappings ([`sync`]);
+//! segment it has after the calls that change its mappings ([`publish`]);
 //! `shm_nattch` is the sum over processes still alive, so a process killed
 //! before it could publish its exit stops counting once it is gone. A
 //! segment marked for removal (`SHM_DEST`, its key made private) goes when

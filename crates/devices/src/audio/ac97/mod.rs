@@ -38,7 +38,7 @@
 //!   and CR (Control, 8-bit, including the channel Reset bit). Plus Global
 //!   Control (0x2C) and Global Status (0x30).
 //!
-//! * **Buffer Descriptor List state machine for PCM Out**: [`Self::run_pcm_out`]
+//! * **Buffer Descriptor List state machine for PCM Out**: [`Ac97::run_pcm_out`]
 //!   reads 8-byte buffer descriptors from guest memory (via the [`Mem`]
 //!   abstraction shared with the e1000/virtio models), starting at `CIV`,
 //!   "plays" each buffer up to `LVI`, advances `CIV`/`PIV`, and on a descriptor
@@ -56,7 +56,7 @@
 //!   not acted upon).
 //! * Interrupt *delivery*: the model computes whether a channel interrupt is
 //!   pending (status bits gated by the per-channel interrupt-enable control
-//!   bits) and exposes it via [`Self::interrupt_pending`]; wiring it to a PIC /
+//!   bits) and exposes it via [`Ac97::interrupt_pending`]; wiring it to a PIC /
 //!   PCI interrupt line is left to the integration layer, matching e1000.
 //! * The PCM In and Mic In capture engines have a full register model but no
 //!   data-producing state machine (there is no host capture source); only PCM
@@ -716,10 +716,9 @@ impl Ac97 {
 
     // ---- PIO port decode --------------------------------------------------
 
-    /// Construct an [`Ac97Pio`] wrapper that decodes the contiguous I/O port
-    /// range starting at `nam_base` (NAM, 256 bytes) immediately followed by
-    /// `nabm_base` (NABM, 64 bytes). When the two BARs are not contiguous, use
-    /// two separate [`Ac97PioWindow`]s sharing the device.
+    /// Construct an [`Ac97Pio`] wrapper that decodes the I/O port ranges at
+    /// `nam_base` (NAM, 256 bytes) and `nabm_base` (NABM, 64 bytes). The two
+    /// ranges need not be contiguous.
     pub fn pio(nam_base: u16, nabm_base: u16) -> Ac97Pio {
         Ac97Pio {
             dev: Ac97::new(),
@@ -737,12 +736,11 @@ impl Ac97 {
 /// two I/O windows (NAM and NABM) by base port.
 ///
 /// Codec (NAM) registers are 16-bit; the bus dispatches byte-by-byte, so word
-/// reads/writes arrive as two consecutive single-byte accesses. To present
-/// coherent 16-bit semantics (the mute/reset/RO logic must see the whole word),
-/// byte writes to a register are buffered: the low byte is latched and the
-/// 16-bit register update is applied when the high byte arrives. Reads return
-/// the appropriate byte of the current register value, which is consistent for
-/// both byte and word reads.
+/// reads/writes arrive as two consecutive single-byte accesses. A byte write
+/// replaces that byte of the current register value and applies the result as a
+/// 16-bit write, so the mute/reset/RO logic sees a whole word. Reads return the
+/// appropriate byte of the current register value, which is consistent for both
+/// byte and word reads.
 pub struct Ac97Pio {
     dev: Ac97,
     nam_base: u16,

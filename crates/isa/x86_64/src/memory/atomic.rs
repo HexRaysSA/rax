@@ -4,8 +4,9 @@
 //! All aligned RAM atomics use real hardware atomics via [`atomic_ram`] with
 //! `Ordering::SeqCst`. Unaligned, cross-cache-line, or cross-page locked
 //! operations use [`atomic_ram::lock_split_stripes`] in ascending stripe order.
-//! Every write notifies [`MemoryDomain`] (exclusive monitors & write watches)
-//! and [`CodePageDirectory`] (cross-vCPU SMC invalidation).
+//! Every write notifies [`MemoryDomain`](reservations::MemoryDomain) (exclusive
+//! monitors & write watches) and
+//! [`CodePageDirectory`](rax_memory::code_pages::CodePageDirectory) (cross-vCPU SMC invalidation).
 
 use super::{AccessType, Mmu};
 use rax_core::error::{MemoryAccessKind, Result};

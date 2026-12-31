@@ -19,7 +19,7 @@ pub(in super::super) fn jit_strict_host_enabled() -> bool {
 ///
 /// A load of a segment register or of a descriptor table does not end the region
 /// otherwise. Native code outside of 64-bit mode depends on descriptors through
-/// these words of [`GuestRegs`] only, and reads each of them again where it
+/// these words of [`GuestRegs`](rax_smir::abi::x86_64::GuestRegs) only, and reads each of them again where it
 /// needs it:
 ///
 /// - `ds_base`, `es_base`, `ss_base`, `fs_base` and `gs_base` for the address of

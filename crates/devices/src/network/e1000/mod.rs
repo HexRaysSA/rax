@@ -27,7 +27,7 @@
 //!   (honouring the EOP bit), writes back the descriptor done status, and pushes
 //!   each completed frame onto an output queue. The transmit-descriptor-done
 //!   interrupt cause (`TXDW`) is raised in `ICR`.
-//! * RX path: [`Self::receive_frame`] injects an externally supplied frame into
+//! * RX path: [`E1000::receive_frame`] injects an externally supplied frame into
 //!   the next free RX descriptor, copies it into the guest buffer via [`Mem`],
 //!   writes back the descriptor length / status (DD | EOP), advances `RDH`, and
 //!   raises the `RXT0` interrupt cause.
@@ -38,7 +38,7 @@
 //!
 //! * Actual MSI/MSI-X / legacy line interrupt delivery to an interrupt
 //!   controller: this model only computes the pending-interrupt condition and
-//!   exposes it via [`Self::interrupt_pending`]. Wiring it to the VMM's IRQ line
+//!   exposes it via [`E1000::interrupt_pending`]. Wiring it to the VMM's IRQ line
 //!   is left to the integration layer.
 //! * Hardware checksum/segmentation offload: TCP/IP context descriptors are
 //!   parsed and skipped, but no checksum insertion or TSO is performed.

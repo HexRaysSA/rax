@@ -93,8 +93,9 @@ pub(in super::super) fn native_rflags(gr: &rax_smir::abi::x86_64::GuestRegs) -> 
     )
 }
 
-/// Thread-safe handle to the currently active stack-allocated [`GuestRegs`]
-/// frame while a native x86-64 JIT region is executing on the owning thread.
+/// Thread-safe handle to the currently active stack-allocated
+/// [`GuestRegs`](rax_smir::abi::x86_64::GuestRegs) frame while a native x86-64
+/// JIT region is executing on the owning thread.
 ///
 /// The pointer is non-null ONLY during synchronous execution of
 /// `ExecMem::run_ptr` inside `jit_run_region_native_with_budget` and is always
@@ -629,11 +630,11 @@ impl X86_64Vcpu {
 
     /// Determine the architectural JIT lifting mode for the current vCPU state.
     ///
-    /// - 64-bit mode (`CS.L = 1`): [`X86LiftMode::Mode64`].
+    /// - 64-bit mode (`CS.L = 1`): `X86LiftMode::Mode64`.
     /// - 32-bit default mode (`!CS.L`, `CS.DB = 1`, protected, compatibility, or
-    ///   32-bit unreal/real mode): [`X86LiftMode::Mode32`].
+    ///   32-bit unreal/real mode): `X86LiftMode::Mode32`.
     /// - 16-bit default mode (`!CS.L`, `!CS.DB`, 16-bit real, virtual-8086 or
-    ///   16-bit protected mode): [`X86LiftMode::Mode16`].
+    ///   16-bit protected mode): `X86LiftMode::Mode16`.
     ///
     /// Matches real x86 hardware and `decode/mod.rs` (`default_16bit = !cs.db`):
     /// default operand/address size follows the hidden `CS.D` bit regardless of

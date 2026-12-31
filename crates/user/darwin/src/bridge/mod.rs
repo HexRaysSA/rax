@@ -6,10 +6,10 @@
 //! the native program. The bridge lets the guest reach them. A host send
 //! or send-once right the emulator holds appears in the guest as a proxy
 //! port ([`KObject::Proxy`]); a message the guest sends to a proxy is sent
-//! on the host ([`translate::forward`]), its rights translated. A guest
+//! on the host (`translate::forward`), its rights translated. A guest
 //! port the guest gives a host service a right to is exported: the host
 //! sees a receive right of the emulator's, whose messages [`pump`] receives
-//! and queues on the guest port ([`translate::to_guest`]).
+//! and queues on the guest port (`translate::to_guest`).
 //!
 //! The process's bootstrap port is the host's (the task's bootstrap special
 //! port, and its first registered port, as launchd registers it). The
