@@ -136,10 +136,13 @@ impl Region {
     /// Whether the exit to [`NEXT`] looks for the next region itself. The lowerer
     /// ignores a request to chain on a host without LAHF.
     fn has_links(self) -> bool {
-        host_supports_lahf_lm()
-            && self.chaining
-            && self.counting
-            && self.vectors != Vectors::Outside
+        let is_open = match self.vectors {
+            Vectors::Unused => true,
+            Vectors::Outside => false,
+            // On Windows, the code that enters the region does it for this one, too.
+            Vectors::Frame => cfg!(not(windows)),
+        };
+        host_supports_lahf_lm() && self.chaining && self.counting && is_open
     }
 }
 
