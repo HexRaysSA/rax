@@ -79,9 +79,9 @@ established by the focused and complete local suites.
 
 | ID | Assumption | Dependent result | Stress test / falsification probe | Status |
 |---|---|---|---|---|
-| V1 | A reused proof identifies the same compressed image and declarations | Cached admission | Alter the last frame, digest or size after a successful verification; restore must reject before writing the first region | Local controls confirmed; native155 valid-file continuation confirmed |
-| V2 | Capture encoders represent the chunks that supplied their digests | Constructor proof | Complete wire roundtrip, imported verification and byte-exact restore of multiple regions | Local controls confirmed; native155 valid-file continuation confirmed |
-| V3 | Partial visits cannot certify unvisited data | Failure handling | Fail the first callback with a bad final-region digest, then require ordinary verification to reject it | Local controls confirmed; native155 valid-file continuation confirmed |
+| V1 | A reused proof identifies the same compressed image and declarations | Cached admission | Alter the last frame, digest or size after a successful verification; restore must reject before writing the first region | Local controls confirmed; native 155 valid-file continuation confirmed |
+| V2 | Capture encoders represent the chunks that supplied their digests | Constructor proof | Complete wire roundtrip, imported verification and byte-exact restore of multiple regions | Local controls confirmed; native 155 valid-file continuation confirmed |
+| V3 | Partial visits cannot certify unvisited data | Failure handling | Fail the first callback with a bad final-region digest, then require ordinary verification to reject it | Local controls confirmed; native 155 valid-file continuation confirmed |
 
 High impact: the wider original backend/private/in-flight, SMP, A32-FP and
 HVF requirements remain open.

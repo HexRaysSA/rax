@@ -127,7 +127,8 @@ rollback or retry executed commands.
 active, interrupt-enabled CQs with unacknowledged entries and INTMS bit 0.
 Acknowledgement or masking deasserts it; unmasking a pending CQ reasserts it.
 `clear_interrupt()` retains its callable signature and does not acknowledge
-guest entries. Native IRQ routing and MSI/MSI-X delivery are separate work.
+guest entries. The PC routes this level to
+IRQ 11. MSI/MSI-X delivery is separate work.
 
 Controller Reset clears represented CC, CSTS, INTMS and internal queue state,
 retaining AQA, ASQ, ACQ and namespace bytes. It abandons stalled work; re-enable
@@ -195,9 +196,8 @@ Figure 161 specifies 0x101. QEMU returns current values for reserved selectors
 24 commands. The comparator verifies these exact differences separately from
 all other completion fields; its result does not claim full CQE equivalence.
 
-Native NVMe hardware, full machine/PCI routing, queue arbitration, remaining
-features and commands, storage images and complete checkpoint/media/private
-state remain pending. Device-local source tests and QEMU guests do not close
+Native NVMe hardware, queue arbitration, and the remaining features and commands
+remain pending. Device-local source tests and QEMU guests do not close
 those integration requirements.
 
 ## Optional NVM command data paths
@@ -275,7 +275,6 @@ metadata faults and the advertised fields. The unchanged parent fails all
 17 new cases and its independent command completions fail in all 16 guests.
 The seventeen backend/storage owners execute in both explicit CI selections.
 
-Queue arbitration, remaining feature identifiers, other optional NVM commands,
-full PCI routing, storage-image durability and complete checkpoint/private/media
-state remain separate work. The commands above are implemented, not represented
+Queue arbitration, the remaining feature identifiers and other optional NVM
+commands remain separate work. The commands above are implemented, not represented
 by successful stubs.

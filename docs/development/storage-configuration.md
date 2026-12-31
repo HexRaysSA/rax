@@ -71,7 +71,8 @@ hashes the image. Total resident data includes RAM and all loaded images.
 
 Configuration schema 2 in the tagged version-8 container records attachment
 metadata. Checkpoints of KVM machines use the same payload under
-[schema 3](checkpoint-format.md#framing). The decoder separately supports the
+[schema 3](checkpoint-format.md#framing). Those of `--bios` machines append the
+firmware settings to it, under schema 4. The decoder separately supports the
 prior schema 1 and original untagged version-8 layout; it never guesses appended
 fields. Old schema-1 files default to no images, while preserving their PCI flag. Old untagged files retain
 the original absent-PCI default. Image lengths/budgets/topology are validated

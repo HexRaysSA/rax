@@ -79,8 +79,8 @@ multiplication and end calculations are checked against capacity. Read-only
 writes return IOERR without modifying media.
 
 GET_ID fills exactly 20 bytes, including NUL padding, and can span writable
-buffers. Flush completes against the current in-memory media; persistent host
-storage and durable flush are outside this implementation. Unknown commands
+buffers. Flush synchronizes the file of a `read-write` image and
+returns IOERR if the host fails. Other media have nothing to synchronize. Unknown commands
 return UNSUPP. Discard and Write Zeroes use the range contracts below.
 
 ## Executable evidence
