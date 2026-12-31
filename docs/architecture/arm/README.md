@@ -66,7 +66,7 @@ cortex_m
 cortex_r
 ```
 
-`--arch` uses the same names, except for `cortex-m` and `cortex-r`. No CPU implements `armv8a32` and `cortex_r`. Both are accepted, but a virtual machine that selects one ends with `Unsupported architecture`.
+`--arch` uses the same names, except for `cortex-m` and `cortex-r`. No CPU implements `armv8a32` and `cortex_r`. Both are accepted, but a virtual machine that selects one ends with an error: without a device tree because `--dtb` is missing, otherwise with `Unsupported architecture`.
 
 TOML additionally exposes profile selectors. Only `aarch32_isa` changes the emulated CPU, and only it has a command-line option, [`--aarch32-isa`](../../reference/command-line.md#32-bit-arm-controls). `aarch64_isa`, `cortexm_isa` and `cortexr_isa` are accepted and saved in checkpoints, but currently have no effect. On the software backend, AArch64 virtual machines always use the ARMv8.0-A feature set, and Cortex-M virtual machines always use a Cortex-M4 (ARMv7E-M).
 
@@ -235,16 +235,16 @@ The interpreter's default FP implementation exposes these feature registers:
 
 | Register | Value | Implemented feature declaration |
 | --- | --- | --- |
-| MVFR0 | `0x10110222` | Single/double precision and32 D registers; no FP traps or short vectors |
+| MVFR0 | `0x10110222` | Single/double precision and 32 D registers; no FP traps or short vectors |
 | MVFR1 | `0x13211111` | Scalar and Advanced SIMD half-precision conversion/data processing, plus fused multiply-accumulate |
 | MVFR2 | `0x43` | Scalar selection, directed conversion, round-to-integral and number min/max; corresponding Advanced SIMD operations |
 | ID_ISAR6 | `0x100` | FHM half-to-single fused multiply-add/subtract only |
 
 `Armv7Cpu::new()` creates an FP-enabled software context with both FPEXC.EN
 and CPACR permissions enabled. A standalone `Cp15State::new()` retains reset
-CPACR permissions0. Guest CPACR.cp10 changes are enforced before FP instruction
-effects:0 denies access,1 permits privileged access,3 permits full access, and
-reserved2 takes the selected Undefined policy. Failed predicates skip the access
+CPACR permissions 0. Guest CPACR.cp10 changes are enforced before FP instruction
+effects: 0 denies access, 1 permits privileged access, 3 permits full access, and
+the reserved value 2 takes the selected Undefined policy. Failed predicates skip the access
 check. The selected modern FP profile does not use cp11 as a second permission.
 
 These declarations describe the implemented FP feature set and do not identify
@@ -313,7 +313,7 @@ The AArch32 engines of the [C API](../../../capi/README.md) and the vCPUs of its
 
 The [Cortex-M CPU model](../../../crates/isa/arm/src/cortex_m/mod.rs) has variants from the Cortex-M0 (ARMv6-M) to the Cortex-M85 (ARMv8.1-M). `rax` always starts a Cortex-M4 (ARMv7E-M). The model includes the NVIC, SysTick, and SCB. It executes integer and DSP instructions up to ARMv7E-M. No variant has the Floating-point Extension, the ARMv8-M additions, or MPU enforcement.
 
-Cortex-R has selectors and a machine definition, but no CPU. `rax --arch cortex-r` ends with `Unsupported architecture: CortexR`.
+Cortex-R has selectors and a machine definition, but no CPU. `rax --arch cortex-r` asks for `--dtb`, and with a device tree it ends with `Unsupported architecture: CortexR`.
 
 Board support must be documented independently. A generic Cortex-M profile does not create peripherals, firmware layout, flash, or board-specific reset state by itself.
 
@@ -370,7 +370,7 @@ codesign -s - -f --entitlements tools/build/macos/rax.entitlements target/releas
 
 The entitlement must be applied to the binary that is actually executed, after rebuilding.
 
-`--trace` and `--profile` record x86-64 guests only, so neither HVF nor the software backend traces or profiles an AArch64 machine. HVF also cannot take snapshots at instruction counts. The [backend capability matrix](../../operations/observability.md#backend-capability-matrix) lists what each backend provides.
+`--trace` and `--profile` record x86-64 guests only, so neither HVF nor the software backend traces or profiles an AArch64 machine. The software backend can [record its instructions](../../operations/observability.md#execution-recordings) with `--record`, and HVF cannot. HVF also cannot take snapshots at instruction counts. The [backend capability matrix](../../operations/observability.md#backend-capability-matrix) lists what each backend provides.
 
 ## Differential verification
 
@@ -393,7 +393,7 @@ The native EL0 harness cannot exercise privileged system state as though it were
 
 AArch64 has lifters for scalar integer, control-flow, scalar floating-point, and a growing NEON surface. AArch64 native lowering is also a host backend for SMIR. Live paths currently include:
 
-- x86 guest regions lowered to AArch64 under conservative admission;
+- x86 guest regions lowered to AArch64, with every instruction except `HLT`;
 - AArch64 guest regions executed natively on AArch64 and x86-64 hosts, promoted automatically by the software vCPU and by `rax-user`;
 - [A32 and Thumb regions](#native-execution-of-a32-and-thumb-code) of 32-bit programs in `rax-user` and of the 32-bit Arm boards in `rax` on x86-64 and AArch64 hosts;
 - [Cortex-M regions](#native-execution-of-cortex-m-code) on x86-64 and AArch64 hosts;

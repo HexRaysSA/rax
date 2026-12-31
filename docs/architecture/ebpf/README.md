@@ -51,7 +51,8 @@ With the `smir-jit` feature, x86-64 and AArch64 hosts run every dialect and byte
 - `run_bounded` executes at most the given number of instructions. It returns `None` when all of them ran, and another call continues there;
 - `stats` counts native and interpreted instructions, accesses through callbacks, compilations and invalidations.
 
-`EbpfVcpu::run` uses it. `EbpfVcpu::step`, `EbpfCpu::run` and `EbpfCpu::step` always interpret.
+`EbpfVcpu::run` uses it. `EbpfVcpu::step_insn`, `EbpfCpu::run` and `EbpfCpu::step`
+always interpret.
 
 A program runs in the interpreter for its first 1000 instructions. `EbpfLifter` then lifts the function at the program counter together with its callees, and the [lowerer](../../../crates/smir/src/lower/cross/ebpf/) of the host compiles them. R0–R10 stay in host registers. A guest call pushes an `EbpfCallFrame` and is a host call. After 4096 nested calls, native code returns to the runtime and enters again, so deep recursion needs little host stack. A register call (`CALLX`) finds its target in a table of 1024 entries. The [state layout](../../../crates/smir/src/abi/ebpf/mod.rs) lists what the code shares with the runtime.
 
@@ -66,7 +67,7 @@ A program runs in the interpreter for its first 1000 instructions. `EbpfLifter` 
 | Atomics | Host atomics on shared RAM and ordinary loads and stores on private memory, with the byte order of the program. |
 | Helper calls | Registered handlers are Rust functions of the program that embeds the CPU. They run through a callback, and native code continues after it. These calls are the only instructions that need one: `CALL` with a static helper or syscall in every dialect, and with a BTF identifier in RFC 9669. An unregistered helper leaves with `EbpfExit::Syscall` or `EbpfExit::BtfHelper`. |
 | Start of a run | Each `run_bounded` compares the memory layout, the helpers and the configuration with those of the run before, and keeps the state of native code if nothing has changed. |
-| Changed code | Each `run_bounded` compares the program bytes with those that were compiled. A store to compiled instructions repeats the comparison. On shared RAM it is also repeated after helper calls and after at most 2^16 native instructions, because other handles and threads can write to the RAM. For a program with 4,107 instructions, it costs about 0.09 ns per instruction on an Apple Silicon host, also there with x86-64 code under Rosetta. |
+| Changed code | Each `run_bounded` compares the program bytes with those that were compiled. A store to compiled instructions repeats the comparison. Each change discards the code and doubles the number of instructions that the interpreter runs before the next compilation, up to 2^20. On shared RAM it is also repeated after helper calls and after at most 2^16 native instructions, because other handles and threads can write to the RAM. For a program with 4,107 instructions, it costs about 0.09 ns per instruction on an Apple Silicon host, also there with x86-64 code under Rosetta. |
 | Instructions that cannot execute | An unreadable slot, a malformed encoding or an unbound pseudo-load leaves native code before it runs, and the interpreter raises the trap. |
 | Failed compilations | When a function does not compile, for example because the host provides no more executable memory, the interpreter runs the next 2^20 instructions before native code runs or compiles again. |
 
@@ -157,7 +158,8 @@ See [the conformance record](verification-2026-10-16.md).
 Primary specifications and reference sources are stored under [`docs/specifications/ebpf/`](../../specifications/ebpf/PROVENANCE.md).
 
 RFC decoding rejects nonzero unused fields. SBPF decoding preserves the reference
-interpreter's ignored-field behavior. Calls preserve r6-r9 and r10; V0 advances r10
+interpreter's ignored-field behavior. Calls preserve r6-r9 and r10. In RFC 9669
+programs a call moves r10 down by one frame; V0 advances r10
 by one frame plus an optional gap, V1/V2 leave adjustment to the program, and V3/V4
 advance by one contiguous frame. Manual-frame initial r10 defaults to the top of
 `stack_frame_size * max_call_depth` backing bytes and may be set explicitly when

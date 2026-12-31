@@ -38,7 +38,7 @@ The source tree reflects those boundaries:
 | `crates/backend/emulator/src/` | Software `VCpu` adapters and board runtimes |
 | `crates/devices/core/src/` | I/O buses, PCI, storage media and device checkpoint encoding |
 | `crates/devices/src/` | Device models and platform re-exports |
-| `crates/devices/pc/src/` | Local APIC, I/O APIC and HPET |
+| `crates/devices/pc/src/` | Local APIC, I/O APIC, HPET and PIIX4 power management |
 | `crates/devices/arm/src/` | GICv3, PL011 and Samsung S3C64xx |
 | `crates/vm/src/` | Configuration, backend creation, runtime coordination and checkpoints |
 | `crates/smir/` | Cross-ISA IR, lifting, interpretation, optimization, and native lowering |
@@ -78,11 +78,11 @@ Architecture names describe a CPU family. They do not imply that every family ha
 
 | Architecture family | Software execution | Hardware-assisted execution | Established machine-level use |
 |---|---:|---:|---|
-| x86-64 | yes | KVM on Linux x86-64 hosts; HVF on Intel macOS | direct Linux boot, PC devices, real-mode and ISO boot |
+| x86-64 | yes | KVM on Linux x86-64 hosts; HVF on Intel macOS | direct Linux boot, PC devices, real-mode and ISO boot, [PC firmware](machines.md#x86-real-firmware-pc-machine---bios) such as SeaBIOS with `--bios` on the software backend |
 | AArch64 | yes | HVF on Apple Silicon | generated-DTB Linux virtual machine |
 | AArch32 / Thumb | yes | no | Armv7 device-tree path and selected SoC profiles; the [bundled ARMv6 Linux image](machines.md#32-bit-arm-paths) reaches a BusyBox shell on the S3C64xx board |
 | Cortex-M | yes | no | microcontroller/profile-specific execution and platform work |
-| Cortex-R | no; a run ends with `Unsupported architecture: CortexR` | no | none |
+| Cortex-R | no; a run ends with an error, `Unsupported architecture: CortexR` if there is a device tree | no | none |
 | Hexagon | yes | no | bare-metal ELF and [Comet HVM Linux](hexagon/README.md#booting-comet-linux) |
 | RV64 | yes | no | bare-metal ELF and [Linux through OpenSBI](riscv/README.md#linux-through-opensbi) |
 
@@ -97,6 +97,8 @@ header and uses the software CPU adapters without machine or device construction
 The software backend owns the architectural step loop. Its behavior is inspectable because decode and execute occur in-process. What it exposes depends on the guest:
 
 - instruction tracing and profiling record x86-64 guests only;
+- [execution recordings](../operations/observability.md#execution-recordings)
+  (`--record`) store the executed instructions of every guest;
 - GDB single-step and breakpoints work for x86-64 and Hexagon guests;
 - instruction-count snapshots and software MMUs also serve other guests;
 - x86-64, AArch64, RISC-V, Hexagon and some 32-bit Arm guests can run [native SMIR code](smir.md#guests-and-hosts).

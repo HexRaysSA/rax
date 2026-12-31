@@ -10,12 +10,12 @@ That breadth does not make every x86 instruction, machine configuration, or back
 
 | Path | Host requirement | Guest use | Observability |
 |---|---|---|---|
-| `--arch x86-64 --backend emulator` | supported 64-bit Unix host | direct Linux boot, bare machine work, legacy ISO path, real-firmware PC (`--bios`, e.g. SeaBIOS) | interpreter trace, GDB, profiling, instruction-count snapshots, optional JIT |
+| `--arch x86-64 --backend emulator` | supported 64-bit Unix host | direct Linux boot, bare machine work, legacy ISO path, real-firmware PC (`--bios`, e.g. SeaBIOS) | interpreter trace, [execution recordings](../../operations/observability.md#execution-recordings), GDB, profiling, instruction-count snapshots, optional JIT |
 | `--arch x86-64 --backend kvm` | Linux/x86-64 with usable `/dev/kvm` | Linux and KVM-backed machine execution | hardware exits and device events; not per-instruction interpreter observation |
 | `--arch x86-64 --backend hvf` | supported macOS/x86 host and HVF build | hardware-assisted x86 guest path | backend-dependent; not the software step loop |
-| x86 guest through SMIR on x86-64 host | `smir-jit`, supported Unix host | eligible hot regions | `RAX_JIT_LOG=1` prints each promotion and its result; `RAX_JIT_VERIFY=1` verifies regions; `RAX_JIT_STATS=1` counts native, handed-over and interpreted instructions |
+| x86 guest through SMIR on x86-64 host | `smir-jit`, Unix or Windows host | eligible hot regions | `RAX_JIT_LOG=1` prints each promotion and its result; `RAX_JIT_VERIFY=1` verifies regions; `RAX_JIT_STATS=1` counts native, handed-over and interpreted instructions |
 | x86 guest through SMIR on AArch64 host | `smir-jit`, AArch64 host | hot regions of any instructions except `HLT` | `RAX_JIT_LOG=1` prints each promotion and its result; `RAX_JIT_VERIFY=1` verifies regions; `RAX_JIT_STATS=1` counts native, handed-over and interpreted instructions |
-| `rax-user PROGRAM` | Linux or macOS | Linux x86-64 ELF; partial ELF32 i386 compatibility | syscall logging and guest `ptrace` |
+| `rax-user PROGRAM` | Linux or macOS; also Windows for PE programs | Linux x86-64 ELF; partial ELF32 i386 compatibility; x64 and x86 Windows PE; x86-64 Mach-O on macOS | syscall logging, `--trace`, `--mem-trace`, `--record`, `--gdb` and guest `ptrace` |
 
 The machine runtime schedules online vCPUs according to the
 [threading and clock settings](../../reference/command-line.md#scheduling-and-time).

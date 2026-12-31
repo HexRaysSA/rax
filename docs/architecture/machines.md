@@ -137,7 +137,8 @@ a 16550-compatible MMIO UART, CLINT and PLIC. By default it uses the guest
 `ECALL` convention for host shutdown and reports `EBREAK` as a debugger exit.
 Select `RAX_MACHINE=riscv-virt` to run firmware with architectural synchronous
 trap delivery. Firmware can shut down the VM by storing 1 at its ELF `tohost`
-symbol.
+symbol, or by storing `0x5555` in the SiFive test device at `0x10_0000`, as
+OpenSBI does. A reset command to this device raises an access fault.
 The machine supports bare-metal firmware within its implemented privileged
 and device profiles. [Platform and checkpoint details](../development/riscv-clint/README.md#synchronous-traps-in-the-virt-firmware-profile)
 
@@ -179,7 +180,7 @@ It does not add devices or vCPUs.
 
 ## Kernel command lines
 
-Built-in defaults are architecture-specific. The x86 default is serial oriented and disables several timing/mitigation features that complicate the controlled software-boot path. The AArch64 default selects PL011 and earlycon at the implemented UART address.
+Built-in defaults are architecture-specific. The x86 default is serial oriented, turns off KASLR and tickless mode, and selects the TSC as a reliable clock source. It does not turn off CPU mitigations; the command line of `run.sh` does. The AArch64 default selects PL011 and earlycon at the implemented UART address.
 
 `run.sh` provides its own maintained x86 command line. If a custom kernel stalls, first reproduce with the helper’s default before removing or adding options.
 

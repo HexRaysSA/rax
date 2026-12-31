@@ -12,7 +12,7 @@ reader and writer used by controllers.
 | Module | Models |
 |---|---|
 | `audio` | AC'97 |
-| `bus`, `pci` | Re-exports of the [device core](../../crates/devices/core/src/) |
+| `bus`, `pc_firmware`, `pci` | Re-exports of the [device core](../../crates/devices/core/src/) |
 | `checkpoint` | Bounded decoding for saved device state |
 | `display` | VGA registers, palette, VBE DISPI, and 16 MiB linear framebuffer (wired as `00:02.0` StdVGA in `--bios` mode, without a host window) |
 | `dma` | 8237 DMA controllers |
@@ -20,6 +20,7 @@ reader and writer used by controllers.
 | `input` | 8042 keyboard and mouse controller |
 | `interrupt` | PIC, PLIC, PL190 VIC, and re-exports of the APICs and the [Arm GICv3](../../crates/devices/arm/src/gic/) |
 | `network` | E1000 |
+| `power` | Re-export of the PIIX4 ACPI power-management controller |
 | `register` | Access faults and address checks of the CLINT and PLIC |
 | `serial` | 16550 UART, debug port, Hexagon console addresses and the PL011 re-export |
 | `soc` | Integrator, Versatile, S5L8900, QSC6270 and PC system control, and re-exports of the [S3C64xx](../../crates/devices/arm/src/s3c64xx.rs) and Hexagon subsystem |
@@ -106,7 +107,11 @@ The serial console is interrupt-driven in the documented path so host keyboard i
 
 The source contains a PCI host bridge with configuration access, BAR assignment/routing, and an MMIO aperture. The aggregate `--pci-devices` option (or `pci_devices = true`) attaches the optional device set for the supported PC path. `--nvme-image` and `--ahci-image` attach a raw disk image and turn the same set on.
 
-A Linux guest needs a kernel with `CONFIG_PCI` to use these devices. The bundled x86-64 image has no PCI support. The ACPI tables do not describe a PCI root bridge, so a kernel with ACPI finds the devices only with `pci=noacpi` on its command line.
+A Linux guest needs a kernel with
+`CONFIG_PCI` to use these devices. The bundled x86-64 image has no PCI support.
+The ACPI tables for a directly loaded kernel do not describe a PCI root bridge, so
+a kernel with ACPI finds the devices only with `pci=noacpi` on its command line.
+The tables of `--bios` mode describe the bridge.
 
 | Class | Model | Current documented milestone |
 |---|---|---|

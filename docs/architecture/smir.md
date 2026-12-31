@@ -330,7 +330,7 @@ The [Cortex-M region compiler](../../crates/isa/arm/src/cortex_m/jit/mod.rs) has
 
 ## AArch32 and Thumb regions
 
-`rax-user`, the 32-bit Arm boards and the C API share one [region runtime](../../crates/isa/arm/src/aarch32/jit/mod.rs) for A32 and Thumb code. The [region compiler](../../crates/smir/src/lower/cross/arm/aarch32/region/mod.rs) turns each decoded instruction into an operation of its own region form, not into SMIR operations, and has one emitter for each host. A region is the code reachable from its entry through fallthrough and direct branches in the same instruction set, at most 256 instructions in 48 blocks. It does not include called functions, but the code after a call belongs to it.
+`rax-user`, the 32-bit Arm boards and the C API share one [region runtime](../../crates/isa/arm/src/aarch32/jit/mod.rs) for A32 and Thumb code. The [region compiler](../../crates/smir/src/lower/cross/arm/aarch32/region/mod.rs) turns each decoded instruction into an operation of its own region form, not into SMIR operations, and has one emitter for each host. A region is the code reachable from its entry through fallthrough and direct branches in the same instruction set, and gets no further block once it has 192 instructions or 48 blocks. It does not include called functions, but the code after a call belongs to it.
 
 An address becomes a region after 8 arrivals. Nothing refuses a region: each instruction runs in one of these ways:
 
@@ -420,8 +420,8 @@ instruction counting and precise exits. A guest boundary charges the instruction
 exhaustion is the fatal `EbpfTrap::ExceededMaxInstructions`, distinct from the interpreter's
 resumable `InsnLimit` slice) and then validates the fetch exactly as `EbpfCpu` does. A jump out of
 `EbpfConfig::text_range` traps at the jump, also after an optimization level has joined its target
-block. Only a jump of distance 0 in the last slot of the text traps one instruction later than on
-`EbpfCpu`, because the IR does not tell it from falling through. A reachable
+block. The guest boundary marks an unconditional jump, so this also holds for a jump to
+the next slot. A reachable
 instruction that cannot be lifted ends its block with `TrapKind::Ebpf(EbpfTrap)`, which raises
 the direct CPU's trap only when executed; guest memory faults likewise surface as
 `EbpfTrap::MemoryFault` with the effective address, width, and direction. `ebpf_diff` replays
@@ -502,7 +502,7 @@ No single layer proves the whole pipeline. The strongest bug report names the gu
 
 - Native coverage is partial and guest/host-specific.
 - x86 on AArch64 calls the functions of the interpreter for most system instructions and for the other instructions that the [section above](#x86-guest-on-aarch64-host) names.
-- RISC-V machines with several harts, x86 guests on AArch64 hosts with several running vCPUs or threads, and 32-bit Arm vCPUs and threads that share memory have no live verification.
+- AArch64, Cortex-M and RISC-V machines with several vCPUs or harts, AArch64 and RV64 programs with several threads, x86 guests on AArch64 hosts with several running vCPUs or threads, and 32-bit Arm vCPUs and threads that share memory have no live verification.
 - Hexagon vCPUs that run on the same memory at the same time have no live verification. The threads of one Monitor core take turns and have it.
 - Block-to-block chaining is bounded. On x86-64 hosts, x86 guests chain regions until 65536 instructions have run, and at most 128 regions if native code cannot continue directly. A loop goes on for up to 262144 instructions and looks for a request of another thread every 4096. AArch64, 32-bit Arm, RISC-V and Hexagon guests on both hosts, and x86 guests on AArch64 hosts, chain regions until their instruction budget ends.
 - A 32-bit Arm board with a diagnostic of single instructions switched on interprets everything.
