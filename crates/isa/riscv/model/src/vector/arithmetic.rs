@@ -1382,6 +1382,24 @@ impl VectorUnit<'_> {
             }
             Op::Vcompress => {
                 // Pack vs2 elements whose vs1 mask bit is set into the low lanes of vd.
+                // vcompress.vm is unmasked (vm=1), non-restartable (vstart=0), requires
+                // LMUL-aligned vd/vs2 groups, and forbids vd overlapping vs2 or vs1 (RVV 3.4.2 / 16.5).
+                let emul: u8 = match self.vtype & 0x7 {
+                    1 => 2,
+                    2 => 4,
+                    3 => 8,
+                    _ => 1,
+                };
+                let overlaps = |a: u8, an: u8, b: u8, bn: u8| a < b + bn && b < a + an;
+                if !vm
+                    || vstart != 0
+                    || !vd.is_multiple_of(emul)
+                    || !vs2.is_multiple_of(emul)
+                    || overlaps(vd, emul, vs2, emul)
+                    || overlaps(vd, emul, insn.rs1, 1)
+                {
+                    return Err(Trap::illegal(insn.raw));
+                }
                 let eb = self.sew_bytes();
                 let mask = Self::sew_mask(eb);
                 let mut out = 0;
