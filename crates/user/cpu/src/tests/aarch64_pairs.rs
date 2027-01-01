@@ -94,6 +94,13 @@ const PAIRS: [Pair; 9] = [
     },
 ];
 
+/// Whether the thread that stores and the one that loads have native code.
+#[cfg(feature = "smir-jit")]
+const NATIVE_THREADS: [(bool, bool); 4] =
+    [(true, true), (true, false), (false, true), (false, false)];
+#[cfg(not(feature = "smir-jit"))]
+const NATIVE_THREADS: [(bool, bool); 1] = [(false, false)];
+
 fn thread(space: &AddressSpace, pc: u64, address: u64, native: bool) -> A64UserCpu {
     let config = AArch64Config {
         features: ArmFeatures::armv8_4_base() | ArmFeatures::RCPC3,
@@ -101,7 +108,10 @@ fn thread(space: &AddressSpace, pc: u64, address: u64, native: bool) -> A64UserC
     };
     let mut cpu = A64UserCpu::with_config(space, config);
     let core = cpu.core_mut();
+    #[cfg(feature = "smir-jit")]
     core.set_jit_enabled(native);
+    #[cfg(not(feature = "smir-jit"))]
+    assert!(!native, "this build has no native code");
     core.set_pc(pc);
     core.set_x(1, address);
     cpu
@@ -179,9 +189,7 @@ fn compare_registers_of_stores() {
         let shared = space(&words(&[&writer[..], &reader].concat()));
         let reader_pc = CODE + 4 * writer.len() as u64;
         for &offset in pair.offsets {
-            for (writes_natively, reads_natively) in
-                [(true, true), (true, false), (false, true), (false, false)]
-            {
+            for (writes_natively, reads_natively) in NATIVE_THREADS {
                 let address = DATA + 0x40 + offset;
                 shared.write(DATA + 0x40, &[0; 32]).unwrap();
                 let mut writer = thread(&shared, CODE, address, writes_natively);
