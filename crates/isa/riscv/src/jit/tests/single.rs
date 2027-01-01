@@ -199,7 +199,7 @@ fn jit_executes_hlvx_wu_on_rv32_at_o0_and_o2() {
 fn jit_leaves_predecoded_illegal_compressed_encodings_to_the_interpreter() {
     let full = Isa::rv64gc();
     let cases = [
-        ("C.LUI rd=x0", config(Xlen::Rv64, full), 0x6005),
+        ("C.LUI nzimm=0", config(Xlen::Rv64, full), 0x6001),
         ("C.ADDIW rd=x0", config(Xlen::Rv64, full), 0x2005),
         ("RV32 C.SLLI shamt[5]=1", config(Xlen::Rv32, full), 0x1402),
         (

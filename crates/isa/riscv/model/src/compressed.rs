@@ -262,7 +262,8 @@ fn decode_q1(h: u16, funct3: u32, rv64: bool, isa: &Isa) -> Insn {
             } else {
                 // C.LUI -> lui rd, nzimm (value already sign-extended << 12)
                 let v = (bit(h, 12) << 17) | (bits(h, 6, 2) << 12);
-                if v == 0 || rd == 0 {
+                // Nonzero C.LUI with rd=x0 is a HINT.
+                if v == 0 {
                     return ill(h);
                 }
                 mk(Op::Lui, rd, 0, 0, sext(v, 18), h)
@@ -608,6 +609,15 @@ mod tests {
         assert_eq!(i.rd, 10);
         assert_eq!(i.rs1, 0);
         assert_eq!(i.imm, -1);
+    }
+
+    #[test]
+    fn c_lui_rd0_hint() {
+        let hint = dec(0x6005);
+        assert_eq!(hint.op, Op::Lui);
+        assert_eq!(hint.rd, 0);
+        assert_eq!(hint.imm, 0x1000);
+        assert_eq!(dec(0x6001).op, Op::Illegal);
     }
 
     #[test]
