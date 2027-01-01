@@ -68,7 +68,23 @@ fn now(clock: HostClock) -> Timespec {
     Timespec { sec, nsec }
 }
 
-fn closed_cpu_clock(c: &Ctx<'_>, id: i32) -> Result<Option<Timespec>, Errno> {
+// PROF and VIRT expose ticks. SCHED and the two POSIX CPU clocks expose ns.
+fn cpu_clock_resolution(id: i32) -> u64 {
+    if id < 0 && id & 3 < 2 {
+        #[cfg(target_os = "linux")]
+        {
+            host::cpu_tick_ns()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            COARSE_RESOLUTION_NS as u64
+        }
+    } else {
+        1
+    }
+}
+
+fn guest_cpu_clock(c: &Ctx<'_>, id: i32) -> Result<Option<Timespec>, Errno> {
     let (usage, user_only) = match id {
         clk::PROCESS_CPUTIME_ID => (c.p.cpu_usage, false),
         clk::THREAD_CPUTIME_ID => (c.t.cpu_usage, false),
@@ -88,6 +104,8 @@ fn closed_cpu_clock(c: &Ctx<'_>, id: i32) -> Result<Option<Timespec>, Errno> {
         _ => return Ok(None),
     };
     let ns = usage.nanos(user_only);
+    let quantum = cpu_clock_resolution(id);
+    let ns = ns - ns % quantum;
     Ok(Some(Timespec {
         sec: (ns / 1_000_000_000) as i64,
         nsec: (ns % 1_000_000_000) as i64,
@@ -96,8 +114,8 @@ fn closed_cpu_clock(c: &Ctx<'_>, id: i32) -> Result<Option<Timespec>, Errno> {
 
 /// `clock_gettime`.
 pub fn clock_gettime(c: &mut Ctx<'_>, id: i32, tp: u64) -> SysResult {
-    if !c.p.config.host_services
-        && let Some(cpu) = closed_cpu_clock(c, id)?
+    if (id < 0 || !c.p.config.host_services)
+        && let Some(cpu) = guest_cpu_clock(c, id)?
     {
         c.put_timespec(tp, cpu)?;
         return Ok(0);
@@ -113,14 +131,16 @@ pub fn clock_gettime(c: &mut Ctx<'_>, id: i32, tp: u64) -> SysResult {
 
 /// `clock_getres`.
 pub fn clock_getres(c: &mut Ctx<'_>, id: i32, res: u64) -> SysResult {
-    let coarse = if !c.p.config.host_services && id < 0 {
+    let coarse = if id < 0 {
         cpu_clock_found(c, id)?;
         false
     } else {
         host_clock(c, id)?.1
     };
     if res != 0 {
-        let ns = if coarse {
+        let ns = if id < 0 {
+            cpu_clock_resolution(id) as i64
+        } else if coarse {
             COARSE_RESOLUTION_NS
         } else {
             // hrtimer resolution is 1 ns whenever high-resolution timers
