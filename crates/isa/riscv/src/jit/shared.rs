@@ -8,6 +8,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
+use rax_smir::hash::FastHashSet;
+
 use super::region::{Code, Variant};
 use super::source::CodeReader;
 
@@ -31,9 +33,11 @@ impl Store {
             *self = Self::default();
         }
         let known = self.regions.entry(code.entry_pc).or_default();
-        let is_known = known
-            .iter()
-            .any(|known| known.variant == code.variant && known.source == code.source);
+        let is_known = known.iter().any(|known| {
+            known.variant == code.variant
+                && known.compared_pages == code.compared_pages
+                && known.source == code.source
+        });
         if is_known {
             return;
         }
@@ -56,14 +60,20 @@ fn store() -> MutexGuard<'static, Store> {
         .unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Code for `variant` at `pc` whose instructions are the ones in memory.
-pub(super) fn find(variant: &Variant, reader: &mut CodeReader<'_>, pc: u64) -> Option<Arc<Code>> {
+/// Code for `variant` at `pc` whose instructions are the ones in memory. None of the
+/// accesses in `scattered` looks at its last page first.
+pub(super) fn find(
+    variant: &Variant,
+    scattered: &FastHashSet<u64>,
+    reader: &mut CodeReader<'_>,
+    pc: u64,
+) -> Option<Arc<Code>> {
     let candidates: Vec<_> = store()
         .regions
         .get(&pc)?
         .iter()
         .rev()
-        .filter(|code| code.variant.covers(variant))
+        .filter(|code| code.variant.covers(variant) && !code.compared_pages.has_any(scattered))
         .cloned()
         .collect();
     // Reading guest memory can take other locks.

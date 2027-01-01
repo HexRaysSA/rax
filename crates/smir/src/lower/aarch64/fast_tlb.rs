@@ -15,6 +15,8 @@
 //! Any disabled TLB pointer (`0`), page-crossing access, MMIO/code-page/RO miss,
 //! or TLB tag mismatch jumps cleanly to a deferred cold slow path emitted at the
 //! tail of `lower_function`, which runs the exact MMU-translated helper callout.
+//! In a linked region, a large access looks for its second page before that; see
+//! `page_crossings`.
 //!
 //! Accesses that lie close together share a probe in linked regions; see
 //! `shared_probes`. In a memory with allocation tags, an access that misses looks at
@@ -27,6 +29,7 @@ use crate::lower::LowerError;
 use super::fast_atomic::CompareAndSwap;
 use super::host::InterpretedAccess;
 use super::linked::{Scratches, TemporaryHome};
+use super::page_crossings::{PageLookup, SplitAccess};
 use super::recent_pages::RecentMiss;
 use super::shared_probes::HostAddress;
 use super::state_regs::A64OperandBacking;
@@ -106,6 +109,8 @@ pub(super) struct FastTlbProbe {
     pub(super) shared: Option<HostAddress>,
     /// The probe only looked at one page.
     pub(super) recent: Option<RecentMiss>,
+    /// The probe looked at the table, and its access can cross a page.
+    pub(super) lookup: Option<PageLookup>,
 }
 
 impl FastTlbProbe {
@@ -169,6 +174,8 @@ pub(super) struct DeferredA64MemSlowPath {
     shared: Option<HostAddress>,
     /// The rest of the probe, which precedes the slow path.
     recent: Option<RecentMiss>,
+    /// The lookup that missed, if a second page is worth another one.
+    lookup: Option<PageLookup>,
 }
 
 #[derive(Clone, Copy)]
@@ -216,6 +223,14 @@ impl Aarch64Lowerer {
             None => Self::gpr_arm_or_x86(vreg)
                 .ok()
                 .filter(|&register| register < 31),
+        }
+    }
+
+    /// The register that a store of `vreg` can name, which is XZR for zero.
+    pub(super) fn stored_register(&self, vreg: VReg) -> Option<u8> {
+        match vreg {
+            VReg::Imm(0) => Some(31),
+            _ => self.host_register(vreg),
         }
     }
 
@@ -493,7 +508,7 @@ impl Aarch64Lowerer {
         Ok(true)
     }
 
-    /// The register that holds the value of `src` to store: its host register,
+    /// The register that holds the value of `src` to store: its host register, XZR,
     /// or `scratch`. `stack_bytes` are on the host stack.
     pub(super) fn emit_stored_register(
         &mut self,
@@ -501,7 +516,7 @@ impl Aarch64Lowerer {
         src: VReg,
         stack_bytes: u32,
     ) -> Result<u8, LowerError> {
-        if let Some(register) = self.host_register(src) {
+        if let Some(register) = self.stored_register(src) {
             return Ok(register);
         }
         self.emit_fetch_stored(scratch, src, stack_bytes)?;
@@ -554,6 +569,8 @@ impl Aarch64Lowerer {
         self.finish_inline_access(guest_pc, addr, probe.branch_sites, probe.scratches, access);
         if let Some(last) = self.deferred_mem_slow_paths.last_mut() {
             last.shared = probe.shared;
+            let missed = probe.recent.as_ref().map(|miss| miss.lookup.clone());
+            last.lookup = probe.lookup.or(missed).filter(PageLookup::can_cross);
             last.recent = probe.recent;
         }
     }
@@ -581,6 +598,7 @@ impl Aarch64Lowerer {
             access,
             shared: None,
             recent: None,
+            lookup: None,
         });
     }
 
@@ -649,7 +667,10 @@ impl Aarch64Lowerer {
         {
             return Ok(probe);
         }
-        self.emit_fast_tlb_probe_in(guest_pc, table_offset, addr, operands, bytes, false)
+        let mut probe =
+            self.emit_fast_tlb_probe_in(guest_pc, table_offset, addr, operands, bytes, false)?;
+        probe.lookup = self.completed_lookup(&probe, table_offset, addr, bytes);
+        Ok(probe)
     }
 
     /// Save three scratch registers, form the guest address, and probe the fast
@@ -818,6 +839,7 @@ impl Aarch64Lowerer {
             branch_sites: slow_sites,
             shared: None,
             recent: None,
+            lookup: None,
         })
     }
 
@@ -856,11 +878,20 @@ impl Aarch64Lowerer {
                 };
                 self.code.patch_i32(site_off, word as i32);
             }
+            self.set_current_temporaries(item.temporaries);
+            self.block_pc = item.block_pc;
+            if let Some(lookup) = &item.lookup {
+                // The lookup of a run is for more than the pair.
+                let split = item.shared.is_none().then_some(SplitAccess {
+                    access: item.access,
+                    scratches: &item.scratches,
+                    end: item.resume_pos,
+                });
+                self.emit_lookup_of_two_pages(lookup, split)?;
+            }
             // Restore the saved fast-path scratch registers before entering the exact
             // helper-backed slow path (which spills full guest state cleanly).
             self.emit_saved_scratches(&item.scratches);
-            self.set_current_temporaries(item.temporaries);
-            self.block_pc = item.block_pc;
             if let Some(shared) = item.shared {
                 self.emit_access_alone(item.guest_pc, &item.addr, item.access, shared)?;
             } else {

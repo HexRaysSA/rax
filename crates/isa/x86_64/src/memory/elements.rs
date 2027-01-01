@@ -4,6 +4,7 @@
 //! stays in its page. This makes them once for all elements in the page.
 
 use super::{AccessType, Mmu};
+use rax_memory::ordering::HostOrdering;
 use rax_state::snapshot::SystemRegisters;
 
 const PAGE_SIZE: u64 = 0x1000;
@@ -68,10 +69,7 @@ impl Mmu {
         until_equal: bool,
         sregs: &SystemRegisters,
     ) -> Option<ComparedElements> {
-        if self.observes_accesses()
-            || self.protection.is_implicit()
-            || (self.flat.is_none() && self.user_tables.is_some())
-        {
+        if self.needs_each_access() {
             return None;
         }
         let mut count = limit.min(order.elements_in_page(address));
@@ -89,17 +87,48 @@ impl Mmu {
         let right = self.first_element(address, order, count, sregs)?;
         let size = isize::from(order.size as i8);
         let step = if order.forward { size } else { -size };
+        // The bytes of a word have no order if it lies in two cache lines.
+        let has_words = order.forward && self.host_ordering() == HostOrdering::Relaxed;
         // SAFETY: `first_element` guarantees that `count` elements with this
         // distance are readable RAM of the guest at each pointer.
         Some(unsafe {
             match order.size {
-                1 => compare::<1>(left, value, right, step, count, until_equal),
-                2 => compare::<2>(left, value, right, step, count, until_equal),
-                4 => compare::<4>(left, value, right, step, count, until_equal),
-                8 => compare::<8>(left, value, right, step, count, until_equal),
+                1 => compare::<1>(left, value, right, step, count, until_equal, has_words),
+                2 => compare::<2>(left, value, right, step, count, until_equal, has_words),
+                4 => compare::<4>(left, value, right, step, count, until_equal, has_words),
+                8 => compare::<8>(left, value, right, step, count, until_equal, has_words),
                 _ => return None,
             }
         })
+    }
+
+    /// Number of elements of the string at `address`, at most `limit`, that lie in its
+    /// page and in plain RAM. Zero if a read of the first one can fault or has an
+    /// effect, or if somebody observes each access. The caller has checked that the
+    /// address is canonical.
+    pub(crate) fn readable_elements(
+        &mut self,
+        address: u64,
+        order: ElementOrder,
+        limit: u64,
+        sregs: &SystemRegisters,
+    ) -> u64 {
+        let count = limit.min(order.elements_in_page(address));
+        if count == 0 || self.needs_each_access() {
+            return 0;
+        }
+        match self.first_element(address, order, count, sregs) {
+            Some(_) => count,
+            None => 0,
+        }
+    }
+
+    /// Whether the accesses to the elements of a page have to go one by one through the
+    /// translation.
+    fn needs_each_access(&self) -> bool {
+        self.observes_accesses()
+            || self.protection.is_implicit()
+            || (self.flat.is_none() && self.user_tables.is_some())
     }
 
     /// Host address of the element at `address`, which lies in one page of plain
@@ -123,8 +152,56 @@ impl Mmu {
     }
 }
 
+/// Number of elements at the start of a word that do not end a comparison.
+/// `difference` is the exclusive disjunction of the words of both operands.
+fn continuing_elements<const SIZE: usize>(difference: u64, until_equal: bool) -> usize {
+    const WORD: usize = size_of::<u64>();
+    let ends = if until_equal {
+        // The lowest element that is zero leaves the lowest bit, which is its highest.
+        let lowest_bits = u64::MAX / (u64::MAX >> (64 - 8 * SIZE));
+        let highest_bits = lowest_bits << (8 * SIZE - 1);
+        difference.wrapping_sub(lowest_bits) & !difference & highest_bits
+    } else {
+        difference
+    };
+    (ends.trailing_zeros() as usize / 8).min(WORD) / SIZE
+}
+
+/// Number of elements in front of the one that ends the comparison of
+/// [`compare`], in complete words of the first `count` elements.
+///
+/// # Safety
+/// `count` elements must be readable at `left` and at `right`.
+unsafe fn leading_elements<const SIZE: usize>(
+    left: Option<*const u8>,
+    value: u64,
+    right: *const u8,
+    count: u64,
+    until_equal: bool,
+) -> u64 {
+    const WORD: usize = size_of::<u64>();
+    let in_word = WORD / SIZE;
+    let copies = value.wrapping_mul(u64::MAX / (u64::MAX >> (64 - 8 * SIZE)));
+    let words = count as usize / in_word;
+    for word in 0..words {
+        // SAFETY: the words have the first `count` elements, which the caller
+        // guarantees. They need no alignment.
+        let [left, right] = unsafe {
+            let read = |first: *const u8| first.add(word * WORD).cast::<u64>().read_unaligned();
+            [left.map_or(copies, read), read(right)]
+        };
+        let continuing = continuing_elements::<SIZE>(u64::from_le(left ^ right), until_equal);
+        if continuing < in_word {
+            return (word * in_word + continuing) as u64;
+        }
+    }
+    (words * in_word) as u64
+}
+
 /// Compare elements of `SIZE` bytes. The first ones are at `left`, or `value`
-/// stands for all of them, and at `right`.
+/// stands for all of them, and at `right`. With `has_words`, which needs an
+/// ascending order, the comparison reads several elements at once before it reads
+/// the one that ends it.
 ///
 /// # Safety
 /// `count` elements with a distance of `step` bytes must be readable at `left`
@@ -136,6 +213,7 @@ unsafe fn compare<const SIZE: usize>(
     step: isize,
     count: u64,
     until_equal: bool,
+    has_words: bool,
 ) -> ComparedElements {
     let read = |first: *const u8, index: u64| {
         let mut bytes = [0u8; 8];
@@ -148,6 +226,11 @@ unsafe fn compare<const SIZE: usize>(
         u64::from_le_bytes(bytes)
     };
     let mut index = 0;
+    if has_words {
+        debug_assert!(step == SIZE as isize);
+        // SAFETY: the elements are a part of those that the caller guarantees.
+        index = unsafe { leading_elements::<SIZE>(left, value, right, count - 1, until_equal) };
+    }
     loop {
         let comparand = left.map_or(value, |first| read(first, index));
         let element = read(right, index);
@@ -164,6 +247,71 @@ unsafe fn compare<const SIZE: usize>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Elements that differ in their highest or lowest bit, and equal ones, at every
+    /// place of a word and behind it.
+    fn check_words<const SIZE: usize>() {
+        const COUNT: usize = 24;
+        for until_equal in [false, true] {
+            for end in 0..COUNT {
+                for second in end..COUNT {
+                    for bit in [0, 1, 8 * SIZE - 1] {
+                        let value = 0x8181_0101_8000_7F01_u64;
+                        let bytes = &value.to_le_bytes()[..SIZE];
+                        let left = bytes.repeat(COUNT);
+                        let mut other = bytes.to_vec();
+                        other[bit / 8] ^= 1 << (bit % 8);
+                        let (usual, ending) = if until_equal {
+                            (other.as_slice(), bytes)
+                        } else {
+                            (bytes, other.as_slice())
+                        };
+                        let right: Vec<u8> = (0..COUNT)
+                            .flat_map(|index| {
+                                if [end, second].contains(&index) {
+                                    ending
+                                } else {
+                                    usual
+                                }
+                            })
+                            .copied()
+                            .collect();
+                        let value = value & (u64::MAX >> (64 - 8 * SIZE));
+                        for count in 1..=COUNT {
+                            for left in [Some(left.as_ptr()), None] {
+                                let compared = [false, true].map(|has_words| {
+                                    // SAFETY: both operands have `COUNT` elements.
+                                    unsafe {
+                                        compare::<SIZE>(
+                                            left,
+                                            value,
+                                            right.as_ptr(),
+                                            SIZE as isize,
+                                            count as u64,
+                                            until_equal,
+                                            has_words,
+                                        )
+                                    }
+                                });
+                                let case = (SIZE, until_equal, end, second, bit, count);
+                                assert_eq!(compared[0], compared[1], "{case:?}");
+                                let expected = count.min(end + 1) as u64;
+                                assert_eq!(compared[1].count, expected, "{case:?}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn words_end_at_the_same_element_as_single_elements() {
+        check_words::<1>();
+        check_words::<2>();
+        check_words::<4>();
+        check_words::<8>();
+    }
 
     #[test]
     fn elements_end_at_the_boundary_of_the_page_in_both_directions() {

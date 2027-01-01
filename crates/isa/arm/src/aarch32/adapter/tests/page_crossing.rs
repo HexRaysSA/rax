@@ -373,9 +373,15 @@ fn both_pages_of_an_access_are_translated() {
                 );
                 // Only a wait at the end of a run is interpreted.
                 assert!(stats.callouts <= 1, "{name}: {stats:?}");
+                // The code copies the bytes of both pages itself once both have
+                // a translation, unless the access has the rights of EL0.
                 let crossings = (case.size as u64 - 1) / u64::from(case.step);
                 let served = stats.system + stats.callouts;
-                assert!(served > crossings * 30, "{name}: {stats:?}");
+                if case.name.contains("rt ") {
+                    assert!(served > crossings * 30, "{name}: {stats:?}");
+                } else {
+                    assert!(served <= crossings + 4, "{name}: {stats:?}");
+                }
             }
         }
     }

@@ -3,9 +3,9 @@
 mod host;
 
 use super::engine::{self, Inline};
-use super::lowerer::{RegionHost, RegionOptions, RiscVLowerer};
+use super::lowerer::{RegionCode, RegionHost, RegionOptions, RiscVLowerer};
 use crate::ir::SmirFunction;
-use crate::lower::{LowerError, LowerResult};
+use crate::lower::LowerError;
 
 use self::host::{Assembler, Features};
 
@@ -22,14 +22,14 @@ impl RegionHost for Aarch64Host {
     const NAME: &'static str = "aarch64";
     const REMEMBERS_CALLS: bool = true;
 
-    fn compile(
-        func: &SmirFunction,
-        options: &RegionOptions,
-    ) -> Result<(Vec<u8>, LowerResult), LowerError> {
+    fn compile(func: &SmirFunction, options: &RegionOptions) -> Result<RegionCode, LowerError> {
         let features = Features::detect();
         let inline = Inline {
             half: features.half,
+            // A host without the instructions has replacements for them.
+            half_lanes: true,
             fma: true,
+            fma_lanes: true,
             integral: true,
         };
         engine::compile(

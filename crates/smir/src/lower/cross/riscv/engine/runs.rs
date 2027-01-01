@@ -9,6 +9,7 @@
 
 use super::Engine;
 use super::masm::{Alu, Cc, Gpr, Label, Masm};
+use super::recent_pages::{Extent, Operand};
 use crate::ir::SmirBlock;
 use crate::ir::ops::OpKind;
 use crate::ir::types::{Address, MemWidth};
@@ -123,6 +124,8 @@ impl<'a, M: Masm> Engine<'a, M> {
             host,
             lasts: stream.is_some(),
         });
+        let (writes, bytes) = (run.writes, Extent::Range(run.span));
+        let positions: Vec<_> = runs.positions(member.run).collect();
         let start = self.address(&lowest, host)?;
         let done = self.m.new_label();
         if let Some(stream) = stream {
@@ -134,19 +137,19 @@ impl<'a, M: Masm> Engine<'a, M> {
                 done,
             }));
         }
-        let positions = self.regions.runs[self.block].positions(member.run);
-        let expected = self.expected_distance(positions, address);
+        let lookup = self.lookup(positions.into_iter(), address);
         let missing = self.cold(move |e| {
             e.m.imm(host, NO_ADDRESS);
             alone(e)?;
             e.m.jump(done);
             Ok(())
         });
-        let table = self.tlb_table(run.writes, M::T1);
-        let mut addend = self.m.probe_tlb(table, start, run.span, missing);
-        if let Some(slot) = expected {
-            addend = self.expect_distance(slot, addend);
-        }
+        let operand = Operand {
+            address: start,
+            bytes,
+            writes,
+        };
+        let addend = self.translate(operand, lookup, missing);
         self.m.alu(Alu::Add, true, host, start, addend);
         Ok(Some(Shared {
             base: host,

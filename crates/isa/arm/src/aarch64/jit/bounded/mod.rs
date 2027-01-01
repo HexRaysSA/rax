@@ -166,8 +166,12 @@ impl AArch64Cpu {
         if is_unprivileged_access(raw, self.current_el) || is_unprivileged_pair(raw) {
             return None;
         }
-        // The operations of the lifter do not follow FIZ, AH and NEP.
-        if self.follows_alternate_controls(raw) || self.moves_alternate_controls(raw) {
+        // The operations of the lifter do not follow FIZ, AH and NEP, nor FZ16 on a host
+        // that does not have it.
+        if self.follows_alternate_controls(raw)
+            || self.follows_half_controls(raw)
+            || self.moves_alternate_controls(raw)
+        {
             return None;
         }
         let mut context = LiftContext::new(SourceArch::Aarch64);

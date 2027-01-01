@@ -370,6 +370,7 @@ fn a_registered_file_stays_open_until_its_node_goes() {
     let buf = a.arg;
     assert_eq!(h.err(Sysno::Read, &[rd as u64, buf, 1]), EAGAIN);
     assert_eq!(reg(&mut h, r.fd, UNREGISTER_FILES, 0, 0), 0);
+    h.await_hang_up(rd as u64);
     assert_eq!(h.call(Sysno::Read, &[rd as u64, buf, 1]), 0);
 }
 

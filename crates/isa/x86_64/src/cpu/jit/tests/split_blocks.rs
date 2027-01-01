@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use vm_memory::Bytes;
 
 /// Hosts for which native code is compiled: this one, and one without AVX or,
-/// with AArch64, without FEAT_AFP.
+/// with AArch64, without the extensions of Armv8.0.
 const LEVELS: [Option<HostLevel>; 2] = [None, Some(REDUCED)];
 
 /// Run `body` with native code for each of the [`LEVELS`].

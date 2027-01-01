@@ -42,7 +42,7 @@ fn is_aligned(va: u64, width: usize) -> bool {
 }
 
 /// Whether the bytes from `va` are not all in one block of [`ATOMIC_BLOCK`].
-fn leaves_block(va: u64, width: usize) -> bool {
+pub(super) fn leaves_block(va: u64, width: usize) -> bool {
     va % ATOMIC_BLOCK + width as u64 > ATOMIC_BLOCK
 }
 
@@ -84,7 +84,7 @@ impl AArch64Cpu {
 
     /// The faults of two loads or stores of `width` bytes with acquire or release
     /// semantics, from `va` on, that precede both of them.
-    pub(in crate::aarch64) fn check_ordered_pair(
+    pub(super) fn check_ordered_pair(
         &self,
         va: u64,
         width: usize,
@@ -322,7 +322,7 @@ impl AArch64Cpu {
                 self.write_scalar(va, pa, element, replacement.0)?;
                 self.write_scalar(second_va, second_pa, element, replacement.1)?;
             }
-            self.log_pair(va, element, old, (differs == 0).then_some(replacement));
+            self.log_pair_update(va, element, old, (differs == 0).then_some(replacement));
             fence(Ordering::SeqCst);
             return Ok(old);
         }
@@ -333,20 +333,15 @@ impl AArch64Cpu {
         if matched {
             self.note_physical_write(pa, width);
         }
-        self.log_pair(va, element, old, matched.then_some(replacement));
+        self.log_pair_update(va, element, old, matched.then_some(replacement));
         Ok(old)
     }
 
     /// [`Self::log_update`] for two adjacent elements.
-    fn log_pair(&self, va: u64, element: usize, old: (u64, u64), new: Option<(u64, u64)>) {
-        let second = va.wrapping_add(element as u64);
-        let mut log = |write, pair: (u64, u64)| {
-            self.log_value(write, va, element, pair.0);
-            self.log_value(write, second, element, pair.1);
-        };
-        log(false, old);
+    fn log_pair_update(&self, va: u64, element: usize, old: (u64, u64), new: Option<(u64, u64)>) {
+        self.log_pair(false, va, element, old);
         if let Some(new) = new {
-            log(true, new);
+            self.log_pair(true, va, element, new);
         }
     }
 }

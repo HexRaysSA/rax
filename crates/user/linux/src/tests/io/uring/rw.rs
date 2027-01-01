@@ -436,7 +436,7 @@ fn a_write_without_readers_fails_through_task_work() {
     let r = setup(&mut h, 8, 0, 0);
     let buf = h.anon(P, RW, false);
     let (rd, wr) = pipe(&mut h, 0);
-    h.ok(Sysno::Close, &[rd]);
+    h.hang_up(rd, wr);
     // Handle SIGPIPE, so its delivery is only pending.
     let act = h.scratch + 0xc00;
     let b: Vec<u8> = [0x40_1000u64, sa::RESTORER, 0x40_1100, 0]

@@ -463,6 +463,82 @@ fn an_instruction_barrier_shows_code_of_another_thread() {
     assert_eq!(cpus[0].core().regs[9], 0, "calls of an old version");
 }
 
+/// Like the last test, but the writer waits for an answer only after 64 versions. In
+/// between, it runs a loop whose native code translates the page of the function in front
+/// of it. When the reader compiles the function, such a loop has to end: a store through
+/// the old translation would leave the compiled code behind.
+#[test]
+fn a_loop_of_stores_loses_a_page_that_another_thread_compiles() {
+    const VERSIONS: u32 = 0x8000;
+    let reader = [
+        0xe591_2000, // next: ldr r2, [r1]
+        0xf57f_f06f, // isb
+        0xe12f_ff36, // blx r6
+        0xe150_0002, // cmp r0, r2
+        0x3289_9001, // addlo r9, r9, #1
+        0xe202_a03f, // and r10, r2, #63
+        0xe35a_003f, // cmp r10, #63
+        0x1aff_fff7, // bne next
+        0xe282_0001, // add r0, r2, #1
+        0xe581_0004, // str r0, [r1, #4]
+        0xe150_0007, // cmp r0, r7
+        0x1aff_fff3, // bne next
+        0xef00_0000, // svc #0
+    ];
+    let writer = [
+        0xe7cb_3014, // patch: bfi r3, r4, #0, #12
+        0xe1a0_8624, // lsr r8, r4, #12
+        0xe7d3_3818, // bfi r3, r8, #16, #4
+        0xe586_3000, // str r3, [r6]
+        0xf57f_f05b, // dmb ish
+        0xe581_4000, // str r4, [r1]
+        0xe284_4001, // add r4, r4, #1
+        0xe314_003f, // tst r4, #63
+        0x1aff_fff6, // bne patch
+        0xe591_0004, // acknowledge: ldr r0, [r1, #4]
+        0xe150_0004, // cmp r0, r4
+        0x1aff_fffc, // bne acknowledge
+        0xe154_0007, // cmp r4, r7
+        0x1aff_fff1, // bne patch
+        0xef00_0000, // svc #0
+    ];
+    /// movw r0, #0
+    const MOVE: u32 = 0xe300_0000;
+    /// bx lr
+    const RETURN: u32 = 0xe12f_ff1e;
+    let function = CODE + 0x1000;
+    let first = cpu_with_program(&reader, 0);
+    let space = first.space().clone();
+    let words =
+        |words: &[u32]| -> Vec<u8> { words.iter().flat_map(|word| word.to_le_bytes()).collect() };
+    space.write_raw(CODE + 0x200, &words(&writer)).unwrap();
+    let writable_code = Perms::READ | Perms::WRITE | Perms::EXEC;
+    space
+        .map(function, 4096, Mapping::anonymous(writable_code))
+        .unwrap();
+    space.write_raw(function, &words(&[MOVE, RETURN])).unwrap();
+    let cpus = [CODE, CODE + 0x200]
+        .into_iter()
+        .map(|entry| {
+            let mut cpu = A32UserCpu::new(&space);
+            cpu.set_pc(entry);
+            let registers = &mut cpu.core_mut().regs;
+            registers[1] = DATA as u32;
+            registers[3] = MOVE;
+            registers[6] = function as u32;
+            registers[7] = VERSIONS;
+            cpu
+        })
+        .collect();
+    let cpus = run_in_parallel(&space, cpus);
+    let [reader, writer] = [&cpus[0], &cpus[1]];
+    assert_eq!(writer.core().regs[4], VERSIONS);
+    assert_eq!(reader.core().regs[9], 0, "calls of an old version");
+    if let Some(stats) = reader.jit.stats().filter(|_| RegionJit::supported()) {
+        assert!(stats.invalidated > 20, "{stats:?}");
+    }
+}
+
 #[test]
 fn stores_stay_native_beside_another_thread() {
     // loop: str r0, [r1, #4]; add r0, r0, #1; strb r0, [r1]; subs r4, r4, #1;

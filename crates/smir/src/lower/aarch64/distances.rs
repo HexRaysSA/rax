@@ -194,6 +194,7 @@ impl Aarch64Lowerer {
             branch_sites: vec![(absent, SlowBranchKind::Cbnz(tag))],
             shared: None,
             recent: None,
+            lookup: None,
         }))
     }
 

@@ -342,15 +342,17 @@ impl Namespace {
                 .truncate(false)
                 .open(dir.join(format!("{name}.lock")))
                 .map_err(Errno::from)?;
-            // SAFETY: flock takes the descriptor and an integer operation; the
-            // lock is released when `lock` is closed.
+            // SAFETY: flock takes the descriptor and an integer operation.
             while unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
                 if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
                     return Err(Errno(EIO));
                 }
             }
             let r = f();
-            drop(lock);
+            // Closing the file would not release the lock while a process that another
+            // host thread forked meanwhile has a copy of the descriptor.
+            // SAFETY: as above.
+            unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_UN) };
             r
         }
         #[cfg(not(unix))]

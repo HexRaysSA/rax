@@ -73,6 +73,9 @@ fn native_advice_keeps_actual_closed_memfd_inode_across_private_and_shared_worke
             })
             .unwrap();
     });
+    if isolated(NAME) {
+        return;
+    }
     let lease = Arc::new(ProcessLease::new().unwrap());
     let original = space();
     original

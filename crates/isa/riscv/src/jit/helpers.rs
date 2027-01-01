@@ -6,6 +6,7 @@ use rax_model_riscv::{Insn, Op, cause, crypto, decode, float};
 use rax_smir::abi::riscv::helpers::{RISCV_FP_RESULT_INVALID, RiscVFpOpCode};
 use rax_smir::abi::riscv::registers::{RiscVFpResult, RiscVGuestRegs, RiscVLoadResult};
 use rax_smir::abi::riscv::{RV_CALLOUT_CHAIN, RV_CALLOUT_LEAVE, RV_CALLOUT_NEXT};
+use rax_smir::runtime::page_changes::CHANGES_PER_REPORT;
 
 use super::atomic::{
     jit_atomic_rmw, jit_clear_exclusive, jit_compare_and_swap, jit_compare_and_swap_pair,
@@ -90,6 +91,7 @@ pub(super) fn new_guest_registers() -> Box<RiscVGuestRegs> {
         time_fn: jit_time as *const () as usize as u64,
         resolve_fn: jit_resolve as *const () as usize as u64,
         insn_fallback_fn: jit_callout as *const () as usize as u64,
+        page_changes_left: CHANGES_PER_REPORT,
         ..Default::default()
     })
 }

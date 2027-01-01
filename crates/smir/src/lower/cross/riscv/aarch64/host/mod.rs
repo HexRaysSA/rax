@@ -4,15 +4,21 @@
 //! by the platform and never used.
 
 mod encoding;
+mod exclusive;
+mod recent_pages;
 mod simd;
+
+use rax_core::extensions::aarch64::{self as extensions, Extensions, WordCheck};
 
 use self::encoding::*;
 use crate::lower::LowerError;
+use crate::lower::aarch64::Replacements;
 use crate::lower::cross::riscv::engine::masm::{
     AesRound, Alu, Amo, Cc, DivResults, Farith, Fcmp, Fsz, Gpr, Label, Lane, Masm, Round,
     STACK_PROBE_BYTES, Shift, Simd, Unary, lane_weights, repeated_lane,
 };
-use crate::lower::return_table::{ENTRY_BYTES, TableIndex};
+use crate::lower::cross::riscv::engine::return_tables::ReturnTables;
+use crate::lower::return_table::ENTRY_BYTES;
 
 const A: Gpr = 16;
 const B: Gpr = 17;
@@ -21,6 +27,8 @@ const FP: Gpr = 29;
 /// The link register, which `save_host` saves. Its value has no meaning between
 /// two operations.
 const LINK: Gpr = 30;
+/// Bytes of a page of the fast TLB.
+const PAGE_BYTES: u32 = 4096;
 /// Sticky underflow flag of FPSR.
 const UFC: i64 = 1 << 3;
 /// `DN` of FPCR: Operations return the default NaN, which is the canonical one
@@ -28,40 +36,25 @@ const UFC: i64 = 1 << 3;
 /// of a NaN that the host computes.
 const DEFAULT_NANS: i64 = 1 << 25;
 
-/// Optional host features.
+/// Optional host features that the code depends on. The instructions of the others have
+/// [`Replacements`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Features {
     pub atomics: bool,
     pub half: bool,
-    pub aes: bool,
-    pub pmull: bool,
     /// Conversion of binary64 numbers to integers modulo 2^32.
     pub modular: bool,
 }
 
 impl Features {
-    /// Features of the running host. There are none when another architecture
-    /// lowers code it cannot run, and while `RAX_JIT_HOST_BASELINE` is set.
+    /// What native code may use of the running host. There are no features when
+    /// another architecture lowers code it cannot run.
     pub fn detect() -> Self {
-        #[cfg(target_arch = "aarch64")]
-        {
-            static DETECTED: std::sync::OnceLock<Features> = std::sync::OnceLock::new();
-            *DETECTED.get_or_init(|| {
-                if std::env::var_os("RAX_JIT_HOST_BASELINE").is_some() {
-                    return Self::default();
-                }
-                Self {
-                    atomics: std::arch::is_aarch64_feature_detected!("lse"),
-                    half: std::arch::is_aarch64_feature_detected!("fp16"),
-                    aes: std::arch::is_aarch64_feature_detected!("aes"),
-                    pmull: std::arch::is_aarch64_feature_detected!("pmull"),
-                    modular: std::arch::is_aarch64_feature_detected!("jsconv"),
-                }
-            })
-        }
-        #[cfg(not(target_arch = "aarch64"))]
-        {
-            Self::default()
+        let host = extensions::host();
+        Self {
+            atomics: host.contains(Extensions::LSE),
+            half: host.contains(Extensions::FP16),
+            modular: host.contains(Extensions::JSCVT),
         }
     }
 }
@@ -96,13 +89,6 @@ fn register_opcode(op: Alu) -> u32 {
     }
 }
 
-/// Where [`Masm::return_to`] looks for its target.
-struct ReturnTable {
-    label: Label,
-    index: TableIndex,
-    places: Vec<(u64, Label)>,
-}
-
 /// Instruction words with symbolic branch targets, and constants and tables that
 /// follow them.
 #[derive(Default)]
@@ -111,8 +97,10 @@ pub(super) struct Assembler {
     labels: Vec<Option<usize>>,
     fixups: Vec<Fixup>,
     constants: Vec<(u128, Label)>,
-    return_tables: Vec<ReturnTable>,
+    return_tables: ReturnTables,
     features: Features,
+    replacements: Replacements,
+    check: WordCheck,
 }
 
 impl Assembler {
@@ -123,7 +111,15 @@ impl Assembler {
         }
     }
 
+    /// Emit `word`, or several instructions with the same results if the host does not
+    /// have it.
+    #[track_caller]
     fn emit(&mut self, word: u32) {
+        if let Some(code) = self.replacements.code(word) {
+            self.words.extend(code);
+            return;
+        }
+        self.check.check(word);
         self.words.push(word);
     }
 
@@ -156,8 +152,7 @@ impl Assembler {
 
     fn place_constants(&mut self) {
         let constants = std::mem::take(&mut self.constants);
-        let tables = std::mem::take(&mut self.return_tables);
-        if constants.is_empty() && tables.is_empty() {
+        if constants.is_empty() && self.return_tables.is_empty() {
             return;
         }
         while !self.words.len().is_multiple_of(4) {
@@ -168,13 +163,12 @@ impl Assembler {
             self.words
                 .extend((0..4).map(|word| (value >> (32 * word)) as u32));
         }
-        for table in tables {
-            self.bind(table.label);
-            let places = table.places.iter().filter_map(|&(address, label)| {
-                let word = self.labels[label.0]?;
-                Some((address, 4 * word))
-            });
-            let entries = table.index.entries(4 * self.words.len(), places);
+        let offset_of = |label: Label| self.labels[label.0].map(|word| 4 * word);
+        let tables = self
+            .return_tables
+            .take_entries(4 * self.words.len(), offset_of);
+        for (label, entries) in tables {
+            self.bind(label);
             for value in entries.concat() {
                 self.words.extend([value as u32, (value >> 32) as u32]);
             }
@@ -284,6 +278,7 @@ impl Masm for Assembler {
     const CANONICAL_NANS: bool = true;
     const EARLY_UNDERFLOW: bool = true;
     const ADDS_LANES: bool = true;
+    const LONG_IMMEDIATES: bool = false;
 
     fn new_label(&mut self) -> Label {
         self.labels.push(None);
@@ -359,6 +354,10 @@ impl Masm for Assembler {
         self.emit(BR | (u32::from(target) << 5));
     }
 
+    fn label_address(&mut self, dst: Gpr, label: Label) {
+        self.branch(ADR | u32::from(dst), label, Reach::Near);
+    }
+
     fn jump(&mut self, target: Label) {
         self.branch(0x1400_0000, target, Reach::Far);
     }
@@ -368,25 +367,12 @@ impl Masm for Assembler {
     }
 
     fn return_to(&mut self, address: Gpr, places: &[(u64, Label)]) {
-        let addresses: Vec<u64> = places.iter().map(|&(address, _)| address).collect();
-        let Some(index) = TableIndex::of(&addresses) else {
-            return;
+        let new_label = || {
+            self.labels.push(None);
+            Label(self.labels.len() - 1)
         };
-        let known = self
-            .return_tables
-            .iter()
-            .find(|table| table.places == places);
-        let table = match known {
-            Some(table) => table.label,
-            None => {
-                let label = self.new_label();
-                self.return_tables.push(ReturnTable {
-                    label,
-                    index,
-                    places: places.to_vec(),
-                });
-                label
-            }
+        let Some((table, index)) = self.return_tables.table_for(places, new_label) else {
+            return;
         };
 
         let other = self.new_label();
@@ -705,6 +691,39 @@ impl Masm for Assembler {
         B
     }
 
+    fn probe_recent_page(
+        &mut self,
+        table: Gpr,
+        entry: i32,
+        address: Gpr,
+        size: u32,
+        other: Label,
+    ) -> Gpr {
+        self.compare_recent_page(table, entry, address, size, other)
+    }
+
+    fn probe_recent_range(
+        &mut self,
+        table: Gpr,
+        entry: i32,
+        address: Gpr,
+        span: u32,
+        other: Label,
+    ) -> Gpr {
+        self.compare_recent_range(table, entry, address, span, other)
+    }
+
+    fn keep_recent_page(&mut self, table: Gpr, entry: i32, _address: Gpr) {
+        self.emit(pair(false, false, A, B, table, entry));
+    }
+
+    fn count_down(&mut self, offset: i32, zero: Label) {
+        self.load(A, Self::STATE, offset, 8, false);
+        self.sub_compare(A, A, 1);
+        self.store(A, Self::STATE, offset, 8);
+        self.jump_if(Cc::Eq, zero);
+    }
+
     fn fence(&mut self) {
         self.emit(BARRIER);
     }
@@ -723,12 +742,11 @@ impl Masm for Assembler {
         self.emit(INSTRUCTION_BARRIER);
     }
 
-    fn has_atomics(&self) -> bool {
-        self.features.atomics
-    }
-
     fn amo(&mut self, op: Amo, size: u32, old: Gpr, address: Gpr, operand: Gpr) {
         const ACQUIRE_RELEASE: u32 = 0x38e0_0000;
+        if !self.features.atomics {
+            return self.amo_loop(op, size, old, address, operand);
+        }
         let (operation, operand) = match op {
             Amo::Add => (0, operand),
             Amo::And => {
@@ -754,16 +772,22 @@ impl Masm for Assembler {
 
     fn compare_and_swap(&mut self, size: u32, address: Gpr, new: Gpr) {
         const CASAL: u32 = 0x08e0_fc00;
+        if !self.features.atomics {
+            return self.compare_and_swap_loop(size, address, new);
+        }
         self.mov(A, Self::T0);
         self.emit(CASAL | (size.trailing_zeros() << 30) | registers(new, address, Self::T0));
         self.cmp(true, Self::T0, A);
     }
 
     fn has_pair_swap(&self) -> bool {
-        self.features.atomics
+        true
     }
 
     fn compare_and_swap_pair(&mut self, low: i32) {
+        if !self.features.atomics {
+            return self.compare_and_swap_pair_loop(low);
+        }
         // CASPAL names each pair by its first register, which is even.
         const { assert!(Self::T0 == 0 && Self::T1 == 1 && B == A + 1) };
         self.load(A, SP, low, 8, false);
@@ -777,7 +801,7 @@ impl Masm for Assembler {
     }
 
     fn has_carryless(&self) -> bool {
-        self.features.pmull
+        true
     }
 
     fn carryless(&mut self, high: bool, dst: Gpr, a: Gpr, b: Gpr) {
@@ -816,7 +840,7 @@ impl Masm for Assembler {
     }
 
     fn has_aes(&self) -> bool {
-        self.features.aes
+        true
     }
 
     fn aes_round(&mut self, round: AesRound, dst: Gpr, low: Gpr, high: Gpr) {

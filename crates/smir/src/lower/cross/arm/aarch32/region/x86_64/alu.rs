@@ -1,11 +1,13 @@
 //! Data-processing instructions.
 //!
-//! EAX accumulates the result and ECX holds a shifted second operand. MOV
-//! and SETcc keep EFLAGS, so the guest flags are stored after the result.
+//! A result accumulates in the host register of its destination, or in EAX if
+//! that is in memory or also the second operand. ECX holds a shifted second
+//! operand. MOV and SETcc keep EFLAGS, so the guest flags are stored after the
+//! result.
 
 use super::super::op::{AluKind, Dest, Insn, Op, Operand2, ShiftKind, Value, flags};
 use super::asm::{Arith, Cond, RAX, RCX, RDX, Reg, Rm, ShiftOp};
-use super::{C, Class, Emitter, HostFlags, V, guest};
+use super::{C, Class, Emitter, HostFlags, LiveFlags, Places};
 
 /// A second operand in a form that arithmetic instructions accept.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -14,8 +16,95 @@ pub(super) enum Source {
     Const(u32),
 }
 
+impl Source {
+    fn place(self) -> Option<Rm> {
+        match self {
+            Source::Operand(place) => Some(place),
+            Source::Const(_) => None,
+        }
+    }
+}
+
+impl Places {
+    /// The location of a value.
+    pub(super) fn source(&self, value: Value) -> Source {
+        match value {
+            Value::Reg(register) => Source::Operand(self.of(register)),
+            Value::Const(constant) => Source::Const(constant),
+        }
+    }
+
+    /// The host register and the scale of an operand that is a register shifted left
+    /// by at most three bits.
+    pub(super) fn scaled_index(&self, operand2: Operand2) -> Option<(Reg, u8)> {
+        let (rm, scale) = match operand2 {
+            Operand2::Reg(rm) => (rm, 0),
+            Operand2::Shift {
+                rm,
+                kind: ShiftKind::Lsl,
+                amount: amount @ 1..4,
+            } => (rm, amount),
+            _ => return None,
+        };
+        match self.of(rm) {
+            Rm::Reg(host) => Some((host, scale)),
+            Rm::Mem { .. } => None,
+        }
+    }
+}
+
+/// A sum that LEA computes, which leaves EFLAGS alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Sum {
+    Distance { base: Reg, distance: i32 },
+    Index { base: Reg, index: Reg, scale: u8 },
+}
+
+impl Sum {
+    /// The sum that is the result of an addition or subtraction.
+    pub(super) fn of(
+        places: &Places,
+        kind: AluKind,
+        rn: Value,
+        operand2: Operand2,
+    ) -> Option<Self> {
+        let Value::Reg(rn) = rn else {
+            return None;
+        };
+        let Rm::Reg(base) = places.of(rn) else {
+            return None;
+        };
+        let distance = match (kind, operand2) {
+            (AluKind::Add, Operand2::Const { value, .. }) => value,
+            (AluKind::Sub, Operand2::Const { value, .. }) => value.wrapping_neg(),
+            (AluKind::Add, _) => {
+                let (index, scale) = places.scaled_index(operand2)?;
+                return Some(Sum::Index { base, index, scale });
+            }
+            _ => return None,
+        };
+        Some(Sum::Distance {
+            base,
+            distance: distance as i32,
+        })
+    }
+}
+
+/// The condition flags that the code of the operation reads in memory. The carry of a sum
+/// has several places.
+pub(super) fn flags_from_memory(op: &Op) -> u8 {
+    match op {
+        Op::Alu { kind, operand2, .. }
+            if kind.reads_carry() && !matches!(operand2, Operand2::Rrx { .. }) =>
+        {
+            0
+        }
+        op => op.flags_read(),
+    }
+}
+
 impl Emitter {
-    pub(super) fn alu(&mut self, insn: &Insn, live: u8) -> Option<Class> {
+    pub(super) fn alu(&mut self, insn: &Insn, live: LiveFlags) -> Option<Class> {
         match insn.op {
             Op::Alu {
                 kind,
@@ -23,12 +112,16 @@ impl Emitter {
                 rn,
                 operand2,
                 flags,
-            } => self.data_processing(kind, dest, rn, operand2, if flags { live } else { 0 }),
+            } => {
+                let live = if flags { live } else { LiveFlags::default() };
+                self.data_processing(kind, dest, rn, operand2, live);
+            }
             Op::MoveTop { rd, value } => {
-                self.asm.zero_extend_16(RAX, guest(rd));
+                let result = self.result_register(rd, &[]);
+                self.asm.zero_extend_16(result, self.guest(rd));
                 self.asm
-                    .arith_imm(Arith::Or, Rm::Reg(RAX), u32::from(value) << 16);
-                self.asm.store(guest(rd), RAX);
+                    .arith_imm(Arith::Or, Rm::Reg(result), u32::from(value) << 16);
+                self.asm.store(self.guest(rd), result);
             }
             _ => return None,
         }
@@ -42,9 +135,13 @@ impl Emitter {
         dest: Dest,
         rn: Value,
         operand2: Operand2,
-        live: u8,
+        live: LiveFlags,
     ) {
-        if dest == Dest::None && live == 0 {
+        if live.delayed != 0 {
+            // They replace those that EFLAGS have.
+            self.host_flags = None;
+        }
+        if dest == Dest::None && live.stored == 0 {
             return;
         }
         if kind.is_logical() {
@@ -57,128 +154,241 @@ impl Emitter {
         }
     }
 
-    fn arithmetic(&mut self, kind: AluKind, dest: Dest, rn: Value, operand2: Operand2, live: u8) {
+    fn arithmetic(
+        &mut self,
+        kind: AluKind,
+        dest: Dest,
+        rn: Value,
+        operand2: Operand2,
+        live: LiveFlags,
+    ) {
+        if live.is_empty() && self.sum_without_flags(kind, dest, rn, operand2) {
+            return;
+        }
         let source = self.operand(operand2, false);
         let subtracts = !matches!(kind, AluKind::Add | AluKind::Adc);
         let op = match kind {
             AluKind::Add => Arith::Add,
             AluKind::Adc => Arith::Adc,
+            AluKind::Sub | AluKind::Rsb if dest == Dest::None => Arith::Cmp,
             AluKind::Sub | AluKind::Rsb => Arith::Sub,
             _ => Arith::Sbb,
         };
-        let (accumulator, source) = if matches!(kind, AluKind::Rsb | AluKind::Rsc) {
-            self.load_source(RAX, source);
-            let minuend = match rn {
-                Value::Reg(register) => Source::Operand(guest(register)),
-                Value::Const(constant) => Source::Const(constant),
-            };
-            (RAX, minuend)
+        if matches!(kind, AluKind::Rsb | AluKind::Rsc) {
+            self.compute(op, dest, source, self.places.source(rn));
         } else {
-            let is_compare = dest == Dest::None && op == Arith::Sub;
-            (self.accumulator(dest, rn, is_compare), source)
+            self.compute(op, dest, self.places.source(rn), source);
+        }
+        if !live.is_empty() {
+            let kind = if subtracts {
+                HostFlags::Sub
+            } else {
+                HostFlags::Add
+            };
+            self.finish_flags(kind, live.stored);
+        }
+    }
+
+    /// Computes a sum or a difference into another register than its first
+    /// operand with one instruction, which leaves the flags alone. Returns
+    /// whether there is one.
+    fn sum_without_flags(
+        &mut self,
+        kind: AluKind,
+        dest: Dest,
+        rn: Value,
+        operand2: Operand2,
+    ) -> bool {
+        let Dest::Reg(rd) = dest else {
+            return false;
         };
+        let sum = Sum::of(&self.places, kind, rn, operand2);
+        let (Rm::Reg(result), Some(sum)) = (self.guest(rd), sum) else {
+            return false;
+        };
+        let has_shorter_form = match sum {
+            Sum::Distance { base, distance } => result == base || distance == 0,
+            Sum::Index { base, index, scale } => scale == 0 && (result == base || result == index),
+        };
+        if !has_shorter_form {
+            self.keep_flags_over(|emitter| emitter.sum(result, sum));
+        }
+        !has_shorter_form
+    }
+
+    /// Computes a sum with LEA.
+    pub(super) fn sum(&mut self, result: Reg, sum: Sum) {
+        match sum {
+            Sum::Distance { base, distance } => self.asm.lea(result, base, distance),
+            Sum::Index { base, index, scale } => self.asm.lea_index(result, base, index, scale),
+        }
+    }
+
+    /// Computes `first op second` with the flags, in the register of `dest` if
+    /// that is possible and in EAX otherwise. The result for the PC stays in
+    /// EAX. With [`Arith::Cmp`] there is none.
+    fn compute(&mut self, op: Arith, dest: Dest, first: Source, second: Source) {
+        // This comes before the first change of a register, which can be the origin of the
+        // carry. MOV keeps it.
         match op {
-            Arith::Adc => {
-                // Negating 1 sets CF, negating 0 clears it.
-                self.asm.zero_extend_8(RDX, C);
-                self.asm.neg(Rm::Reg(RDX));
-            }
-            Arith::Sbb => self.asm.arith_imm_8(Arith::Cmp, C, 1),
+            Arith::Adc => self.load_carry(false),
+            Arith::Sbb => self.load_carry(true),
             _ => {}
         }
-        let op = if dest == Dest::None && op == Arith::Sub {
-            Arith::Cmp
-        } else {
-            op
+        let place = match dest {
+            Dest::Reg(rd) => Some(self.guest(rd)),
+            Dest::None if op == Arith::Cmp => first.place(),
+            _ => None,
         };
-        self.apply(op, accumulator, source);
+        let is_symmetric = !matches!(op, Arith::Sub | Arith::Sbb | Arith::Cmp);
+        if let Some(place) = place {
+            if first == Source::Operand(place) && self.change(op, place, second) {
+                return;
+            }
+            if is_symmetric && second == Source::Operand(place) && self.change(op, place, first) {
+                return;
+            }
+            if op == Arith::Sub && first == Source::Const(0) && second == Source::Operand(place) {
+                self.asm.neg(place);
+                return;
+            }
+        }
+        let accumulator = match place {
+            Some(place @ Rm::Reg(host)) if second != Source::Operand(place) => host,
+            _ => RAX,
+        };
+        self.load_source(accumulator, first);
+        self.change(op, Rm::Reg(accumulator), second);
         if let Dest::Reg(rd) = dest {
-            self.asm.store(guest(rd), accumulator);
+            self.asm.store(self.guest(rd), accumulator);
         }
-        if live == 0 {
-            return;
-        }
-        self.store_nz(live);
-        if live & flags::C != 0 {
-            let carry = if subtracts {
-                Cond::AboveEqual
-            } else {
-                Cond::Below
-            };
-            self.asm.setcc(carry, C);
-        }
-        if live & flags::V != 0 {
-            self.asm.setcc(Cond::Overflow, V);
-        }
-        self.keep_host_flags(if subtracts {
-            HostFlags::Sub
-        } else {
-            HostFlags::Add
-        });
     }
 
-    /// The register that an operation on `rn` can work in: that of `rn`
-    /// itself if it is also the destination or the operation does not write
-    /// it (`is_compare`), and EAX with a copy otherwise.
-    fn accumulator(&mut self, dest: Dest, rn: Value, is_compare: bool) -> Reg {
-        if let Value::Reg(register) = rn
-            && let Rm::Reg(host) = guest(register)
-            && (dest == Dest::Reg(register) || is_compare)
-        {
-            return host;
+    /// Changes the operand at `place`. Returns `false` if both operands are in memory, and
+    /// emits nothing then.
+    pub(super) fn change(&mut self, op: Arith, place: Rm, source: Source) -> bool {
+        if matches!(
+            (place, source),
+            (Rm::Mem { .. }, Source::Operand(Rm::Mem { .. }))
+        ) {
+            return false;
         }
-        self.load_value(RAX, rn);
-        RAX
+        match (place, source) {
+            (_, Source::Const(constant)) => self.asm.arith_imm(op, place, constant),
+            (Rm::Reg(host), Source::Operand(operand)) => self.asm.arith(op, host, operand),
+            (_, Source::Operand(Rm::Reg(host))) => self.asm.arith_store(op, place, host),
+            _ => unreachable!("one of the operands is a register"),
+        }
+        true
     }
 
-    fn logical(&mut self, kind: AluKind, dest: Dest, rn: Value, operand2: Operand2, live: u8) {
-        let source = self.operand(operand2, live & flags::C != 0);
-        let sets_nz = live & (flags::N | flags::Z) != 0;
-        if kind.is_unary() {
-            self.load_source(RAX, source);
-            if kind == AluKind::Mvn {
-                self.asm.not(Rm::Reg(RAX));
-            }
-            if let Dest::Reg(rd) = dest {
-                self.asm.store(guest(rd), RAX);
-            }
-            if sets_nz {
-                self.asm.test(Rm::Reg(RAX), RAX);
-            }
+    fn logical(
+        &mut self,
+        kind: AluKind,
+        dest: Dest,
+        rn: Value,
+        operand2: Operand2,
+        live: LiveFlags,
+    ) {
+        const RESULT_FLAGS: u8 = flags::N | flags::Z;
+        let sets_carry = live.stored & flags::C != 0;
+        let is_move = matches!(operand2, Operand2::Const { .. } | Operand2::Reg(_));
+        // A move sets them with another instruction.
+        let sets_nz = if kind.is_unary() {
+            live.stored & RESULT_FLAGS != 0
         } else {
+            live.all() & RESULT_FLAGS != 0
+        };
+        if kind.is_unary() && live.is_empty() && is_move {
+            // MOV and NOT leave EFLAGS alone.
+            self.keep_flags_over(|emitter| {
+                emitter.move_operand(kind, dest, operand2, false, false);
+            });
+        } else if kind.is_unary() {
+            self.move_operand(kind, dest, operand2, sets_carry, sets_nz);
+        } else {
+            let source = self.operand(operand2, sets_carry);
             let source = match kind {
                 AluKind::Bic | AluKind::Orn => self.invert(source),
                 _ => source,
             };
-            if dest == Dest::None && kind == AluKind::And {
-                self.load_value(RAX, rn);
-                match source {
-                    Source::Operand(operand) => self.asm.test(operand, RAX),
-                    Source::Const(constant) => self.asm.test_imm(Rm::Reg(RAX), constant),
-                }
-            } else {
-                let op = match kind {
-                    AluKind::Eor => Arith::Xor,
-                    AluKind::Orr | AluKind::Orn => Arith::Or,
-                    _ => Arith::And,
-                };
-                let accumulator = self.accumulator(dest, rn, false);
-                self.apply(op, accumulator, source);
-                if let Dest::Reg(rd) = dest {
-                    self.asm.store(guest(rd), accumulator);
-                }
+            let first = self.places.source(rn);
+            match kind {
+                AluKind::And if dest == Dest::None => self.test(first, source),
+                AluKind::Eor => self.compute(Arith::Xor, dest, first, source),
+                AluKind::Orr | AluKind::Orn => self.compute(Arith::Or, dest, first, source),
+                _ => self.compute(Arith::And, dest, first, source),
             }
         }
         if sets_nz {
-            self.store_nz(live);
-            self.keep_host_flags(HostFlags::Logical);
+            self.finish_flags(HostFlags::Logical, live.stored);
         }
     }
 
-    fn apply(&mut self, op: Arith, accumulator: Reg, source: Source) {
-        match source {
-            Source::Operand(operand) => self.asm.arith(op, accumulator, operand),
-            Source::Const(constant) => self.asm.arith_imm(op, Rm::Reg(accumulator), constant),
+    /// MOV and MVN. The result for the PC is in EAX.
+    fn move_operand(
+        &mut self,
+        kind: AluKind,
+        dest: Dest,
+        operand2: Operand2,
+        sets_carry: bool,
+        sets_nz: bool,
+    ) {
+        let place = match dest {
+            Dest::Reg(rd) => self.guest(rd),
+            _ => Rm::Reg(RAX),
+        };
+        let result = match place {
+            Rm::Reg(host) => host,
+            Rm::Mem { .. } => RAX,
+        };
+        let source = match operand2 {
+            Operand2::Shift { rm, kind, amount } => {
+                self.shift_by_constant(result, rm, (kind, amount), sets_carry);
+                Source::Operand(Rm::Reg(result))
+            }
+            _ => self.operand(operand2, sets_carry),
+        };
+        let (kind, source) = match (kind, source) {
+            (AluKind::Mvn, Source::Const(constant)) => (AluKind::Mov, Source::Const(!constant)),
+            other => other,
+        };
+        if kind == AluKind::Mov && !sets_nz && place != Rm::Reg(result) {
+            match source {
+                Source::Const(constant) => return self.asm.mov_imm(place, constant),
+                Source::Operand(Rm::Reg(host)) => return self.asm.store(place, host),
+                Source::Operand(_) => {}
+            }
+        }
+        self.load_source(result, source);
+        if kind == AluKind::Mvn {
+            self.asm.not(Rm::Reg(result));
+        }
+        self.asm.store(place, result);
+        if sets_nz {
+            self.asm.test(Rm::Reg(result), result);
+        }
+    }
+
+    /// Sets SF and ZF from the bits that both have.
+    pub(super) fn test(&mut self, first: Source, second: Source) {
+        match (first, second) {
+            (Source::Operand(place), Source::Const(constant))
+            | (Source::Const(constant), Source::Operand(place)) => {
+                self.asm.test_imm(place, constant);
+            }
+            (Source::Operand(Rm::Reg(host)), Source::Operand(place))
+            | (Source::Operand(place), Source::Operand(Rm::Reg(host))) => {
+                self.asm.test(place, host);
+            }
+            (_, Source::Operand(place)) => {
+                self.load_source(RAX, first);
+                self.asm.test(place, RAX);
+            }
+            (_, Source::Const(constant)) => {
+                self.load_source(RAX, first);
+                self.asm.test_imm(Rm::Reg(RAX), constant);
+            }
         }
     }
 
@@ -215,34 +425,12 @@ impl Emitter {
                 }
                 return Source::Const(value);
             }
-            Operand2::Reg(rm) => return Source::Operand(guest(rm)),
+            Operand2::Reg(rm) => return Source::Operand(self.guest(rm)),
             Operand2::Shift { rm, kind, amount } => {
-                self.asm.mov(RCX, guest(rm));
-                let carry_flag = match (kind, amount) {
-                    (ShiftKind::Lsr, 32) => {
-                        self.asm.bit_test(COUNT, 31);
-                        if carry {
-                            self.asm.setcc(Cond::Below, C);
-                        }
-                        self.asm.mov_imm(COUNT, 0);
-                        false
-                    }
-                    (ShiftKind::Asr, 32) => {
-                        self.asm.shift_imm(ShiftOp::Sar, COUNT, 31);
-                        self.asm.bit_test(COUNT, 0);
-                        true
-                    }
-                    _ => {
-                        self.asm.shift_imm(shift_op(kind), COUNT, amount);
-                        true
-                    }
-                };
-                if carry && carry_flag {
-                    self.asm.setcc(Cond::Below, C);
-                }
+                self.shift_by_constant(RCX, rm, (kind, amount), carry);
             }
             Operand2::Rrx { rm } => {
-                self.asm.mov(RCX, guest(rm));
+                self.asm.mov(RCX, self.guest(rm));
                 self.asm.zero_extend_8(RDX, C);
                 self.asm.neg(Rm::Reg(RDX));
                 self.asm.shift_imm(ShiftOp::Rcr, COUNT, 1);
@@ -261,11 +449,47 @@ impl Emitter {
         Source::Operand(COUNT)
     }
 
+    /// `result = rm` shifted by a constant. With `carry` the carry-out is stored
+    /// in C.
+    fn shift_by_constant(
+        &mut self,
+        result: Reg,
+        rm: u8,
+        (kind, amount): (ShiftKind, u8),
+        carry: bool,
+    ) {
+        let value = Rm::Reg(result);
+        match (kind, amount) {
+            (ShiftKind::Lsr, 32) => {
+                if carry {
+                    self.asm.bit_test(self.guest(rm), 31);
+                    self.asm.setcc(Cond::Below, C);
+                }
+                self.asm.mov_imm(value, 0);
+                return;
+            }
+            (ShiftKind::Asr, 32) => {
+                self.asm.mov(result, self.guest(rm));
+                self.asm.shift_imm(ShiftOp::Sar, value, 31);
+                if carry {
+                    self.asm.bit_test(value, 0);
+                }
+            }
+            _ => {
+                self.asm.mov(result, self.guest(rm));
+                self.asm.shift_imm(shift_op(kind), value, amount);
+            }
+        }
+        if carry {
+            self.asm.setcc(Cond::Below, C);
+        }
+    }
+
     /// Shifts by the low byte of `rs`, whose values above 31 have a defined
     /// result on Arm and are taken modulo 32 on x86.
     fn shift_by_register(&mut self, rm: u8, kind: ShiftKind, rs: u8) {
-        self.asm.mov(RDX, guest(rm));
-        self.asm.zero_extend_8(RCX, guest(rs));
+        self.asm.mov(RDX, self.guest(rm));
+        self.asm.zero_extend_8(RCX, self.guest(rs));
         let value = Rm::Reg(RDX);
         match kind {
             ShiftKind::Lsl | ShiftKind::Lsr => {
@@ -291,8 +515,8 @@ impl Emitter {
     /// count of zero leaves C unchanged.
     fn shift_by_register_with_carry(&mut self, rm: u8, kind: ShiftKind, rs: u8) {
         let value = Rm::Reg(RDX);
-        self.asm.mov(RDX, guest(rm));
-        self.asm.zero_extend_8(RCX, guest(rs));
+        self.asm.mov(RDX, self.guest(rm));
+        self.asm.zero_extend_8(RCX, self.guest(rs));
         // The value is placed so that the carry has a bit next to the
         // result in 64 bits. A count of 33 shifts out zeros or the sign.
         let carry_bit = match kind {

@@ -14,6 +14,8 @@
 use super::*;
 use rax_smir::abi::aarch64::Aarch64GuestRegs;
 
+/// Bytes of an S register.
+const WORD: usize = 4;
 /// Bytes of a V register.
 const REGISTER_BYTES: usize = 16;
 /// Bytes of the widest access: a pair of Q registers.
@@ -39,6 +41,11 @@ fn write_slot(state: &mut Aarch64GuestRegs, register: u32, bytes: &[u8]) {
 impl AArch64Cpu {
     /// Load registers of `size` bytes one after the other.
     fn jit_read_vector(&self, addr: u64, bytes: &mut [u8], size: usize) -> Result<(), ArmError> {
+        if (size, bytes.len()) == (WORD, 2 * WORD) {
+            let (first, second) = self.read_pair(addr, WORD, self.current_el > 0)?;
+            bytes.copy_from_slice(&(first | second << 32).to_le_bytes());
+            return Ok(());
+        }
         for (index, register) in bytes.chunks_exact_mut(size).enumerate() {
             let va = addr.wrapping_add((index * size) as u64);
             let value = self.read_vector_unit(va, size)?;
@@ -49,6 +56,13 @@ impl AArch64Cpu {
 
     /// Store registers of `size` bytes one after the other.
     fn jit_write_vector(&mut self, addr: u64, bytes: &[u8], size: usize) -> Result<(), ArmError> {
+        if size == WORD
+            && let Ok(pair) = <[u8; 2 * WORD]>::try_from(bytes)
+        {
+            let pair = u64::from_le_bytes(pair);
+            let values = (pair & u64::from(u32::MAX), pair >> 32);
+            return self.write_pair(addr, WORD, values, self.current_el > 0);
+        }
         for (index, register) in bytes.chunks_exact(size).enumerate() {
             let va = addr.wrapping_add((index * size) as u64);
             let mut value = [0; REGISTER_BYTES];

@@ -1,9 +1,11 @@
 //! Accesses of native code that cross a page.
 //!
-//! An entry of the fast TLB covers one page, so native code calls back for an
-//! access to two pages even if both have an entry. Code that copies or adds up
-//! unaligned vectors does that for one access in 64 to 256. The callbacks then
-//! use the two entries under the conditions under which native code uses one.
+//! An entry of the fast TLB covers one page. Native code looks for the entries of
+//! both pages itself where `rax_smir` has a form for the access: on x86-64 hosts for
+//! all accesses of 16 and 32 bytes, and on AArch64 hosts for whole Q registers and most
+//! other pairs. Every other access to two pages calls back even if both have an entry.
+//! The callbacks then use the two entries under the conditions under which native code
+//! uses one.
 
 use super::*;
 use rax_memory::atomic_ram::{atomic_load_le_ptr, atomic_store_le_ptr};
@@ -14,6 +16,13 @@ const PAGE_BYTES: u64 = 4096;
 /// Most bytes of an access: LD4 and ST4 of Q registers.
 const MOST_BYTES: usize = 64;
 const WORD: usize = 8;
+
+#[cfg(test)]
+thread_local! {
+    /// Accesses to two pages that both had an entry. Native code that looks at both
+    /// entries itself makes none.
+    pub(super) static ACCESSES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
 
 /// A part of an access within one page.
 struct Part {
@@ -110,7 +119,10 @@ impl AArch64Cpu {
                 .native_address(self.current_el, va, write)?;
             Some(Part { host, bytes })
         };
-        Some([part(va, first)?, part(second_page, length - first)?])
+        let parts = [part(va, first)?, part(second_page, length - first)?];
+        #[cfg(test)]
+        ACCESSES.set(ACCESSES.get() + 1);
+        Some(parts)
     }
 
     /// Load the bytes at `va` if they cross a page and the fast TLB has both

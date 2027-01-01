@@ -377,7 +377,9 @@ fn random_batches_agree_with_single_steps() {
                     stops += 1;
                     break;
                 }
-                starts_at_stops += u64::from(ranges.contains(expected.0));
+                // There is no instruction if EPSR.T is clear, only a fault.
+                let is_start_at_stop = ranges.contains(expected.0) && stepped.cpu.thumb_state();
+                starts_at_stops += u64::from(is_start_at_stop);
                 visited.push(expected.0);
                 expected.1 = stepped.step_insn();
                 if !matches!(expected.1, Ok(None)) {

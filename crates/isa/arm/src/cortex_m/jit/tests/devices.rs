@@ -369,6 +369,63 @@ fn lists_reach_the_device_and_the_code_behind_it() {
     }
 }
 
+/// A handler returns with a list that starts in the device and ends with the PC
+/// in RAM. Native code looks at the PC first and may leave the list to the
+/// runtime, but the device sees each word once.
+#[test]
+fn a_list_with_the_return_address_reads_the_device_once() {
+    const COUNT: u32 = 50;
+    /// The return of another function: bx lr.
+    const FUNCTION: u32 = HANDLER + 0x20;
+    let program = [
+        0xDF00, // loop: svc #0
+        0x4059, // eors r1, r3
+        0x1853, // adds r3, r2, r1
+        0x3801, // subs r0, #1
+        0xD1FA, // bne loop
+        BKPT,
+    ];
+    for (name, value) in [("exception", 0xFFFF_FFF9), ("function", FUNCTION | 1)] {
+        for words_of_device in [0, 1, 2] {
+            let mut pair = new_boards();
+            pair.code(CODE, &program);
+            // ldmia.w r6, {r1, r2, pc}
+            pair.code(HANDLER, &[0xE896, 0x8006]);
+            pair.code(FUNCTION, &[0x4770]);
+            let base = UPPER - 4 * words_of_device;
+            pair.both(|cpu| {
+                cpu.takes_calls = true;
+                let memory = cpu.memory_mut();
+                for (word, value) in [(0, 0x1234), (4, 0x5678), (8, value)] {
+                    if base + word >= UPPER {
+                        memory.write_u32((base + word).into(), value).unwrap();
+                    }
+                }
+            });
+            pair.set(0, COUNT);
+            pair.set(3, 0);
+            pair.set(6, base);
+            let label = format!("{name}, {words_of_device} words");
+            for limit in [1, 2, 3, 7, 10_000] {
+                pair.run_described(limit, || label.clone());
+            }
+            assert_eq!(pair.native.regs[0], 0, "{label}");
+            let states = [&pair.native, &pair.interpreted].map(|cpu| {
+                let mut bytes = [0; 4];
+                cpu.memory().read(DEVICE.into(), &mut bytes).unwrap();
+                bytes
+            });
+            assert_eq!(states[0], states[1], "accesses of {label}");
+            let stats = stats(&pair.native);
+            assert_eq!(
+                (stats.interpreted, stats.cold),
+                (0, 0),
+                "{label}: {stats:?}"
+            );
+        }
+    }
+}
+
 /// An address in the device, in RAM or at one of their ends.
 fn address(random: &mut Random) -> u32 {
     match random.below(8) {
@@ -531,7 +588,7 @@ fn measure(cpu: &mut CortexMCpu, driver: &Driver) -> f64 {
 /// optimization.
 #[test]
 #[ignore = "measures speed"]
-fn driver_loop_time() {
+fn measure_driver_loops() {
     for driver in DRIVERS.iter().chain(&RUNTIME_DRIVERS) {
         let [mut native, mut interpreted] = [CortexMVariant::CortexM4; 2].map(new_board);
         compile_eagerly(&mut native);

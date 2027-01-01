@@ -198,7 +198,9 @@ pub struct RiscVRegionExits {
     pub observed_jumps: HashMap<BlockId, u64>,
     /// Check at every block entry that the block's instructions fit in
     /// `retirement_budget`, and exit with `EXIT_BUDGET` at the block's PC when
-    /// they do not. `loop_budget` is then unused.
+    /// they do not. `loop_budget` is then unused. The region divides the budget into
+    /// slices, and looks at `exit_request_ptr` only at the end of each. A callback of
+    /// a load or a store that wants the region to end earlier lowers the budget.
     pub exact_budget: bool,
     /// Search `chain_table_ptr` on exits to a guest PC, and ask `resolve_fn` for
     /// an address that it does not have, before returning.
@@ -485,14 +487,6 @@ mod tests {
             assert_eq!(state.pc, 0x1000);
             assert_eq!(state.exit_reason, EXIT_BUDGET);
         }
-
-        // A pending exit request stops the loop after one iteration.
-        let request = AtomicU32::new(1);
-        let mut state = state();
-        state.exit_request_ptr = &raw const request as u64;
-        region.run(&mut state);
-        assert_eq!(state.x[1], 1);
-        assert_eq!(state.exit_reason, EXIT_BUDGET);
     }
 
     #[test]

@@ -62,14 +62,24 @@ pub(super) fn is_scalable(raw: u32) -> bool {
     raw >> 25 & 15 == 0b0010
 }
 
+/// Whether `raw` is a conversion of SVE to or from half precision, which ignores
+/// FPCR.AHP: `FCVT`, `FCVTNT` or `FCVTLT`.
+pub(super) fn converts_scalable_halves(raw: u32) -> bool {
+    raw & 0xffbe_e000 == 0x6588_a000 || raw & 0xfffe_e000 == 0x6488_a000
+}
+
 /// Whether `raw` is a `DSB`, with or without the `nXS` qualifier.
 pub(super) fn is_synchronization_barrier(raw: u32) -> bool {
     raw & 0xffff_f0ff == 0xd503_309f || raw & 0xffff_f3ff == 0xd503_323f
 }
 
-/// Whether `raw` ends a region or is a system instruction without SMIR.
-pub(super) fn is_interpreted_word(raw: u32) -> bool {
-    leaves_stream(raw) || is_interpreted_system(raw)
+/// Whether `raw` is in one of the groups whose instructions access memory: the loads
+/// and stores, those of SVE, and `DC ZVA`, `DC GVA` and `DC GZVA`.
+pub(super) fn is_access(raw: u32) -> bool {
+    // Loads and stores have op0 = x1x0, those of SVE op0 = 0010.
+    raw >> 25 & 0b0101 == 0b0100
+        || is_scalable(raw) && raw >> 31 != 0
+        || raw & 0xffff_ff00 == 0xd50b_7400
 }
 
 /// Whether `raw` is a hint that has no effect on a CPU with `features`.
@@ -319,7 +329,6 @@ mod tests {
             (0x0000_0000, "udf #0"),
         ] {
             assert!(leaves_stream(raw), "{name}");
-            assert!(is_interpreted_word(raw), "{name}");
         }
         for (raw, name) in [
             (0xd503_205f, "wfe"),
@@ -401,7 +410,6 @@ mod tests {
             (0xd50b_7420, "dc zva, x0"),
         ] {
             assert!(is_interpreted_system(raw), "{name}");
-            assert!(is_interpreted_word(raw), "{name}");
         }
         for (raw, name) in [
             (0xd503_201f, "nop"),
@@ -418,7 +426,62 @@ mod tests {
             (0xd51b_4423, "msr fpsr, x3"),
             (0x9100_0400, "add x0, x0, #1"),
         ] {
-            assert!(!is_interpreted_word(raw), "{name}");
+            assert!(!is_interpreted_system(raw), "{name}");
+        }
+    }
+
+    #[test]
+    fn accesses_are_found_by_their_group() {
+        for (raw, name) in [
+            (0xf940_0000, "ldr x0, [x0]"),
+            (0x5800_0040, "ldr x0, .+8"),
+            (0xa9bf_7bfd, "stp x29, x30, [sp, #-16]!"),
+            (0x3d80_0020, "str q0, [x1]"),
+            (0x4c40_7000, "ld1 {v0.16b}, [x0]"),
+            (0x08df_fc20, "ldarb w0, [x1]"),
+            (0xf820_0041, "ldadd x0, x1, [x2]"),
+            (0xd920_0420, "stg x0, [x1], #0"),
+            (0xa5e0_4000, "ld1d {z0.d}, p0/z, [x0, x0, lsl #3]"),
+            (0xe5e0_4000, "st1d {z0.d}, p0, [x0, x0, lsl #3]"),
+            (0xd50b_7420, "dc zva, x0"),
+        ] {
+            assert!(is_access(raw), "{name}");
+        }
+        for (raw, name) in [
+            (0x9100_0400, "add x0, x0, #1"),
+            (0x04e0_0000, "add z0.d, z0.d, z0.d"),
+            (0xd50b_7520, "ic ivau, x0"),
+            (0xd503_3bbf, "dmb ish"),
+            (0xd61f_0000, "br x0"),
+            (0x1e62_2820, "fadd d0, d1, d2"),
+            (0x4ea2_1c20, "mov v0.16b, v1.16b"),
+        ] {
+            assert!(!is_access(raw), "{name}");
+        }
+    }
+
+    #[test]
+    fn conversions_of_sve_that_have_halves_are_exact() {
+        for (raw, name) in [
+            (0x6588_a020, "fcvt z0.h, p0/m, z1.s"),
+            (0x65c8_bfff, "fcvt z31.h, p7/m, z31.d"),
+            (0x6589_a020, "fcvt z0.s, p0/m, z1.h"),
+            (0x65c9_a020, "fcvt z0.d, p0/m, z1.h"),
+            (0x6488_a020, "fcvtnt z0.h, p0/m, z1.s"),
+            (0x6489_a020, "fcvtlt z0.s, p0/m, z1.h"),
+        ] {
+            assert!(converts_scalable_halves(raw), "{name}");
+        }
+        for (raw, name) in [
+            (0x65ca_a020, "fcvt z0.s, p0/m, z1.d"),
+            (0x65cb_a020, "fcvt z0.d, p0/m, z1.s"),
+            (0x658a_a020, "bfcvt z0.h, p0/m, z1.s"),
+            (0x64ca_a020, "fcvtnt z0.s, p0/m, z1.d"),
+            (0x64cb_a020, "fcvtlt z0.d, p0/m, z1.s"),
+            (0x648a_a020, "bfcvtnt z0.h, p0/m, z1.s"),
+            (0x1e23_c020, "fcvt h0, s1"),
+        ] {
+            assert!(!converts_scalable_halves(raw), "{name}");
         }
     }
 

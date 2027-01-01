@@ -97,6 +97,14 @@ impl AArch64Cpu {
         if !self.fp_traps_enabled() || !Self::fp_transaction_word(word) {
             return self.decode_and_execute(word);
         }
+        if self.is_streaming() {
+            // These instructions neither read FPCR as a register nor change the mode.
+            let controls = self.fpcr;
+            self.fpcr = self.effective_fpcr();
+            let result = self.decode_and_execute(word);
+            self.fpcr = controls;
+            return result;
+        }
         let enabled = (self.fpcr >> 8) & STATUS;
         let old_fpsr = self.fpsr;
         let underflow = UnderflowScope::begin(self.fpcr);

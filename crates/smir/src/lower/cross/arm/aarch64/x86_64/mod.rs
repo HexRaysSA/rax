@@ -48,6 +48,8 @@ mod encoded_products;
 mod encoded_vector;
 mod exclusive;
 mod fallback;
+mod flag_plan;
+mod flag_sources;
 mod flags;
 mod float;
 mod float_convert;
@@ -60,8 +62,11 @@ mod integer;
 mod linked;
 mod multiply;
 mod nzcv_slot;
+mod open_granule;
 mod operands;
+mod page_crossings;
 mod page_loops;
+mod pair_access;
 mod pauth;
 mod region;
 mod retirement;
@@ -92,6 +97,7 @@ pub use sequence::lowers_sequence;
 
 use asm::ConstantPool;
 use cold::ColdPath;
+use conditional_compare::WaitingCompare;
 use flags::HostNzcv;
 use float_environment::FloatControls;
 use homes::Homes;
@@ -155,9 +161,11 @@ pub struct Aarch64X86_64Lowerer {
     sse2_block: Option<i32>,
     /// Frame slot of the exclusive monitor.
     monitor: Option<i32>,
-    /// Blocks at whose start that monitor may be armed.
+    /// The load-exclusives that need an open granule, see [`armed_monitor`].
+    open_loads: FastHashSet<armed_monitor::Position>,
+    /// Blocks at whose start a monitor that compares values may be armed.
     armed_blocks: FastHashSet<BlockId>,
-    /// Whether it may be armed at the current position.
+    /// Whether one may be armed at the current position.
     monitor_may_be_armed: bool,
 
     region: RegionPlan,
@@ -172,6 +180,8 @@ pub struct Aarch64X86_64Lowerer {
     /// that MXCSR belongs to it.
     uses_host_fp: bool,
     controls: FloatControls,
+    /// `controls` at the entry of a function that changes FPCR.
+    entry_controls: FloatControls,
     /// The block whose code is being emitted.
     block: BlockId,
     /// Guest PC of that block.
@@ -184,6 +194,8 @@ pub struct Aarch64X86_64Lowerer {
     host_nzcv: Option<HostNzcv>,
     /// The first condition that is tested after a comparison.
     next_condition: Option<Condition>,
+    /// The conditional comparison that the branch at the end of the block emits.
+    waiting_compare: Option<WaitingCompare>,
     /// Whether the code being emitted is an out-of-line slow path.
     emitting_cold_path: bool,
     /// Callback calls outside slow paths in the last lowered function.
@@ -208,6 +220,7 @@ pub struct Aarch64X86_64Lowerer {
     atomic_helpers: bool,
     atomic_pair_helpers: bool,
     shared_memory: bool,
+    single_pairs: bool,
     linked: Option<LinkedState>,
     /// Loops with a second copy in the function that is being lowered.
     copies: Option<LoopCopies>,
@@ -234,6 +247,7 @@ impl Aarch64X86_64Lowerer {
             call_block: None,
             sse2_block: None,
             monitor: None,
+            open_loads: FastHashSet::default(),
             armed_blocks: FastHashSet::default(),
             monitor_may_be_armed: false,
             region: RegionPlan::default(),
@@ -243,12 +257,14 @@ impl Aarch64X86_64Lowerer {
             recent_misses: FastHashMap::default(),
             uses_host_fp: false,
             controls: FloatControls::default(),
+            entry_controls: FloatControls::default(),
             block: BlockId(0),
             block_pc: 0,
             operation: 0,
             renaming: None,
             host_nzcv: None,
             next_condition: None,
+            waiting_compare: None,
             emitting_cold_path: false,
             hot_helper_calls: 0,
             native_exits: HashMap::new(),
@@ -267,6 +283,7 @@ impl Aarch64X86_64Lowerer {
             atomic_helpers: false,
             atomic_pair_helpers: false,
             shared_memory: false,
+            single_pairs: false,
             linked: None,
             copies: None,
             host: HostFeatures::detect(),
@@ -331,8 +348,10 @@ impl Aarch64X86_64Lowerer {
     }
 
     /// Other CPUs run on the same memory. The monitor in the frame compares only
-    /// values, and a store of an equal value has to clear a monitor too, so the
-    /// runtime gets it before the next access that is not its store-exclusive.
+    /// values, and a store of an equal value has to clear a monitor too. If this CPU
+    /// accesses memory between a load-exclusive and its store-exclusive, they use the
+    /// version of an open granule in the TLB of [`Self::set_recent_pages`], or the
+    /// runtime gets the monitor before that access.
     pub fn set_shared_memory(&mut self, shared: bool) {
         self.shared_memory = shared;
     }

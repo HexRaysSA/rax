@@ -492,7 +492,7 @@ fn run_program(
     let mut code = instructions.concat();
     code.extend([0x90; 8]);
     assert!(code.len() < SPACING as usize);
-    pair.load(pc, &code);
+    pair.load_random(pc, &code);
     pair.both(|machine| {
         prepare(machine, pc, state);
         configure(&mut machine.cpu);

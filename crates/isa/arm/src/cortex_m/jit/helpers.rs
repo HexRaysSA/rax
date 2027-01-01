@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, Ordering};
 
 use rax_model_arm::common::cpu::AccessType;
 use rax_smir::abi::aarch64::A64LoadRet;
+use rax_smir::abi::aarch64::exclusive_monitor::A64FrameMonitor;
 
 use super::tlb::Tlb;
 use crate::cortex_m::cpu::CortexMCpu;
@@ -469,7 +470,9 @@ pub(super) unsafe extern "C" fn load_exclusive(
     }
 }
 
-/// STREX and its narrow forms. The value is the status register.
+/// STREX and its narrow forms. The value is the status register. `size` may have
+/// [`A64FrameMonitor::OPEN_GRANULE`], which has no meaning here: the addresses of
+/// exclusive accesses match no page.
 ///
 /// # Safety
 ///
@@ -486,7 +489,7 @@ pub(super) unsafe extern "C" fn store_exclusive(
         return REFUSED;
     };
     let bytes = (value as u32).to_le_bytes();
-    let bytes = &bytes[..size as usize];
+    let bytes = &bytes[..(size & !A64FrameMonitor::OPEN_GRANULE) as usize];
     // SAFETY: This is a call from native code.
     let result = unsafe {
         if !context.admits_write(address, bytes) {

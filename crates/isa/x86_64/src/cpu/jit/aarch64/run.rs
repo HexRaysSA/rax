@@ -122,7 +122,8 @@ impl X86_64Vcpu {
             stats.count_run(entry, retired, context.regs.exit_reason, started.elapsed());
         }
         self.jit_host.recorded_retirement = context.recorded;
-        self.jit_look_at_distances(&mut context.regs);
+        self.jit_look_at_distances(&mut context.ext);
+        self.jit_look_at_page_changes(&mut context.regs);
         self.jit_host.context = Some(context);
         self.jit_leave_region();
     }

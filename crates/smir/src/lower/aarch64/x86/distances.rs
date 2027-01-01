@@ -4,13 +4,14 @@
 //! address of a page. A load that waits for its entry completes about 7 cycles
 //! later than one with a known address on an Apple M4. That matters where the
 //! value decides a branch, because the host learns that much later that it has
-//! guessed the wrong direction. A load of this kind uses the distance in
-//! [`Aarch64GuestRegs::distances`] that belongs to its base register, and compares
-//! it with the entry while the load is under way.
+//! guessed the wrong direction. Most loads know the distance from their
+//! [recent page](super::recent_pages). One that seldom finds its page there uses the
+//! distance in [`Aarch64GuestRegs::distances`] that belongs to its base register,
+//! and compares it with the entry while the load is under way.
 //!
 //! The comparison precedes the load in the program. So a wrong distance has no
 //! effect: the code out of line replaces it before the load. It counts these
-//! cases in [`Aarch64GuestRegs::page_changes_left`], and the runtime gives up
+//! cases in [`X86A64ExtState::distance_mistakes`], and the runtime gives up
 //! [`X86A64RegionOptions::expects_distances`] if there are many.
 //!
 //! Accesses through RSP and RBP seldom decide a branch that is hard to guess.
@@ -19,8 +20,10 @@
 //! [`X86A64RegionOptions::expects_distances`]: super::X86A64RegionOptions::expects_distances
 
 use crate::abi::aarch64::Aarch64GuestRegs;
+use crate::abi::aarch64::x86_guest::X86A64ExtState;
 
 use super::asm::Label;
+use super::entry::extension;
 use super::memory::EffectiveAddress;
 use super::{ColdKind, RegionEmitter, S1, S2, STATE};
 
@@ -83,10 +86,10 @@ impl RegionEmitter<'_> {
             asm.add(true, pointer, pointer, S2);
         }
 
-        let changes = Aarch64GuestRegs::PAGE_CHANGES_LEFT_OFFSET as usize;
-        asm.ldr(3, S1, STATE, changes);
-        asm.add_imm(true, S1, S1, -1, S1);
-        asm.str(3, S1, STATE, changes);
+        let mistakes = extension(X86A64ExtState::DISTANCE_MISTAKES_OFFSET);
+        asm.ldr(3, S1, STATE, mistakes);
+        asm.add_imm(true, S1, S1, 1, S1);
+        asm.str(3, S1, STATE, mistakes);
         asm.b(resume);
     }
 }

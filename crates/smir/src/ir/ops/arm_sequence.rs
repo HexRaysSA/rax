@@ -15,6 +15,8 @@ pub const ARM_SEQUENCE_CPU: u8 = 1;
 /// The temporary that holds the host address of the first allocation tag, in a
 /// sequence with an access to tags. Native code does not need the CPU there.
 pub const ARM_SEQUENCE_TAGS: u8 = 1;
+/// The bits of an instruction where fields for general-purpose temporaries start.
+pub(crate) const ARM_SEQUENCE_FIELDS: [u32; 4] = [0, 5, 10, 16];
 
 /// One step of an [`ArmSequence`]. `general` is the number of a general-purpose
 /// temporary, `vector` that of a host vector register.
@@ -25,7 +27,7 @@ pub enum ArmStep {
     /// vector registers and whether it writes NZCV.
     Instruction {
         word: u32,
-        /// Bits of the word where these fields start: 0, 5 and 16.
+        /// Bits of the word where these fields start: 0, 5, 10 and 16.
         general: u32,
     },
     /// Load all 128 bits of a vector register.
@@ -181,8 +183,9 @@ impl ArmSequence {
         let used = guest_vectors | self.vector_temporaries;
         let step_valid = |step: &ArmStep| match *step {
             ArmStep::Instruction { word, general } => {
-                general & !(1 | 1 << 5 | 1 << 16) == 0
-                    && [0, 5, 16].into_iter().all(|shift| {
+                let fields = ARM_SEQUENCE_FIELDS;
+                general & !fields.iter().fold(0, |all, shift| all | 1 << shift) == 0
+                    && fields.into_iter().all(|shift| {
                         general >> shift & 1 == 0
                             || (word >> shift & 31) < u32::from(ARM_SEQUENCE_TEMPORARIES)
                     })
@@ -296,11 +299,13 @@ impl ArmSequence {
         access.or_else(|| self.elements.map(|elements| elements.stores))
     }
 
-    /// Whether a step is `LDAR`, `STLR` or `LDAPR`.
+    /// Whether a step is `LDAR`, `STLR`, `LDAPR` or `DMB`.
     fn is_ordered(&self) -> bool {
         self.steps.iter().any(|step| match *step {
             ArmStep::Instruction { word, .. } => {
-                word & 0x3fbf_fc00 == 0x089f_fc00 || word & 0x3fff_fc00 == 0x38bf_c000
+                word & 0x3fbf_fc00 == 0x089f_fc00
+                    || word & 0x3fff_fc00 == 0x38bf_c000
+                    || word & 0xffff_f0ff == 0xd503_30bf
             }
             _ => false,
         })

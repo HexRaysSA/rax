@@ -15,7 +15,6 @@ use rax_smir::abi::x86_64::{
     X86_VECTORS_IN_STATE, X86ChainEntry, X86LevelChange, x86_chain_slot,
 };
 use rax_smir::runtime::{ExecMem, x86_level_change_entry};
-use rax_smir_x86_64::lower::X86_LINKED_ENTRY_DISTANCE;
 
 use super::admission::JIT_CACHE_CAP;
 use super::fallback::rax_jit_exec_chained_insn;
@@ -316,9 +315,7 @@ impl ChainTable {
             return true;
         }
         let offset = region.entry_offset_at(guest_pc);
-        let linked = region
-            .has_linked_entries
-            .then_some(offset + X86_LINKED_ENTRY_DISTANCE);
+        let linked = region.linked_entry.map(|entry| entry.behind(offset));
         let vector_state = region.vector_state();
         let entry = region
             .exec
@@ -955,9 +952,7 @@ impl X86_64Vcpu {
     /// Fill `gr` for regions that compute with registers and guest memory, and
     /// for the instructions of `is_kernel_control`.
     pub(super) fn load_chain_state(&mut self, gr: &mut GuestRegs) {
-        gr.retired_count = self.insn_count;
-        gr.retirement_active = 1;
-        gr.ctx = self as *mut X86_64Vcpu as u64;
+        self.start_native_run(gr);
         gr.stack_flags_rflags_valid = 0;
         gr.x86_vsib_frontier_lane_plus_one = 0;
         gr.x86_vsib_instruction_ordinal = 0;

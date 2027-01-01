@@ -8,7 +8,7 @@ use rax_model_arm::common::sysreg::Cp15Encoding;
 use rax_model_arm::decoder::{DecodedInsn, Mnemonic};
 
 impl AArch64Cpu {
-    pub(super) fn check_aarch32_translation_regime(&self) -> Result<(), ArmError> {
+    pub(in crate::aarch64) fn check_aarch32_translation_regime(&self) -> Result<(), ArmError> {
         let controls = self.pauth_controls();
         let regime = controls.regime_el();
         if controls.sctlr[regime] & 1 != 0
@@ -33,7 +33,9 @@ impl AArch64Cpu {
                 | Mnemonic::VMSR
                 | Mnemonic::VMRS
         );
-        if transfer {
+        // At EL0 the executor has the rules for every register: those that EL0
+        // cannot reach are UNDEFINED.
+        if transfer && self.current_el != 0 {
             let cp = (insn.raw >> 8) & 15;
             let crn = (insn.raw >> 16) & 15;
             let opc1 = (insn.raw >> 21) & 7;

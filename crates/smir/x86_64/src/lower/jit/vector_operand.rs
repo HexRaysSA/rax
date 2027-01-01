@@ -424,9 +424,13 @@ impl X86_64Lowerer {
             self.emit_rewritten_operand(operand.narrow_leaf, &deferred.rewritten)?;
             X86Emitter::new(&mut self.code).emit_mov_rr(rsi, rax, OpWidth::W64);
         }
+        let in_two_pages = self.emit_operand_in_two_pages(operand.is_load, operand.size);
         let refused = self.emit_operand_transfer(operand.is_load, operand.size);
         if operand.is_load {
             self.emit_point_rsi_to_vector_scratch();
+        }
+        if let Some(jump) = in_two_pages {
+            self.patch_short_jump(jump);
         }
         self.emit_jump_back(&[0xE9], deferred.resume)?; // jmp
 

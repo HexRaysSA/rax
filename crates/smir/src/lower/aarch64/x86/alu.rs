@@ -283,6 +283,15 @@ impl RegionEmitter<'_> {
         bits: u32,
         needed: u8,
     ) -> Result<(), LowerError> {
+        if dst.is_none() && b == Operand::Imm(0) && a != S0 {
+            // A comparison with zero has no carry and leaves the value as its result, so
+            // it has the flags of TEST. S0 could change before something reads PF.
+            if needed & NZCV != 0 {
+                self.set_nz(a, bits);
+            }
+            self.define_logic_parity(needed, a);
+            return Ok(());
+        }
         if needed & NZCV != 0 {
             self.emit_narrow_flags(subtract, a, b, bits);
             self.define_carry(subtract);

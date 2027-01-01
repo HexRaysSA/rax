@@ -3,6 +3,7 @@
 pub mod exclusive_monitor;
 pub mod jump_table;
 pub mod level_tables;
+pub mod open_pages;
 pub mod pauth_results;
 pub mod recent_pages;
 // The guard callback has a System V signature, which only x86-64 targets accept.
@@ -241,6 +242,8 @@ pub struct Aarch64GuestRegs {
     pub load_excl_fn: u64,
     /// Store-exclusive (`STXR`/`STLXR`) helper:
     /// `extern "C" fn(ctx, addr, value, size) -> A64LoadRet` (`value` = status 0/1, `ok` = access ok).
+    /// `size` may have [`exclusive_monitor::A64FrameMonitor::OPEN_GRANULE`] if
+    /// `pass_on_monitor_fn` is set.
     pub store_excl_fn: u64,
     /// Clear-exclusive (`CLREX`) helper:
     /// `extern "C" fn(ctx)`.
@@ -316,9 +319,8 @@ pub struct Aarch64GuestRegs {
     /// load writes `pair`. A store reads it and returns its status as `value`.
     pub exclusive_pair_fn: u64,
     /// Counts down the accesses of native code to another page than the last one
-    /// through the same base register, see [`recent_pages`]. For an x86-64 guest,
-    /// it counts down the loads that expected another distance than they found, see
-    /// [`Self::distances`].
+    /// through the same base register, see [`recent_pages`] and, for an x86-64 guest,
+    /// [`crate::abi::recent_pages`].
     pub page_changes_left: u64,
     /// Guest PC of the access that has counted down to 0. The runtime clears it.
     pub page_change_pc: u64,
@@ -339,6 +341,12 @@ pub struct Aarch64GuestRegs {
     /// the entry of the fast TLB before a load takes effect. Only native code uses
     /// them.
     pub distances: [u64; Self::DISTANCES],
+    /// Reserve the location of a load-exclusive in native code for an x86-64 host:
+    /// `extern "C" fn(ctx, monitor: *const A64FrameMonitor) -> armed`. The result is 0
+    /// if the memory has changed since the load, see
+    /// [`exclusive_monitor::A64FrameMonitor`]. Without it, native code loads again with
+    /// `load_excl_fn`.
+    pub pass_on_monitor_fn: u64,
 }
 
 impl Default for Aarch64GuestRegs {
@@ -356,6 +364,7 @@ impl Default for Aarch64GuestRegs {
             page_loop: [0; 6],
             retirement_limit: 0,
             distances: [0; Self::DISTANCES],
+            pass_on_monitor_fn: 0,
             x86_ext_ptr: 0,
             access_callout_fn: 0,
             instruction_helper_fn: 0,
@@ -478,6 +487,7 @@ impl Aarch64GuestRegs {
     pub const PAGE_LOOP_OFFSET: i32 = Self::PAGE_CHANGE_PC_OFFSET + 8;
     pub const RETIREMENT_LIMIT_OFFSET: i32 = Self::PAGE_LOOP_OFFSET + 6 * 8;
     pub const DISTANCES_OFFSET: i32 = Self::RETIREMENT_LIMIT_OFFSET + 8;
+    pub const PASS_ON_MONITOR_FN_OFFSET: i32 = Self::DISTANCES_OFFSET + Self::DISTANCES as i32 * 8;
 
     /// Distances in [`Self::distances`]. The base registers of an x86-64 guest have
     /// one each.
@@ -499,6 +509,11 @@ impl Aarch64GuestRegs {
     /// Native code can repeat the instruction of an `access_callout_fn`, a
     /// load-exclusive that uses the monitor of the host.
     pub const ACCESS_REPEATABLE: u64 = 1 << 2;
+    /// Native code can repeat the instruction of an `access_callout_fn`. It has left the
+    /// instruction because the TLB does not have the page, or for a reason that a
+    /// translation does not change, so the runtime asks for the repetition only if
+    /// the page is new in the TLB. An exclusive access uses the monitor of native code.
+    pub const ACCESS_RETRIES: u64 = 1 << 3;
     /// Result of an `access_callout_fn` that has done nothing but provide the
     /// translation. Native code repeats the instruction.
     pub const ACCESS_REPEATS: u64 = 2;
@@ -842,7 +857,9 @@ mod tests {
         assert_eq!(offset_of!(Aarch64GuestRegs, retirement_limit), 1280);
         assert_eq!(Aarch64GuestRegs::DISTANCES_OFFSET, 1288);
         assert_eq!(offset_of!(Aarch64GuestRegs, distances), 1288);
-        assert_eq!(size_of::<Aarch64GuestRegs>(), 1416);
+        assert_eq!(Aarch64GuestRegs::PASS_ON_MONITOR_FN_OFFSET, 1416);
+        assert_eq!(offset_of!(Aarch64GuestRegs, pass_on_monitor_fn), 1416);
+        assert_eq!(size_of::<Aarch64GuestRegs>(), 1424);
         assert_eq!(Aarch64GuestRegs::EXIT_VALID, 1);
         assert_eq!(Aarch64GuestRegs::EXIT_AARCH32_T, 2);
         assert_eq!(Aarch64GuestRegs::EXIT_AARCH32_T_VALID, 4);

@@ -4,7 +4,9 @@
 //! module selects the loops of a region, and [`code`] contains the blocks between
 //! the copies. A jump to `step` or `wait` contains the few instructions of the
 //! block. The fast copy looks for requests to the hart only on its way to the
-//! guard.
+//! guard. With exact bounds, the guard also lowers the number of iterations to those
+//! that the slice covers ([`PageLoops::instructions_of_pass`]), so the blocks of the
+//! fast copy count their instructions without a comparison.
 //!
 //! A translation stays valid until the native code ends or calls the runtime
 //! for an operation that can change it. A loop with such an operation has one
@@ -15,13 +17,14 @@ mod code;
 use std::ops::Deref;
 
 use super::analysis::Graph;
+use super::exits::SLICE;
 use super::host_calls::ends_with_host_call;
 use crate::ir::SmirFunction;
 use crate::ir::ops::OpKind;
 use crate::ir::types::{BlockId, MemWidth};
 use crate::lower::cross::riscv::lowerer::RegionOptions;
 use crate::optimize::page_loops as shared;
-use crate::optimize::page_loops::{PageLoopRules, Role};
+use crate::optimize::page_loops::{PageLoop, PageLoopRules, Role};
 
 /// Most translations that the fast copy of a loop keeps.
 pub(super) const MAX_STREAMS: usize = 4;
@@ -31,6 +34,10 @@ pub(super) struct PageLoops {
     shared: shared::PageLoops,
     /// The options of the region for the blocks of both copies.
     pub options: RegionOptions,
+    /// For each loop, the most instructions of one iteration if its fast copy has no
+    /// access that could call the runtime. The guard then allows as many iterations as
+    /// the slice covers, and the blocks of the copy do not compare the count.
+    passes: Vec<Option<u64>>,
 }
 
 impl Deref for PageLoops {
@@ -57,6 +64,33 @@ fn keeps_translations(kind: &OpKind) -> bool {
         OpKind::RvVector { .. } => false,
         _ => !(kind.reads_memory() || kind.writes_memory() || kind.has_side_effects()),
     }
+}
+
+/// The most instructions that one iteration of the fast copy of `found` retires, or
+/// `None` if an access in it has no translation from the guard: its callback could
+/// make the slice shorter.
+fn instructions_of_pass(
+    pages: &shared::PageLoops,
+    found: &PageLoop,
+    options: &RegionOptions,
+) -> Option<u64> {
+    let blocks = found.blocks().filter_map(|slow| found.fast_copy(slow));
+    let mut instructions = 0;
+    for id in blocks {
+        let block = pages.func.get_block(id)?;
+        let has_translations = block.ops.iter().enumerate().all(|(position, op)| {
+            let is_access = op.kind.reads_memory() || op.kind.writes_memory();
+            !is_access || pages.stream(id, position).is_some()
+        });
+        if !has_translations {
+            return None;
+        }
+        // The loop contains no other loop, so an iteration runs each block once at most.
+        instructions += options.block_insn_counts.get(&id).copied().unwrap_or(0);
+    }
+    (1..=SLICE as u64)
+        .contains(&instructions)
+        .then_some(instructions)
 }
 
 impl PageLoops {
@@ -93,7 +127,30 @@ impl PageLoops {
         shared.copy_values(&mut options.return_pcs);
         shared.copy_values(&mut options.exits.observed_jumps);
         options.backedges = shared.map_edges(&options.backedges);
-        Some(Self { shared, options })
+        let passes = shared.loops.iter();
+        let passes = passes
+            .map(|found| instructions_of_pass(&shared, found, &options))
+            .collect();
+        Some(Self {
+            shared,
+            options,
+            passes,
+        })
+    }
+
+    /// The most instructions of an iteration of the fast copy of the loop with this
+    /// number, if its guard has to compare them with the slice.
+    pub fn instructions_of_pass(&self, index: usize) -> Option<u64> {
+        self.passes[index]
+    }
+
+    /// Whether the guard in front of `block` has found that the slice covers it.
+    pub fn is_covered(&self, block: BlockId) -> bool {
+        let Some(slow) = self.original(block) else {
+            return false;
+        };
+        let mut loops = self.shared.loops.iter().zip(&self.passes);
+        loops.any(|(found, pass)| pass.is_some() && found.fast_copy(slow) == Some(block))
     }
 
     /// Whether `block` translates the addresses of a loop.

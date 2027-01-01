@@ -88,6 +88,37 @@ pub(super) fn check(label: &str, interp: &OutCase, kvm: &mut OutCase) {
     }
 }
 
+/// The AVX-512 cases in compatibility mode whose instructions the KVM CPU has.
+///
+/// An Ice Lake server, for example, has no AVX512_BF16 and raises #UD for
+/// VDPBF16PS.
+pub(super) fn compat_supported(cases: Vec<CompatStateCase>) -> Vec<CompatStateCase> {
+    let host = HostFeatures::detect();
+    cases
+        .into_iter()
+        .filter(|case| {
+            let missing = compat_features(case.label)
+                .iter()
+                .find(|&&feat| !host.supports(feat));
+            if let Some(feat) = missing {
+                eprintln!("[skip] {}: host lacks {}", case.label, feat.name());
+            }
+            missing.is_none()
+        })
+        .collect()
+}
+
+/// The extensions that an AVX-512 case in compatibility mode needs.
+fn compat_features(label: &str) -> &'static [Feat] {
+    match label {
+        "avx512_compat_bf16_addr32" => &[Feat::F, Feat::Bf16, Feat::Vl],
+        "avx512_compat_vnni_ifma_addr32" => &[Feat::F, Feat::Vnni, Feat::Ifma],
+        // VPBROADCASTMW2D belongs to AVX512CD.
+        "avx512_compat_selector_broadcast_addr32" => &[Feat::F, Feat::Cd],
+        _ => &[Feat::F],
+    }
+}
+
 pub(super) fn compat(case: &CompatStateCase, interp: &CompatStateOut, kvm: &mut CompatStateOut) {
     if !amd() {
         return;

@@ -7,7 +7,7 @@ use super::super::{STATUS_F, STATUS_I};
 use super::asm::mem;
 use super::{
     Arith, Assembler, C, Cond, Emitter, GE_MASK, N, RAX, RCX, RDX, Reg, Rm, SATURATED, ShiftOp, V,
-    Z, guest, state,
+    Z, state,
 };
 use crate::abi::aarch32::region::A32NativeState;
 
@@ -60,7 +60,7 @@ impl Emitter {
     /// MRS of the CPSR.
     pub(super) fn read_status(&mut self, rd: u8) {
         read_status(&mut self.asm, RAX);
-        self.asm.store(guest(rd), RAX);
+        self.asm.store(self.guest(rd), RAX);
     }
 
     pub(super) fn write_flags(&mut self, source: Value, nzcvq: bool, ge: bool) {
@@ -84,7 +84,7 @@ impl Emitter {
             }
         }
         if let Some(rd) = rd {
-            self.asm.store(guest(rd), RAX);
+            self.asm.store(self.guest(rd), RAX);
             return;
         }
         for (flag, bit) in &FLAGS[..4] {
@@ -95,7 +95,7 @@ impl Emitter {
 
     /// MCR of the bits in `mask` to the word at `offset` in the CPU.
     pub(super) fn write_system_register(&mut self, rt: u8, offset: u32, mask: u32) {
-        self.asm.mov(RAX, guest(rt));
+        self.asm.mov(RAX, self.guest(rt));
         if mask != u32::MAX {
             self.asm.arith_imm(Arith::And, Rm::Reg(RAX), mask);
         }
@@ -115,7 +115,7 @@ impl Emitter {
     ) {
         let service = self.service_stub(site);
         self.bind(service.retry);
-        self.asm.mov(RAX, guest(rt));
+        self.asm.mov(RAX, self.guest(rt));
         self.asm.arith_imm(Arith::And, Rm::Reg(RAX), mask);
         self.asm.arith_imm(Arith::Or, Rm::Reg(RAX), ones);
         self.asm.mov_64(RCX, state(A32NativeState::CPU_OFFSET));
@@ -166,7 +166,7 @@ impl Emitter {
     pub(super) fn read_saved_status(&mut self, rd: u8, readable: u32) {
         self.asm.mov(RAX, SAVED_STATUS);
         self.asm.arith_imm(Arith::And, Rm::Reg(RAX), readable);
-        self.asm.store(guest(rd), RAX);
+        self.asm.store(self.guest(rd), RAX);
     }
 
     pub(super) fn write_saved_status(&mut self, source: Value, mask: u32) {

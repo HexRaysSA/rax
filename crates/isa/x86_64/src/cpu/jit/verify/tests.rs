@@ -37,7 +37,7 @@ fn fixture() -> (X86_64Vcpu, JitRegion, Arc<GuestMemoryMmap>) {
         max_slice_insns: Some(1),
         native_block_pcs: vec![0],
         continuation_entries: Vec::new(),
-        has_linked_entries: false,
+        linked_entry: None,
         _decoded_calls: Vec::new(),
         uses_vector: true,
         uses_xmm_state: false,

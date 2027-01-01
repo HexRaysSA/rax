@@ -92,7 +92,8 @@ fn a_load_that_replaces_its_base_has_no_writeback() {
 #[test]
 fn structures_across_two_pages_are_not_interpreted_again() {
     for (word, length) in structures() {
-        // The first of two rounds makes the page of the code readable.
+        // The first of two rounds makes the page of the code readable, if the runtime
+        // needs the instruction for the access.
         let program = [
             LOAD_X3_X2,
             STORE_X3_X2,
@@ -113,7 +114,8 @@ fn structures_across_two_pages_are_not_interpreted_again() {
                 cpu.set_x(7, 0x123);
             });
             assert!(!took_exception(&cpu), "{context}: exception");
-            assert_eq!(fallback_instructions(&cpu), 1, "{context}: interpreted");
+            let interpreted = fallback_instructions(&cpu);
+            assert!(interpreted <= 1, "{context}: {interpreted} interpreted");
         }
     }
 }

@@ -8,6 +8,7 @@ use crate::lower::LowerError;
 
 use super::Aarch64Lowerer;
 use super::fast_tlb::{FastTlbAccess, FastTlbProbe};
+use super::older_hosts::replaced_instruction;
 use super::runtime::InstructionPosition;
 use super::state_regs::A64OperandBacking;
 
@@ -32,16 +33,35 @@ impl InterpretedAccess {
             ..self
         }
     }
+
+    /// Permit the repetition of the inline access at the code offset `start` once the
+    /// TLB has its page. The access must have a lookup of its own: another one that it
+    /// shares is not repeated.
+    pub(super) fn retried_at(self, start: usize, probe: &FastTlbProbe) -> Self {
+        if probe.shared.is_some() {
+            return self;
+        }
+        Self {
+            access: self.access | Aarch64GuestRegs::ACCESS_RETRIES,
+            start: Some(start),
+            ..self
+        }
+    }
 }
 
 impl Aarch64Lowerer {
     /// Emit the instruction of `operation`, whose general-purpose register is a
     /// host register here. The other operands are guest registers that live in
     /// the host registers of the same name.
+    /// An instruction of an extension that the host lacks becomes several ones.
     pub(super) fn lower_host_instruction(
         &mut self,
+        guest_pc: u64,
         operation: ArmHostOp,
     ) -> Result<(), LowerError> {
+        if let Some(sequence) = replaced_instruction(operation) {
+            return self.lower_sequence(guest_pc, &sequence);
+        }
         let word = match operation.general {
             _ if !operation.valid() => None,
             None => Some(operation.raw),
@@ -124,6 +144,7 @@ impl Aarch64Lowerer {
             .general_fields()
             .flat_map(|field| field.registers(access.host))
             .collect();
+        let start = self.code.position();
         let probe = if access.is_ordinary() {
             let elements = access.elements().unwrap_or(1);
             let is_load = !access.stores();
@@ -148,7 +169,7 @@ impl Aarch64Lowerer {
         self.emit_host_transfer(access, &probe, bytes)?;
         let access_after_miss = FastTlbAccess::Transfer {
             host: access.host,
-            interpreted,
+            interpreted: interpreted.retried_at(start, &probe),
         };
         self.finish_fast_tlb_access(guest_pc, &access.address, probe, access_after_miss);
         if let Some(writeback) = &access.writeback {
@@ -241,7 +262,7 @@ impl Aarch64Lowerer {
                 results.push((scratch, register));
             }
         }
-        self.emit(word);
+        self.emit_atomic_word(word)?;
         for (scratch, register) in results {
             self.emit_deliver_loaded(scratch, register, probe.stack_bytes())?;
         }
@@ -301,7 +322,7 @@ impl Aarch64Lowerer {
                 self.emit_fetch_stored(host, value, stack_bytes)?;
             }
         }
-        self.emit(word);
+        self.emit_atomic_word(word)?;
         for &(field, pair) in moved.iter().rev() {
             if field.usage != GeneralUse::Read {
                 for (host, register) in pair.into_iter().zip(field.registers(access.host)) {

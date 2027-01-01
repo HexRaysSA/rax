@@ -144,6 +144,9 @@ fn native_mmap_retains_real_source_across_catalog_release_and_private_shared_wor
             })
             .unwrap();
     });
+    if isolated(NAME) {
+        return;
+    }
     let lease = Arc::new(ProcessLease::new().unwrap());
     let (mut broker, client, root) = Broker::new(lease.clone(), &space(), metadata()).unwrap();
     let mut file = anonymous_file().unwrap();

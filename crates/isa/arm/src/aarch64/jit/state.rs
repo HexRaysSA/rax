@@ -2,6 +2,7 @@
 
 use super::address_spaces::AddressSpaces;
 use super::callout::BurstClock;
+use super::compat::{CompatCode, CompatNotes};
 use super::compile::MultiBlockRegion;
 use super::entry::{ArrivalCounters, IneligibleHead, NextEntry};
 use super::exclusive::MONITOR_IN_MEMORY;
@@ -11,7 +12,7 @@ use super::levels::LevelChanges;
 use super::link::{LINKED_LEVELS, RegionLinks};
 use super::pauth_results::PauthResults;
 use super::peers::CacheUse;
-use super::scattered::PageChanges;
+use super::scattered::{PageChanges, no_page_changes};
 #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
 use super::slice::SliceCache;
 use super::stats::Aarch64JitStats;
@@ -19,6 +20,7 @@ use super::tlb::{A64FastTlb, MissedPages};
 use super::translations::Translations;
 use rax_model_arm::common::cpu::{ArmError, CpuExit};
 use rax_model_arm::common::features::ArmFeatures;
+use rax_model_arm::common::fp_access::FpAccessRequirements;
 use rax_smir::abi::aarch64::exclusive_monitor::A64ExclusiveMonitor;
 use rax_smir::hash::{FastHashMap, FastHashSet};
 
@@ -34,7 +36,7 @@ pub(crate) struct JitRegion {
     /// regions use the cheaper GPR-only trampoline.
     pub(in crate::aarch64) uses_fp: bool,
     /// Architectural access requirements, captured before dead-result removal.
-    pub(in crate::aarch64) fp_access: rax_model_arm::common::fp_access::FpAccessRequirements,
+    pub(in crate::aarch64) fp_access: FpAccessRequirements,
     /// Original guest FP feature dependencies, independent of dead results.
     pub(in crate::aarch64) fp_features: ArmFeatures,
     /// Memory regions require interpreter SP checks when SA/SA0 is enabled.
@@ -68,12 +70,28 @@ pub(crate) struct JitModeTag {
 pub(crate) type PolicyBits = (u64, u32, u32);
 
 impl JitModeTag {
+    /// The classes of accesses in `translation_and_controls` that take an exception.
+    pub(super) const DATA_FAULTS: u64 = 1 << 6;
+    pub(super) const SYSTEM_FAULTS: u64 = 1 << 7;
+    pub(super) const SVE_FAULTS: u64 = 1 << 8;
+    /// Only a CPU with SME has this bit.
+    pub(super) const SME_FAULTS: u64 = 1 << 11;
     /// PSTATE.SP in `translation_and_controls`.
     pub(super) const OWN_STACK: u64 = 1 << 9;
 
     /// Whether an exception level above EL0 uses its own stack pointer.
     pub(super) fn has_own_stack(&self) -> bool {
         self.translation_and_controls & Self::OWN_STACK != 0
+    }
+
+    /// Whether the mode permits the accesses of `uses` to the state for floating point
+    /// and vectors, like [`FpAccessRequirements::permitted`].
+    pub(super) fn permits(&self, uses: FpAccessRequirements) -> bool {
+        let faults = u64::from(uses.data) * Self::DATA_FAULTS
+            | u64::from(uses.system) * Self::SYSTEM_FAULTS
+            | u64::from(uses.sve) * Self::SVE_FAULTS
+            | u64::from(uses.sme) * Self::SME_FAULTS;
+        self.translation_and_controls & faults == 0
     }
 
     /// Policy-only key independent of the TTBR0 base frame, enabling
@@ -192,6 +210,11 @@ pub(crate) struct Aarch64JitState {
     /// current level and those in `levels`, see [`super::link::linked_level`]. Only a
     /// CPU with SME has them.
     pub(in crate::aarch64) mode_links: [[u64; LINKED_LEVELS]; 2],
+    /// Native code for AArch32 state. `None` before its first use and while it
+    /// executes.
+    pub(in crate::aarch64) compat: Option<Box<CompatCode>>,
+    /// What that code has to learn when it executes next.
+    pub(in crate::aarch64) compat_notes: CompatNotes,
     #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
     pub(in crate::aarch64) slices: SliceCache,
 }
@@ -210,7 +233,7 @@ impl Default for Aarch64JitState {
             translations: Default::default(),
             spaces: Default::default(),
             missed_pages: Default::default(),
-            page_changes: Default::default(),
+            page_changes: no_page_changes(),
             guest_regs_pool: None,
             code_pages: Default::default(),
             stale_code: Default::default(),
@@ -241,6 +264,8 @@ impl Default for Aarch64JitState {
             takes_exceptions: false,
             levels: Default::default(),
             mode_links: Default::default(),
+            compat: None,
+            compat_notes: Default::default(),
             #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
             slices: Default::default(),
         }

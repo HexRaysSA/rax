@@ -63,21 +63,11 @@ impl Emitter {
             _ => Strategy::Helper,
         };
         match *vector {
-            Vector::Float { op, size, .. } => {
-                let fused = matches!(op, Float::Fmla | Float::Fmls);
-                if fused && !self.features.fma {
-                    return Strategy::Helper;
-                }
-                by_size(size, Strategy::Checked)
-            }
-            Vector::MultiplyAccumulate { size, .. } | Vector::Step { size, .. } => {
-                by_size(size, Strategy::Checked)
-            }
-            Vector::Complex { op, .. } if op.accumulates() && !self.features.fma => {
-                Strategy::Helper
-            }
-            Vector::Complex { size, .. } => by_size(size, Strategy::Checked),
-            Vector::Product { op, .. } if self.features.fma || !op.is_fused() => Strategy::Checked,
+            Vector::Float { size, .. }
+            | Vector::MultiplyAccumulate { size, .. }
+            | Vector::Step { size, .. }
+            | Vector::Complex { size, .. } => by_size(size, Strategy::Checked),
+            Vector::Product { .. } => Strategy::Checked,
             Vector::FloatUnary { op, size, .. } => match op {
                 FloatUnary::Scvtf | FloatUnary::Ucvtf => by_size(size, Strategy::Inline),
                 FloatUnary::FcmgtZero
@@ -351,7 +341,7 @@ impl Emitter {
 
     pub(super) fn leave_if_special(&mut self, special: Label) {
         self.asm.packed(Packed::Test, SPECIAL, SPECIAL);
-        self.asm.jcc(Cond::NotEqual, special);
+        self.leave_if(Cond::NotEqual, special);
     }
 
     /// Operates on [`FIRST`] and [`SECOND`].

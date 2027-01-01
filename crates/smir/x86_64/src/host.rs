@@ -117,8 +117,7 @@ const AVX2_LEVEL: [&str; 4] = ["avx", "avx2", "fma", "f16c"];
 /// [`HostLevel::Sse42`].
 #[cfg(target_arch = "x86_64")]
 fn is_limited() -> bool {
-    static LIMITED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *LIMITED.get_or_init(|| std::env::var_os("RAX_JIT_HOST_BASELINE").is_some())
+    rax_core::extensions::baseline().is_some()
 }
 
 /// Whether native code can use VEX and EVEX instructions.

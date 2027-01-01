@@ -11,6 +11,7 @@ use std::cell::Cell;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use rax_core::extensions::aarch64::{self as extensions, Extensions};
 use rax_core::guest::TsoPolicy;
 
 /// How the calling host thread keeps the accesses of a guest CPU in total store
@@ -93,11 +94,16 @@ pub fn is_concurrent() -> bool {
 
 /// The ordering that a guest CPU needs on the calling thread.
 pub fn current() -> HostOrdering {
-    if !cfg!(target_arch = "aarch64") {
-        return HostOrdering::Relaxed;
-    }
     let policy = DECLARED.get().policy.unwrap_or_else(environment_policy);
     let concurrent = is_concurrent();
+    if !cfg!(target_arch = "aarch64") {
+        // An x86-64 host runs every thread in total store order.
+        return match policy {
+            TsoPolicy::Relaxed => HostOrdering::Relaxed,
+            TsoPolicy::Auto if !concurrent => HostOrdering::Relaxed,
+            TsoPolicy::Auto | TsoPolicy::Strict => HostOrdering::HardwareTso,
+        };
+    }
     match RESOLVED.get() {
         Some((known, same, ordering)) if known == policy && same == concurrent => ordering,
         _ => {
@@ -136,18 +142,10 @@ pub fn resolve(policy: TsoPolicy, concurrent: bool) -> HostOrdering {
     }
 }
 
-/// Whether the host has `FEAT_LRCPC`, the acquiring loads that let an earlier
-/// release to another address complete later, as x86 does.
-#[inline]
+/// Whether native code can use `FEAT_LRCPC`, the acquiring loads that let an
+/// earlier release to another address complete later, as x86 does.
 pub fn host_supports_lrcpc() -> bool {
-    #[cfg(target_arch = "aarch64")]
-    {
-        std::arch::is_aarch64_feature_detected!("rcpc")
-    }
-    #[cfg(not(target_arch = "aarch64"))]
-    {
-        false
-    }
+    extensions::host().contains(Extensions::RCPC)
 }
 
 /// Ask macOS to run the calling thread in total store order. Reads the setting
@@ -219,11 +217,13 @@ mod tests {
 
     #[test]
     fn a_scope_restores_the_previous_declaration() {
-        let expected = |software: bool| {
-            assert_eq!(
-                current().is_software(),
-                software && cfg!(target_arch = "aarch64")
-            );
+        let expected = |ordered: bool| {
+            let is_ordered = if cfg!(target_arch = "aarch64") {
+                current().is_software()
+            } else {
+                current() == HostOrdering::HardwareTso
+            };
+            assert_eq!(is_ordered, ordered);
         };
         let _outer = run_guest(Some(TsoPolicy::Relaxed), true);
         expected(false);

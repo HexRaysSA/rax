@@ -48,15 +48,15 @@ impl X86_64Lowerer {
 
     pub(crate) fn emit_epilogue_with_ret(&mut self, ret_imm: Option<u16>) {
         self.publish_frame_retirement();
-        self.emit_region_registers(true);
+        self.emit_region_registers(jit::Boundary::Exit);
         // Deallocate the frame with `lea rsp, [rsp + frame]` rather than
         // `mov rsp, rbp`. The block body is guest-controlled and owns all GPRs,
         // so it can overwrite RBP (`mov rbp, imm`, `lea rbp, ...`); restoring
         // RSP from RBP would let the guest pivot the host stack and hijack the
         // `ret`. The frame-size LEA is also flag-preserving (unlike `add`), and
         // it mirrors the prologue's `lea rsp, [rsp - frame]`. The frame size is
-        // not final yet, so emit a forced-disp32 placeholder and record it for
-        // backpatching once lowering completes.
+        // not final yet, so emit a disp32 placeholder, and record it for
+        // backpatching after lowering.
         {
             let mut emitter = X86Emitter::new(&mut self.code);
             emitter.emit_lea_disp(PhysReg::Rsp, PhysReg::Rsp, 0, DispSize::Disp32);

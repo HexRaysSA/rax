@@ -1021,7 +1021,7 @@ fn multishot_reads_read_what_there_is() {
     assert_eq!(r.reap(&h), [(6, 8, buf(90) | MORE), (6, 3, buf(91) | MORE)]);
     assert_eq!(bytes(&h, mem, 11), b"abcdefghijk");
     // End of file ends it (0), its buffer handed back.
-    h.ok(Sysno::Close, &[wr]);
+    h.hang_up(wr, rd);
     assert_eq!(r.reap(&h), [(6, 0, 0)]);
     assert_eq!(head(&mut h, &r, 9), Ok(2));
 }

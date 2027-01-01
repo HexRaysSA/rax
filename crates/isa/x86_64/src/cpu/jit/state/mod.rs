@@ -163,16 +163,19 @@ pub(in super::super) struct JitRegion {
     /// the region.
     #[cfg(target_arch = "x86_64")]
     pub(in super::super) continuation_entries: Vec<(u64, usize)>,
-    /// Whether a region that keeps the frame of the trampoline can continue
-    /// behind each of the entries.
+    /// Where a region that keeps the frame of the trampoline can continue, from
+    /// each of the entries on.
     #[cfg(target_arch = "x86_64")]
-    pub(in super::super) has_linked_entries: bool,
+    pub(in super::super) linked_entry: Option<rax_smir::abi::x86_64::X86LinkedEntry>,
     /// Entry for another region, which has allocated the common stack frame.
     #[cfg(target_arch = "aarch64")]
     pub(in super::super) chain_offset: usize,
     /// Descriptors that the native code points to.
     #[cfg(target_arch = "aarch64")]
     pub(in super::super) _helper_ops: Vec<Box<rax_smir::abi::aarch64::x86_guest::X86A64HelperOp>>,
+    /// Accesses that look at the last page of their base register.
+    #[cfg(target_arch = "aarch64")]
+    pub(in super::super) compared_pages: rax_smir::runtime::page_changes::ComparedPages,
     /// Instructions that the native code hands to the runtime.
     pub(in super::super) _decoded_calls: Vec<Box<super::decoded::DecodedCall>>,
     /// Whether an instruction of the region reads a clock or random numbers.
@@ -1044,7 +1047,7 @@ mod tests {
             max_slice_insns: Some(1),
             native_block_pcs: vec![head],
             continuation_entries: Vec::new(),
-            has_linked_entries: false,
+            linked_entry: None,
             _decoded_calls: Vec::new(),
             uses_vector: false,
             uses_xmm_state: false,

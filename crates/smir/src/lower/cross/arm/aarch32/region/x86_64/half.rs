@@ -5,10 +5,10 @@
 //! underflow after rounding where the guest looks at the value before it. The
 //! two differ for a result that rounds up to the least normal number.
 
-use super::super::copies::view;
+use super::super::copies::{View, view};
 use super::super::scalar::Precision;
 use super::super::vector::{Float, Vector};
-use super::asm::{Arith, Cond, RAX, RCX, RDX, Rm, mem};
+use super::asm::{Arith, Cond, RAX, RDX, Rm};
 use super::float::{LIMIT, SPECIAL, WORK};
 use super::sse::{Format, Packed};
 use super::vector::{FIRST, RESULT, SECOND, repeat};
@@ -31,12 +31,12 @@ const CURRENT_ROUNDING: u8 = 4;
 impl Emitter {
     /// Whether the host converts between half precision and the others.
     pub(super) fn converts_halves(&self) -> bool {
-        self.features.f16c && self.config.fp.control & ALTERNATIVE_FORMAT == 0
+        self.config.fp.control & ALTERNATIVE_FORMAT == 0
     }
 
     /// Whether the host has the products of half-precision numbers.
     pub(super) fn multiplies_halves(&self) -> bool {
-        self.converts_halves() && self.features.fma && self.config.fp.control & FLUSH_HALVES == 0
+        self.converts_halves() && self.config.fp.control & FLUSH_HALVES == 0
     }
 
     /// Emits VCVTB and VCVTT. The registers are byte offsets.
@@ -49,7 +49,7 @@ impl Emitter {
         special: Label,
     ) {
         if from == Precision::Half {
-            self.asm.zero_extend_16(RAX, mem(RCX, u32::from(m)));
+            self.load_element(RAX, m, HALFWORD, false);
             self.asm.movd_to_xmm(FIRST, Rm::Reg(RAX));
             self.asm.halves_to_singles(RESULT, FIRST);
             if to == Precision::Double {
@@ -83,7 +83,7 @@ impl Emitter {
         self.asm.mov(RDX, Rm::Reg(RAX));
         self.asm.arith_imm(Arith::And, Rm::Reg(RDX), 0x7fff);
         self.asm.arith_imm(Arith::Cmp, Rm::Reg(RDX), LEAST_NORMAL);
-        self.asm.jcc(Cond::Equal, special);
+        self.leave_if(Cond::Equal, special);
     }
 
     /// Emits VCVT from the halves of a doubleword to a quadword of singles.
@@ -134,14 +134,14 @@ impl Emitter {
             unreachable!("{vector:?} does not multiply half-precision numbers");
         };
         for (operand, first, lane) in [(FIRST, n, None), (SECOND, m, lane)] {
-            let offset = u32::from(first) * 4;
+            let words = if quad { 2 } else { 1 };
             match lane {
                 Some(lane) => {
-                    let element = mem(RCX, offset + (u32::from(lane) << HALFWORD));
-                    self.duplicate_element(operand, element, HALFWORD);
+                    let byte = first * 4 + (lane << HALFWORD);
+                    self.load_element(RDX, byte, HALFWORD, false);
+                    self.duplicate_element(operand, Rm::Reg(RDX), HALFWORD);
                 }
-                None if quad => self.asm.movq_load(operand, mem(RCX, offset)),
-                None => self.asm.movd_to_xmm(operand, mem(RCX, offset)),
+                None => self.load_view(operand, View { first, words }),
             }
             self.asm.halves_to_singles(operand, operand);
             if !quad {

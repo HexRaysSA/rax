@@ -375,6 +375,7 @@ impl Builder {
             0b10_010100 | 0b10_010101 | 0b10_011100 | 0b10_011101 => 2,
             _ => 3,
         };
+        self.require_ieee_halves();
         let mask = self.mask(container);
         let source = self.active(self.zn(), mask);
         let result = self.converted(source)?;
@@ -597,6 +598,7 @@ impl Builder {
             0b11_001011 => (3, 0),
             _ => return None,
         };
+        self.require_ieee_halves();
         let size = container - 1;
         let mask = self.mask(container);
         let source = self.active(self.zn(), mask);

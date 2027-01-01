@@ -391,7 +391,9 @@ impl WinCpu {
                     if !matches!(stop, CpuStop::Yield) {
                         return stop;
                     }
-                    if retired < chunk {
+                    // The thread waits, unless native code has left the rest to the
+                    // next chunk.
+                    if retired < chunk && !cpu.ended_early() {
                         return CpuStop::Yield;
                     }
                     remaining -= retired;

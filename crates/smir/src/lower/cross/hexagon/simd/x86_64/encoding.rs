@@ -1,6 +1,9 @@
-//! VEX and EVEX instructions with vector registers. The registers have numbers
-//! below 16, so their high halves need a VZEROUPPER like those of AVX2.
+//! VEX and EVEX instructions with vector registers, and the legacy instructions
+//! for a host without AVX2. The registers have numbers below 16, so their high
+//! halves need a VZEROUPPER like those of AVX2.
 use crate::lower::CodeBuffer;
+use crate::lower::x86_64::older_hosts::steps::Insn;
+use crate::lower::x86_64::older_hosts::{Source, VexInstruction, emit_opcode, replace};
 
 /// Opcode map, mandatory prefix and opcode of an instruction.
 #[derive(Clone, Copy)]
@@ -58,6 +61,9 @@ pub(super) const fn repeated(opcode: u8) -> Form {
 pub(super) const fn third(opcode: u8) -> Form {
     Form::new(3, 1, opcode)
 }
+
+/// PSHUFLW, which orders the low halfwords.
+pub(super) const REPEAT_WORD: Form = Form::new(1, 3, 0x70);
 
 /// VMOVDQU, or VMOVDQU32 for a block of 512 bits.
 pub(super) const LOAD: Form = Form::new(1, 2, 0x6f);
@@ -126,6 +132,54 @@ pub(super) fn vex(code: &mut CodeBuffer, form: Form, wide: bool, reg: u8, v: u8,
     }
     code.emit_u8(form.opcode);
     rm.emit(code, reg, 1);
+}
+
+/// Instructions up to SSE4.2 with the result of [`vex`] for 128 bits and an immediate
+/// operand. `None` if there are none.
+#[must_use]
+pub(super) fn legacy(
+    code: &mut CodeBuffer,
+    form: Form,
+    reg: u8,
+    v: u8,
+    rm: Rm,
+    immediate: Option<u8>,
+) -> Option<()> {
+    let source = match rm {
+        Rm::Register(register) => Source::Register(register),
+        Rm::Memory(..) | Rm::Indexed(_) => Source::Memory { is_aligned: false },
+    };
+    let replacement = replace(VexInstruction {
+        insn: form.into(),
+        register: reg,
+        first: v,
+        source,
+        immediate,
+    })?;
+    code.emit_bytes(&replacement.before);
+    if let Some(step) = replacement.memory {
+        // The operand is not relative to the stack pointer, which can be lower here.
+        let mut opcode = Vec::new();
+        emit_opcode(&mut opcode, step.insn, step.register, rm.low());
+        code.emit_bytes(&opcode);
+        rm.emit(code, step.register, 1);
+        if let Some(immediate) = step.immediate {
+            code.emit_u8(immediate);
+        }
+    }
+    code.emit_bytes(&replacement.after);
+    Some(())
+}
+
+impl From<Form> for Insn {
+    fn from(form: Form) -> Self {
+        Self {
+            map: form.map,
+            prefix: form.prefix,
+            opcode: form.opcode,
+            wide: form.w,
+        }
+    }
 }
 
 /// An EVEX instruction with registers of 512 bits. A memory operand has

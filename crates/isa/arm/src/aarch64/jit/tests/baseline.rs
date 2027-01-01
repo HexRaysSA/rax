@@ -1,8 +1,9 @@
 //! Tests of vector code that uses no optional extension of the host.
 //!
 //! An x86-64 host without SSE4.2 or AVX2 needs other sequences for many vector
-//! operations. `RAX_JIT_HOST_BASELINE` selects this code. A process reads the
-//! variable once, so another one runs the tests with it.
+//! operations, and an AArch64 host of Armv8.0 for atomic operations and for every
+//! newer vector instruction. `RAX_JIT_HOST_BASELINE` selects this code. A process
+//! reads the variable once, so another one runs the tests with it.
 
 use std::process::Command;
 
@@ -24,8 +25,15 @@ fn code_without_host_extensions_matches_the_interpreter() {
     if std::env::var_os(VARIABLE).is_some() {
         return;
     }
-    // With SSE4.2, but without AVX2, and with nothing but SSE2.
-    for baseline in ["sse4.2", "1"] {
+    let baselines: &[&str] = if cfg!(target_arch = "x86_64") {
+        // With SSE4.2, but without AVX2, then also without AES-NI and PCLMULQDQ, and with
+        // nothing but SSE2.
+        &["sse4.2", "nehalem", "1"]
+    } else {
+        // Armv8.0.
+        &["1"]
+    };
+    for baseline in baselines {
         let output = Command::new(std::env::current_exe().unwrap())
             .args(TESTS)
             .env(VARIABLE, baseline)

@@ -28,6 +28,11 @@
 //! all stores. A page stops being an observed one when compiled code loads
 //! exclusively from it and no PE has a reservation there.
 //!
+//! On x86-64 hosts, the compiled exclusive accesses of a sequence that accesses other
+//! memory in between use open granules, see `exclusive`. A page with one stays an observed
+//! page, and so does a page with a reservation. Enough other stores to the page close its
+//! granules, see [`AArch64Cpu::jit_note_missed_store`].
+//!
 //! # Compiled code
 //!
 //! The PEs share what they compile, see `translations`. A PE closes its caches
@@ -38,6 +43,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{
     Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard,
 };
+
+use rax_memory::reservations::OpenedGranule;
 
 use super::translations::Translations;
 use super::*;
@@ -418,8 +425,8 @@ impl AArch64Cpu {
     /// Native code has called the CPU for a store to `address`, whose page has been added
     /// to the TLB. If it is not there, a CPU had a reservation in the page once. Every few
     /// such stores admit a page again, so that a program that keeps reserving in it does
-    /// not wait for its peers all the time.
-    pub(super) fn jit_note_missed_store(&mut self, address: u64) {
+    /// not wait for its peers all the time. Returns whether this one did.
+    pub(super) fn jit_note_missed_store(&mut self, address: u64) -> bool {
         const MISSES_PER_PAGE: u32 = 64;
 
         let el = self.current_el;
@@ -427,13 +434,15 @@ impl AArch64Cpu {
             || self.jit.fast_tlb.has_native_store(el, address, 1)
             || !self.jit_has_peers()
         {
-            return;
+            return false;
         }
         self.jit.repeated_misses += 1;
-        if self.jit.repeated_misses == MISSES_PER_PAGE {
+        let readmits = self.jit.repeated_misses == MISSES_PER_PAGE;
+        if readmits {
             self.jit.repeated_misses = 0;
             self.jit_readmit_stores(address);
         }
+        readmits
     }
 
     /// Let stores to the page of `address` use cached translations again, if no
@@ -483,15 +492,26 @@ impl AArch64Cpu {
         pa: u64,
         bytes: usize,
     ) -> Result<Option<Vec<u8>>, ArmError> {
+        let read = |cpu: &mut Self| cpu.memory.read_exclusive(pa, bytes);
+        Ok(self.while_observed(pa, read).transpose()?)
+    }
+
+    /// Open the granule at the physical address `pa` for native code, if the page is an
+    /// observed one and the memory permits it.
+    pub(super) fn open_observed_granule(&mut self, pa: u64) -> Option<OpenedGranule> {
+        self.while_observed(pa, |cpu| cpu.memory.open_granule(pa))
+            .flatten()
+    }
+
+    /// Do `work`, which reserves something in the page of the physical address `pa`, while
+    /// all stores to the page reach the memory system. Returns nothing if they do not.
+    fn while_observed<R>(&mut self, pa: u64, work: impl FnOnce(&mut Self) -> R) -> Option<R> {
         let coherency = self.cluster_coherency.clone();
         let _pages = coherency
             .as_ref()
             .filter(|coherency| coherency.is_smp())
             .map(|coherency| coherency.caches.keep_observed_pages());
-        if !self.stores_are_observed(pa) {
-            return Ok(None);
-        }
-        Ok(Some(self.memory.read_exclusive(pa, bytes)?))
+        self.stores_are_observed(pa).then(|| work(self))
     }
 }
 

@@ -20,10 +20,13 @@
 //! `aarch64-afp`, has the instructions that depend on FPCR.{NEP, AH, FIZ}, while
 //! these bits are set. It has a line for AArch64 hosts with FEAT_AFP, whose own
 //! instructions follow these bits, and one for the host `aarch64-without-afp`. The
-//! line for `aarch64-tags` has the loads and stores of allocation tags in a memory
-//! that stores them, the one for `aarch64-streaming` the vector instructions that are
-//! legal in streaming mode, and the one for `aarch64-cluster` the barriers and hints
-//! of a CPU with a peer.
+//! host `aarch64-without-lse` has a line for the atomic instructions of FEAT_LSE, and
+//! the host `aarch64-armv8.0` has no optional extension. The host `x86_64-sse4.2` has
+//! no AVX and nothing that came with it or later, and `x86_64-nehalem` no AES-NI and
+//! PCLMULQDQ either. The line for `aarch64-tags` has the loads and stores of allocation
+//! tags in a memory that stores them, the one for `aarch64-streaming` the vector
+//! instructions that are legal in streaming mode, and the one for `aarch64-cluster` the
+//! barriers and hints of a CPU with a peer.
 //!
 //! `RAX_A64_CENSUS=1` lists every encoding that is not native.
 
@@ -68,36 +71,42 @@ const EXITS: &[(&str, &str)] = &[
 /// hints, so it counts as an encoding of its own.
 const WFI: u32 = 0xd503_207f;
 
-/// Whether the host has the extensions whose instructions native code executes
-/// in their original encoding. On a host with all of them, the interpreter runs no
-/// instruction in the middle of a region. It runs those of the others.
+/// The instructions with BF16 numbers, which the runtime computes for an AArch64 host
+/// without FEAT_BF16. The other extensions have replacements of base instructions.
 #[cfg(target_arch = "aarch64")]
-fn host_is_complete() -> bool {
-    use std::arch::is_aarch64_feature_detected;
+const BRAIN_FLOATS: [&str; 18] = [
+    "BFCVTN_asimdmisc_4S",
+    "BFDOT_asimdelem_E",
+    "BFDOT_asimdsame2_D",
+    "BFMMLA_asimdsame2_E",
+    // `BFADD` to `BFMUL`, whose size field is that of bytes.
+    "FADD_Z.P.ZZ__",
+    "FADD_Z.ZZ__",
+    "FMLA_Z.P.ZZZ__",
+    "FMLS_Z.P.ZZZ__",
+    "FMUL_Z.P.ZZ__",
+    "FMUL_Z.ZZ__",
+    "FSUB_Z.P.ZZ__",
+    "FSUB_Z.ZZ__",
+    "aarch64_float_convert_fp",
+    "bfcvt_z_p_z_s2bf",
+    "bfcvtnt_z_p_z_s2bf",
+    "bfdot_z_zzz_",
+    "bfdot_z_zzzi_",
+    "bfmmla_z_zzz_",
+];
 
-    is_aarch64_feature_detected!("aes")
-        && is_aarch64_feature_detected!("bf16")
-        && is_aarch64_feature_detected!("dotprod")
-        && is_aarch64_feature_detected!("fcma")
-        && is_aarch64_feature_detected!("fhm")
-        && is_aarch64_feature_detected!("flagm")
-        && is_aarch64_feature_detected!("fp16")
-        && is_aarch64_feature_detected!("frintts")
-        && is_aarch64_feature_detected!("i8mm")
-        && is_aarch64_feature_detected!("jsconv")
-        && is_aarch64_feature_detected!("lse")
-        && is_aarch64_feature_detected!("pmull")
-        && is_aarch64_feature_detected!("rcpc2")
-        && is_aarch64_feature_detected!("rdm")
-        && is_aarch64_feature_detected!("sha3")
-}
-
-/// Native code for x86-64 calls a function of the CPU for an instruction for which
-/// the host lacks an extension, for example `AESE`. That counts as `helper`, so
-/// the number of callouts is the same on all hosts.
-#[cfg(target_arch = "x86_64")]
-fn host_is_complete() -> bool {
-    true
+/// The instructions that depend on FIZ, AH or NEP and need a function of the runtime
+/// on this host.
+fn computed_by_runtime() -> BTreeSet<&'static str> {
+    #[cfg(target_arch = "aarch64")]
+    {
+        use rax_core::extensions::aarch64::{Extensions, host};
+        if !host().contains(Extensions::BF16) {
+            return BRAIN_FLOATS.into();
+        }
+    }
+    BTreeSet::new()
 }
 
 /// Encodings that the interpreter does not implement, in the order of the walker.
@@ -300,8 +309,32 @@ fn no_instruction_needs_the_optimizer() {
 
 fn host_name() -> &'static str {
     #[cfg(target_arch = "aarch64")]
+    {
+        use rax_core::extensions::aarch64::{Extensions, hidden};
+        if hidden().contains(Extensions::OPTIONAL) {
+            return "aarch64-armv8.0";
+        }
+    }
+    #[cfg(target_arch = "aarch64")]
     if !rax_smir::lower::aarch64::host_has_afp() {
         return "aarch64-without-afp";
+    }
+    #[cfg(target_arch = "aarch64")]
+    if rax_smir::lower::aarch64::hides_lse() {
+        return "aarch64-without-lse";
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        use rax_core::extensions::x86_64::{Extensions, hidden};
+        if hidden().contains(Extensions::SSE42) {
+            return "x86_64-sse2";
+        }
+        if hidden().contains(Extensions::AVX2 | Extensions::AES) {
+            return "x86_64-nehalem";
+        }
+        if hidden().contains(Extensions::AVX2) {
+            return "x86_64-sse4.2";
+        }
     }
     std::env::consts::ARCH
 }
@@ -418,10 +451,8 @@ fn every_implemented_instruction_runs_inside_a_region() {
     assert_eq!(survey.names(Class::Reject), BTreeSet::new(), "rejected");
     assert_eq!(survey.names(Class::Exit), exits, "region ends");
     assert_eq!(survey.unimplemented, UNIMPLEMENTED, "not implemented");
-    if host_is_complete() {
-        let callouts = survey.names(Class::Callout);
-        assert_eq!(callouts, BTreeSet::new(), "the interpreter runs");
-    }
+    let callouts = survey.names(Class::Callout);
+    assert_eq!(callouts, BTreeSet::new(), "the interpreter runs");
 }
 
 /// The SVE instructions that the interpreter has for vectors of 256 bits.
@@ -438,9 +469,8 @@ fn every_instruction_for_wide_vectors_has_native_code() {
     assert!(implemented >= 70, "only {implemented} encodings");
 }
 
-/// The vector instructions that are legal in streaming mode, those of SME included.
-#[test]
-fn every_instruction_of_streaming_mode_runs_inside_a_region() {
+/// The encodings of vector instructions, and those of SME.
+fn streaming_encodings() -> Vec<Encoding> {
     let mut random = Random(SEED);
     let mut encodings = a64_encodings();
     encodings.retain(|encoding| {
@@ -448,7 +478,21 @@ fn every_instruction_of_streaming_mode_runs_inside_a_region() {
         // The groups of the vector instructions have bit 26 or are those of SVE.
         is_scalable(word) || word >> 26 & 0b11 == 0b11 || is_streaming_instruction(word)
     });
-    let survey = survey(Guest::Streaming, encodings);
+    encodings
+}
+
+/// The encodings that depend on FIZ, AH or NEP in FPCR.
+fn alternate_encodings() -> Vec<Encoding> {
+    let mut random = Random(SEED);
+    let mut encodings = a64_encodings();
+    encodings.retain(|encoding| uses_alternate_controls(encoding.word(&mut random)));
+    encodings
+}
+
+/// The vector instructions that are legal in streaming mode, those of SME included.
+#[test]
+fn every_instruction_of_streaming_mode_runs_inside_a_region() {
+    let survey = survey(Guest::Streaming, streaming_encodings());
     for class in [Class::Callout, Class::Exit, Class::Reject] {
         assert_eq!(survey.names(class), BTreeSet::new(), "{class:?}");
     }
@@ -502,10 +546,28 @@ fn barriers_and_events_of_a_cluster_do_without_the_decoder() {
 /// The instructions that depend on FIZ, AH or NEP in FPCR.
 #[test]
 fn instructions_that_follow_alternate_controls_do_without_the_decoder() {
-    let mut random = Random(SEED);
+    let survey = survey(Guest::Alternate, alternate_encodings());
+    assert_eq!(survey.names(Class::Helper), computed_by_runtime());
+    for class in [Class::Callout, Class::Exit, Class::Reject] {
+        assert_eq!(survey.names(class), BTreeSet::new(), "{class:?}");
+    }
+}
+
+/// Atomic operations and exclusive accesses on an AArch64 host without FEAT_LSE.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn atomic_instructions_do_not_need_a_host_with_them() {
+    use rax_smir::lower::aarch64::without_lse_for_test;
+
     let mut encodings = a64_encodings();
-    encodings.retain(|encoding| uses_alternate_controls(encoding.word(&mut random)));
-    let survey = survey(Guest::Alternate, encodings);
+    encodings.retain(|encoding| {
+        let word = encoding.word(&mut Random(SEED));
+        let is_modification = word & 0x3f20_0c00 == 0x3820_0000;
+        is_modification || word & 0x3f00_0000 == 0x0800_0000
+    });
+    let survey = without_lse_for_test(|| survey(Guest::Ordinary, encodings));
+    let implemented = survey.classes[&Class::Native].len();
+    assert!(implemented > 50, "only {implemented} encodings");
     for class in [Class::Helper, Class::Callout, Class::Exit, Class::Reject] {
         assert_eq!(survey.names(class), BTreeSet::new(), "{class:?}");
     }
@@ -518,11 +580,80 @@ fn instructions_that_follow_alternate_controls_do_without_the_decoder() {
 fn alternate_controls_do_not_need_a_host_with_them() {
     use rax_smir::lower::aarch64::without_afp_for_test;
 
-    let mut random = Random(SEED);
-    let mut encodings = a64_encodings();
-    encodings.retain(|encoding| uses_alternate_controls(encoding.word(&mut random)));
-    let survey = without_afp_for_test(|| survey(Guest::Alternate, encodings));
-    for class in [Class::Helper, Class::Callout, Class::Exit, Class::Reject] {
+    let survey = without_afp_for_test(|| survey(Guest::Alternate, alternate_encodings()));
+    assert_eq!(survey.names(Class::Helper), computed_by_runtime());
+    for class in [Class::Callout, Class::Exit, Class::Reject] {
         assert_eq!(survey.names(class), BTreeSet::new(), "{class:?}");
     }
+}
+
+/// All instructions on an AArch64 host of Armv8.0, such as a Cortex-A72. The runtime
+/// computes what [`BRAIN_FLOATS`] lists.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn newer_instructions_do_not_need_a_host_with_them() {
+    use rax_core::extensions::aarch64::{Extensions, without};
+
+    let on_older_host = without(Extensions::OPTIONAL, || {
+        survey(Guest::Ordinary, a64_encodings())
+    });
+    for class in [Class::Callout, Class::Reject] {
+        assert_eq!(on_older_host.names(class), BTreeSet::new(), "{class:?}");
+    }
+    let mut helpers = on_older_host.names(Class::Helper);
+    helpers.retain(|name| !BRAIN_FLOATS.contains(name));
+    // Few words of an encoding can need one, and each time has others.
+    let mut encodings: Vec<_> = (0..8).flat_map(|_| a64_encodings()).collect();
+    encodings.retain(|encoding| helpers.contains(encoding.name.as_str()));
+    let on_this_host = survey(Guest::Ordinary, encodings);
+    assert_eq!(helpers, on_this_host.names(Class::Helper));
+}
+
+/// An x86-64 host without AVX and everything that came with it or later executes the
+/// same instructions in native code as one that has it.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn instructions_do_not_need_a_host_with_avx() {
+    use rax_core::extensions::x86_64::{Extensions, without};
+
+    let surveys = || {
+        [
+            (Guest::Ordinary, a64_encodings()),
+            (Guest::Streaming, streaming_encodings()),
+            (Guest::Alternate, alternate_encodings()),
+        ]
+        .map(|(guest, encodings)| survey(guest, encodings))
+    };
+    let complete = surveys();
+    for missing in [
+        Extensions::NEWER_THAN_WESTMERE,
+        Extensions::NEWER_THAN_NEHALEM,
+    ] {
+        for (older, complete) in without(missing, surveys).iter().zip(&complete) {
+            for class in [Class::Helper, Class::Callout, Class::Exit, Class::Reject] {
+                assert_eq!(older.names(class), complete.names(class), "{class:?}");
+            }
+        }
+    }
+}
+
+/// The same for streaming mode and with FIZ, AH and NEP.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn newer_vector_instructions_do_not_need_a_host_with_them() {
+    use rax_core::extensions::aarch64::{Extensions, without};
+
+    let [streaming, alternate] = without(Extensions::OPTIONAL, || {
+        [
+            (Guest::Streaming, streaming_encodings()),
+            (Guest::Alternate, alternate_encodings()),
+        ]
+        .map(|(guest, encodings)| survey(guest, encodings))
+    });
+    for survey in [&streaming, &alternate] {
+        for class in [Class::Callout, Class::Reject] {
+            assert_eq!(survey.names(class), BTreeSet::new(), "{class:?}");
+        }
+    }
+    assert_eq!(alternate.names(Class::Helper), BRAIN_FLOATS.into());
 }

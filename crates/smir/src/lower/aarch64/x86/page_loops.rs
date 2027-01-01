@@ -2,9 +2,14 @@
 //!
 //! [`crate::optimize::page_loops`] gives such a loop a second copy, whose accesses
 //! use translations, called pins, that a guard in front of the loop has looked up.
-//! The region has no registers left for them, so they are in
+//! The region has no registers left for all of them, so they are in
 //! `Aarch64GuestRegs::page_loop`: an access of the fast copy loads its pin and
 //! needs neither a lookup nor a test.
+//!
+//! Few instructions need all [`TEMPS`]. The guard loads the pins with the most
+//! accesses into those that no instruction of the fast copy uses, up to two. Only the
+//! code shows which ones are free, so the region is emitted once more if it has written
+//! one of them.
 //!
 //! [`REMAINING`] also counts the iterations. The guard computes the limit below
 //! which it falls when a page ends, or when the region has to look at its
@@ -28,13 +33,15 @@ use crate::ir::ops::OpKind;
 use crate::ir::types::{Address, BlockId, OpWidth, VReg};
 use crate::ir::{SmirBlock, SmirFunction, Terminator};
 use crate::lower::LowerError;
-use crate::optimize::page_loops::{PageLoopRules, PageLoops, Role, Stream, single_operand};
+use crate::optimize::page_loops::{
+    PageLoop, PageLoopRules, PageLoops, Role, Stream, single_operand,
+};
 
 use super::super::page_loops::stream_guard::{
     GuardRegisters, ITERATIONS_AFTER_MISS, MOST_ITERATIONS, StreamGuard,
 };
 use super::super::page_loops::{COUNT, MAX_PINS, pin_slot};
-use super::super::x86_simd::Pin;
+use super::super::x86_simd::{Pin, RESIDENT_REGISTERS, ResidentPin, ResidentPins};
 use super::asm::{Label, Logic, Shift};
 use super::control::region_successors;
 use super::liveness::may_exit;
@@ -111,6 +118,8 @@ pub(super) struct PageCopies {
     origins: Vec<Vec<Origin>>,
     /// The pin of the memory operand of each block that uses one.
     pins: HashMap<BlockId, Pin>,
+    /// The pins that have a register in each fast copy.
+    residents: Vec<ResidentPins>,
     /// Blocks that are copies of others with the same code.
     peeled: HashMap<BlockId, BlockId>,
 }
@@ -160,10 +169,13 @@ fn keeps_translations(kind: &OpKind) -> bool {
 impl PageCopies {
     /// The region with a second copy of its suitable loops, or `None` if it has
     /// none. The interpreter runs the instructions of the blocks in `callouts`.
+    /// `occupied` has registers that loops need for temporary values, with the blocks
+    /// at which the loops begin.
     pub(super) fn new(
         function: &SmirFunction,
         options: &X86A64RegionOptions,
         callouts: &HashSet<BlockId>,
+        occupied: &HashSet<(BlockId, u8)>,
     ) -> Option<Self> {
         // Linear addresses outside 64-bit mode wrap at 32 bits.
         if options.mode32 || options.no_memory {
@@ -215,11 +227,49 @@ impl PageCopies {
                 .collect(),
             origins: Vec::new(),
             pins: HashMap::new(),
+            residents: Vec::new(),
             peeled: HashMap::new(),
             pages,
         };
         copies.choose_origins();
+        let loops = copies.pages.loops.iter();
+        copies.residents = loops
+            .map(|found| {
+                let is_free = |register: &u8| !occupied.contains(&(found.slow, *register));
+                let registers = RESIDENT_REGISTERS.into_iter().filter(is_free);
+                let mut pins = registers
+                    .zip(copies.busiest_pins(found))
+                    .map(|(register, slot)| ResidentPin { register, slot });
+                std::array::from_fn(|_| pins.next())
+            })
+            .collect();
         Some(copies)
+    }
+
+    /// The pins of a fast copy, those with the most accesses first.
+    fn busiest_pins(&self, found: &PageLoop) -> Vec<usize> {
+        let copies = found.blocks().filter_map(|id| found.fast_copy(id));
+        let accesses: Vec<usize> = copies
+            .filter_map(|id| self.pins.get(&id))
+            .map(|pin| pin.slot)
+            .collect();
+        let count = |slot: &usize| accesses.iter().filter(|other| *other == slot).count();
+        let mut slots = accesses.clone();
+        slots.sort_unstable_by_key(|slot| (std::cmp::Reverse(count(slot)), *slot));
+        slots.dedup();
+        slots
+    }
+
+    /// The pins that have a register at `block`.
+    pub(super) fn resident_pins(&self, block: BlockId) -> ResidentPins {
+        let index = self.fast_loop(block);
+        index.map_or_else(ResidentPins::default, |index| self.residents[index])
+    }
+
+    /// Where the loop begins whose fast copy contains `block`.
+    pub(super) fn head_of_fast(&self, block: BlockId) -> Option<BlockId> {
+        let index = self.fast_loop(block)?;
+        Some(self.pages.loops[index].slow)
     }
 
     /// Decide what the pins contain, and assign them to their accesses.
@@ -526,6 +576,9 @@ impl RegionEmitter<'_> {
         if copies.uses_reserve(index) {
             asm.sub(true, REMAINING, REMAINING, first);
             self.state.has_reserve = true;
+        }
+        for pin in copies.residents[index].into_iter().flatten() {
+            asm.lowerer.load_resident_pin(pin);
         }
         Ok(())
     }

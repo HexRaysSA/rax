@@ -5,6 +5,8 @@ use rax_state::snapshot::{CpuState, HexagonRegisters};
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
 mod accesses;
+#[cfg(target_arch = "x86_64")]
+mod baseline;
 mod batches;
 mod blocks;
 mod census;

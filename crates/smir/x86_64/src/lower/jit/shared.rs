@@ -57,6 +57,9 @@ pub(in super::super) enum SharedCode {
     /// Write the copy of an element back. The stack has the guest value of
     /// `saved`.
     HostStore { saved: Option<PhysReg>, size: u8 },
+    /// Use both pages of a vector operand that crosses into the next page (see
+    /// `jit/page_crossings.rs`).
+    OperandInTwoPages { is_load: bool, size: u8 },
     /// Run an x87 data instruction on the FPU of the host. The frame of a TLB
     /// probe is on the stack.
     X87 { kind: X86X87DataKind, st: u8 },
@@ -68,8 +71,9 @@ pub(in super::super) enum SharedCode {
     RaiseLoopLimit { pending: i32, keeps_flags: bool },
     /// Find out behind a helper whether the runtime has a request.
     LookForRequest,
-    /// Store the vector registers of the region to the state, or load them.
-    VectorFrame { store: bool },
+    /// Store the vector registers of the region to the state, or load them, with
+    /// MXCSR if this exchanges it.
+    VectorFrame { store: bool, mxcsr: bool },
     /// Store MM0 to MM7 to the state, or load them.
     MmxFrame { store: bool },
     /// Calculate a fused operation whose operands the arithmetic of a host without
@@ -89,8 +93,9 @@ pub(in super::super) enum SharedCode {
     /// `jit/chain.rs`).
     Link(Link),
     /// Store the return address of a CALL with operands of `size` bytes and
-    /// continue as above.
-    LinkedCall { size: u8 },
+    /// continue as above. `checks` its target first, which raises #GP if it is not
+    /// valid.
+    LinkedCall { size: u8, checks: bool },
     /// Leave the region at a CALL or a RET whose access is refused.
     LinkRefused,
     /// Return from a [`SharedCode::Link`] to the entry trampoline.
@@ -269,7 +274,9 @@ impl X86_64Lowerer {
                 // The region does not count in its frame any more.
                 let looks = std::mem::take(&mut self.looks_for_requests);
                 let has_mmx = std::mem::take(&mut self.preserve_mmx_helpers);
+                self.emit_link_mxcsr(true);
                 self.emit_access_helper_call(helper, false);
+                self.emit_link_mxcsr(false);
                 self.looks_for_requests = looks;
                 self.preserve_mmx_helpers = has_mmx;
             }
@@ -281,6 +288,9 @@ impl X86_64Lowerer {
                 self.emit_host_element_body(translation, false);
             }
             SharedCode::HostStore { saved, size } => self.emit_host_store_body(saved, size),
+            SharedCode::OperandInTwoPages { is_load, size } => {
+                self.emit_two_pages_body(is_load, size);
+            }
             SharedCode::X87 { kind, st } => self.emit_x87_body(kind, st),
             SharedCode::X87Control { kind } => self.emit_x87_control_body(kind),
             SharedCode::Retire { count } => self.emit_retirement_update(count),
@@ -289,11 +299,13 @@ impl X86_64Lowerer {
                 keeps_flags,
             } => self.emit_raise_loop_limit(pending, keeps_flags),
             SharedCode::LookForRequest => self.emit_look_for_request(),
-            SharedCode::VectorFrame { store } => self.emit_vector_frame_transfer(store),
+            SharedCode::VectorFrame { store, mxcsr } => {
+                self.emit_vector_frame_transfer(store, mxcsr);
+            }
             SharedCode::MmxFrame { store } => self.emit_mmx_frame_transfer(store),
             SharedCode::FusedLanes => self.emit_fused_body(),
             SharedCode::Link(link) => self.emit_link_body(link),
-            SharedCode::LinkedCall { size } => self.emit_linked_call_body(size),
+            SharedCode::LinkedCall { size, checks } => self.emit_linked_call_body(size, checks),
             SharedCode::LinkRefused => self.emit_link_refused_body(),
             SharedCode::LinkLeave => self.emit_link_leave_body(),
             SharedCode::CalledFault => self.emit_called_fault_exit(),

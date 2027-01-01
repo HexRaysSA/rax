@@ -8,7 +8,7 @@ use super::super::copies::registers;
 use super::super::vector::{
     Constant, FloatUnary, Integer, Logic, Long, Permute, Shift, Unary, Vector,
 };
-use super::asm::{Arith, Cond, RAX, RCX, RDX, Reg, Rm, ShiftOp, mem};
+use super::asm::{Arith, Cond, RAX, RDX, Reg, Rm, ShiftOp};
 use super::shift::RegisterShift;
 use super::sse::{Packed, PackedShift};
 use super::{Emitter, Strategy, crypto, product, state};
@@ -143,15 +143,15 @@ impl Emitter {
                 | Integer::Sqadd
                 | Integer::Uqadd
                 | Integer::Sqsub
-                | Integer::Uqsub => true,
-                Integer::Sshl
+                | Integer::Uqsub
+                | Integer::Sshl
                 | Integer::Ushl
                 | Integer::Sqshl
                 | Integer::Uqshl
                 | Integer::Srshl
                 | Integer::Urshl
                 | Integer::Sqrshl
-                | Integer::Uqrshl => self.features.avx2,
+                | Integer::Uqrshl => true,
                 Integer::Pmul => size == 0,
                 Integer::Smaxp
                 | Integer::Umaxp
@@ -176,8 +176,7 @@ impl Emitter {
                 _ => true,
             },
             Vector::Shift { .. } => true,
-            Vector::Crypto { op, .. } => crypto::is_supported(op, &self.features),
-            Vector::RoundingAccumulate { .. } => true,
+            Vector::Crypto { .. } | Vector::RoundingAccumulate { .. } => true,
             Vector::Product { op, .. } => product::is_integer(op),
             _ => false,
         };
@@ -433,8 +432,8 @@ impl Emitter {
             self.load_every_word(xmm, registers(register, false), lane);
             return;
         }
-        let element = u32::from(register) * 8 + (u32::from(lane) << size);
-        self.duplicate_element(xmm, mem(RCX, element), size);
+        self.load_element(RDX, register * 8 + (lane << size), size, false);
+        self.duplicate_element(xmm, Rm::Reg(RDX), size);
     }
 
     /// Copies a doubleword to both halves of a register. Uses RAX.

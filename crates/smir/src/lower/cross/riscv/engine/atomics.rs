@@ -182,7 +182,7 @@ impl<'a, M: Masm> Engine<'a, M> {
     }
 
     pub(super) fn inlines_atomic(&self, size: u32) -> bool {
-        self.options.fast_tlb && self.options.inline_atomics && size >= 4 && self.m.has_atomics()
+        self.options.fast_tlb && self.options.inline_atomics && size >= 4
     }
 
     /// Put the host address of the aligned `size`-byte value at `va` into `T1`,

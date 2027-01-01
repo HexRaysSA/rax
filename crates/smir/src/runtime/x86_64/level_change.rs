@@ -11,7 +11,7 @@
 use std::mem::offset_of;
 
 use super::GuestRegs;
-use super::chain::unlinked_x86_address;
+use super::chain::{released_x86_mxcsr_address, unlinked_x86_address};
 use crate::abi::x86_64::{X86ChainEntry, X86LevelChange};
 
 macro_rules! x86_level_changes {
@@ -143,6 +143,7 @@ pub fn x86_level_change_entry(change: X86LevelChange, guest_pc: u64) -> X86Chain
         host_address: routine as u64,
         region_address: guest_pc,
         linked_address: unlinked_x86_address(),
+        mxcsr_address: released_x86_mxcsr_address(),
     }
 }
 

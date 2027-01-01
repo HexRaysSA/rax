@@ -7,7 +7,7 @@ use super::*;
 const FACTOR: usize = 2;
 
 #[test]
-fn floating_point_stays_in_regions_with_every_number_and_mode() {
+pub(super) fn floating_point_stays_in_regions_with_every_number_and_mode() {
     // One half, and a subnormal that makes both products special. The call
     // for them has to keep all the other registers of the loop.
     for factor in [FLOATS[FACTOR], 0x0004_4000] {

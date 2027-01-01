@@ -5,7 +5,8 @@
 //! interpreter, the interpreter continues with the registers of that element.
 //! The status flags keep their values until the last comparison. Moves and stores
 //! handle all elements within a page at once, see
-//! [`string_blocks`](super::string_blocks).
+//! [`string_blocks`](super::string_blocks). The others skip elements that only
+//! advance the registers, see [`string_skips`](super::string_skips).
 
 use crate::ir::flags::FlagUpdate;
 use crate::ir::ops::{OpKind, SmirOp, X86RepMode, X86StringKind};
@@ -17,6 +18,7 @@ use super::asm::Label;
 use super::memory::{EffectiveAddress, SegmentBase, Source, access_size};
 use super::state::{ALL, MAPPED_GPRS, guest_gpr};
 use super::string_blocks::BlockLabels;
+use super::string_skips::SHORTEST_BITS;
 use super::system::{FLAGS_SHADOW, rflags};
 use super::{
     RegionEmitter, S0, S1, STATE, X86_CALLOUT_ADDRESS_SHIFT, X86_CALLOUT_MOVS,
@@ -56,11 +58,15 @@ impl StringOperands {
         !matches!(self.kind, X86StringKind::Stos | X86StringKind::Scas)
     }
 
-    fn uses_destination(&self) -> bool {
+    pub(super) fn uses_destination(&self) -> bool {
         self.kind != X86StringKind::Lods
     }
 
-    fn compares(&self) -> bool {
+    pub(super) fn writes_memory(&self) -> bool {
+        matches!(self.kind, X86StringKind::Movs | X86StringKind::Stos)
+    }
+
+    pub(super) fn compares(&self) -> bool {
         matches!(self.kind, X86StringKind::Scas | X86StringKind::Cmps)
     }
 
@@ -242,22 +248,21 @@ impl RegionEmitter<'_> {
             X86StringKind::Stos => Some(X86_CALLOUT_STOS),
             _ => None,
         };
-        // Where to go with the elements that are left.
-        let next = if block_name.is_some() {
-            self.asm.label()
-        } else {
-            head
-        };
 
         let count = self.string_count(operands);
         if address_width == OpWidth::W32 {
-            self.asm.cbnz(false, count, next);
+            let has_elements = self.asm.label();
+            self.asm.cbnz(false, count, has_elements);
             self.emit_empty_string(operands);
             self.asm.b(done);
+            self.asm.bind(has_elements);
         } else {
             self.asm.cbz(x, count, done);
         }
+        // Where to go with the elements that are left.
+        let mut next = head;
         if let Some(name) = block_name {
+            next = self.asm.label();
             self.records[self.insn.record].callout_info |= name | operands.callout_info();
             let labels = BlockLabels {
                 again: next,
@@ -266,24 +271,56 @@ impl RegionEmitter<'_> {
                 done,
             };
             self.emit_string_blocks(operands, &labels, RUNTIME_COUNT_BITS)?;
+        } else if self.skips_elements(operands) {
+            // Short strings have their own loop, without the decision about a block.
+            let count = self.string_count(operands);
+            self.asm.lsr_imm(x, S0, count, SHORTEST_BITS);
+            self.asm.cbz(true, S0, head);
+            let again = self.asm.label();
+            let element = self.asm.label();
+            if operands.kind == X86StringKind::Cmps {
+                // Many comparisons end with their first element.
+                self.asm.b(element);
+            }
+            self.asm.bind(again);
+            self.emit_skipped_elements(operands, rep, element)?;
+            self.asm.bind(element);
+            self.emit_string_element(operands, rep, again, last)?;
+            self.asm.b(last);
         }
 
         self.asm.bind(head);
+        self.emit_string_element(operands, rep, next, last)?;
+        self.asm.bind(last);
+        if operands.compares() {
+            self.emit_string_flags(operands)?;
+            self.settle_flags(ALL);
+        }
+        self.asm.bind(done);
+        Ok(())
+    }
+
+    /// Handle one element of a repeated string and branch to `next` if the string goes on.
+    /// Otherwise, continue behind this code or at `last`.
+    fn emit_string_element(
+        &mut self,
+        operands: &StringOperands,
+        rep: X86RepMode,
+        next: Label,
+        last: Label,
+    ) -> Result<(), LowerError> {
         self.emit_string_accesses(operands)?;
         self.emit_string_advance(operands);
         self.emit_count_decrement(operands);
         let count = self.string_count(operands);
+        let x = operands.address_bits == 64;
         if operands.compares() {
             self.asm.cbz(x, count, last);
-            self.emit_string_repetition(operands, rep, head)?;
-            self.asm.bind(last);
-            self.emit_string_flags(operands)?;
-            self.settle_flags(ALL);
+            self.emit_string_repetition(operands, rep, next)
         } else {
             self.asm.cbnz(x, count, next);
+            Ok(())
         }
-        self.asm.bind(done);
-        Ok(())
     }
 
     /// An empty 32-bit string clears the upper halves of the registers that
@@ -314,12 +351,12 @@ impl RegionEmitter<'_> {
         }
     }
 
-    /// Branch to `head` if the comparison asks for the next element.
+    /// Branch to `next` if the comparison asks for the next element.
     fn emit_string_repetition(
         &mut self,
         operands: &StringOperands,
         rep: X86RepMode,
-        head: Label,
+        next: Label,
     ) -> Result<(), LowerError> {
         let minuend = self.string_minuend(operands)?;
         let bits = operands.bits();
@@ -329,8 +366,8 @@ impl RegionEmitter<'_> {
         }
         let x = bits == 64;
         match rep {
-            X86RepMode::Repe => self.asm.cbz(x, S1, head),
-            X86RepMode::Repne => self.asm.cbnz(x, S1, head),
+            X86RepMode::Repe => self.asm.cbz(x, S1, next),
+            X86RepMode::Repne => self.asm.cbnz(x, S1, next),
             X86RepMode::None | X86RepMode::Rep => {
                 return Err(unsupported("comparison without a repeat condition"));
             }

@@ -13,6 +13,7 @@ use crate::ir::types::{ArchReg, BlockId, RiscVReg, VReg, VirtualId};
 use crate::ir::{SmirBlock, SmirFunction, Terminator};
 use crate::lower::cross::riscv::lowerer::RegionOptions;
 use crate::lower::runs::BlockRuns;
+use crate::optimize::entry_loop::{ENTRY_LOOP_WEIGHT, entry_loop};
 use crate::optimize::page_loops::Role;
 
 /// Integer-class state registers follow the 32 integer registers.
@@ -36,6 +37,8 @@ pub(super) const PAGE_COUNT: usize = 44;
 /// Host addends of the streams of a page loop.
 pub(super) const PAGE_ADDENDS: usize = 45;
 pub(super) const INT_SLOTS: usize = PAGE_ADDENDS + MAX_STREAMS;
+/// Place of the smallest normal numbers among the floating-point registers.
+const LEAST: usize = 32;
 
 /// Most temporaries added for shared translations.
 const MAX_RUN_TEMPORARIES: usize = 2;
@@ -173,7 +176,6 @@ pub(super) struct HostRegisters {
     /// The host detects underflow before rounding. Results are then compared
     /// with a constant in a SIMD register.
     pub early_underflow: bool,
-    pub has_atomics: bool,
 }
 
 /// Region-wide decisions made before any code is emitted.
@@ -204,6 +206,8 @@ pub(super) struct Analysis {
     pub reservations: Reservations,
     /// Accesses of every block that share a translation.
     pub runs: Vec<BlockRuns>,
+    /// How often each block probably runs, relative to the others.
+    pub weight: Vec<u64>,
 }
 
 pub(super) fn successors(block: &SmirBlock) -> Vec<BlockId> {
@@ -301,6 +305,9 @@ impl Graph {
                 graph.weight[block] = (graph.weight[block] * 8).min(4096);
             }
         }
+        for block in entry_loop(func) {
+            graph.weight[index[&block]] *= ENTRY_LOOP_WEIGHT;
+        }
         graph
     }
 
@@ -394,7 +401,7 @@ impl Analysis {
             .iter()
             .map(|block| options.exits.callouts.contains_key(&block.id))
             .collect();
-        let pairs = options.fast_tlb && options.inline_reservations && host.has_atomics;
+        let pairs = options.fast_tlb && options.inline_reservations;
         // Blocks that settle a reservation before their operations.
         let settles: Vec<bool> = func
             .blocks
@@ -461,7 +468,8 @@ impl Analysis {
         let mut single_weight = [0u64; 32];
         let mut has_float_environment = false;
         let mut has_floats = false;
-        let mut may_underflow = false;
+        // An operation makes the constant itself if it has no register.
+        let mut least_weight = 0;
         let mut has_vector = false;
         let mut pressure = Vec::with_capacity(func.blocks.len());
         for (i, block) in func.blocks.iter().enumerate() {
@@ -497,7 +505,9 @@ impl Analysis {
                     has_float_environment = true;
                     int_weight[FCSR] += weight;
                 }
-                may_underflow |= fp::may_underflow(kind, inline);
+                if fp::may_underflow(kind, inline) {
+                    least_weight += weight;
+                }
                 has_floats |= fp::is_inline(kind, inline) || vector::needs_environment(kind);
                 if runs[i].follows(position) {
                     continue;
@@ -516,7 +526,8 @@ impl Analysis {
                 count_bits(set.g, weight, &mut int_weight);
             }
             for target in successors(block) {
-                if options.backedges.contains_key(&(block.id, target)) {
+                let is_backward = options.backedges.contains_key(&(block.id, target));
+                if is_backward && !options.exits.exact_budget {
                     int_weight[KICK] += 2 * weight;
                 }
             }
@@ -577,7 +588,11 @@ impl Analysis {
 
         let mut float_pins = [None; 32];
         let mut vector_pins = [None; 32];
+        let mut least_pin = None;
         let mut simd: Vec<(u64, bool, usize)> = Vec::new();
+        if host.early_underflow && least_weight != 0 {
+            simd.push((least_weight, false, LEAST));
+        }
         for n in 0..32 {
             if float_weight[n] >= 2 {
                 simd.push((float_weight[n], false, n));
@@ -596,12 +611,14 @@ impl Analysis {
                 back -= 1;
                 vector_pins[n] = Some(host.simd[back]);
             } else {
-                float_pins[n] = Some(host.simd[front]);
+                let register = Some(host.simd[front]);
                 front += 1;
+                match float_pins.get_mut(n) {
+                    Some(pin) => *pin = register,
+                    None => least_pin = register,
+                }
             }
         }
-        let least_pin =
-            (host.early_underflow && may_underflow && front < back).then(|| host.simd[front]);
 
         let pinned = RegSet {
             g: mask_of(&int_pins[..GUEST_GPRS]),
@@ -673,6 +690,7 @@ impl Analysis {
             has_vector,
             reservations,
             runs,
+            weight: graph.weight,
         }
     }
 }

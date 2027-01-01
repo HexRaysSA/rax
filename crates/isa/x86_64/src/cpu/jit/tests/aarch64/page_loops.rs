@@ -20,16 +20,20 @@ fn slot_accesses(code: &[u32], number: u32) -> (usize, usize) {
 }
 
 /// The fast copy of the first loop: the code between the guard, which stores the
-/// limit of the iterations and subtracts it from X27, and the edge back, which is
-/// `TBZ X27, #63`.
+/// limit of the iterations, subtracts it from X27 and loads X29 and X22, and the edge
+/// back, which is `TBZ X27, #63`.
 fn fast_copy(code: &[u32]) -> &[u32] {
     let limit = (Aarch64GuestRegs::PAGE_LOOP_OFFSET as u32 / 8) << 10 | 28 << 5;
     let is_store = |word: &u32| *word & !31 == 0xF900_0000 | limit;
+    let is_resident = |word: &&u32| {
+        [29, 22].contains(&(**word & 31)) && **word & !(0xFFF << 10 | 31) == 0xF940_0000 | 28 << 5
+    };
     let is_end = |word: &u32| *word & 0xFFF8_001F == 0xB6F8_0000 | 27;
     let guard = code.iter().position(is_store).expect("a guard");
     let fast = &code[guard + 2..];
+    let residents = fast.iter().take_while(is_resident).count();
     let length = fast.iter().position(is_end).expect("an end");
-    &fast[..length]
+    &fast[residents..length]
 }
 
 /// What an iteration of the fast copy executes in front of its last edge: the
@@ -54,11 +58,18 @@ fn the_fast_copy_has_only_the_work_of_the_guest() {
         insn(None, false, &[0x0F, 0xB6], RAX, index), // movzx eax, byte [rsi + rcx]
         registers(false, &[0x31], RAX, RDX),          // xor edx, eax
     ];
-    // Three loads of pins, a load of an addend, INC, CMP, B.EQ and the count. The
-    // fast copy does not load the limit of the iterations.
+    let mut comparison = insn(None, false, &[0x80], 7, index);
+    comparison.push(0);
+    let string = [
+        comparison,                                // cmp byte [rsi + rcx], 0
+        registers(false, &[0x0F, 0x44], RAX, RDX), // cmovz eax, edx
+    ];
+    // A load of an addend, INC, CMP, B.EQ and the count. The fast copy loads neither
+    // its pins nor the limit of the iterations. The comparison has a load.
     let programs = [
-        ("vectors", &vectors[..], 3 + 1 + vectors.len() + 4),
-        ("bytes", &bytes, 1 + bytes.len() + 4),
+        ("vectors", &vectors[..], 1 + vectors.len() + 4),
+        ("bytes", &bytes, bytes.len() + 4),
+        ("string", &string, 1 + string.len() + 4),
     ];
     for ((name, body, most), pc) in programs.into_iter().zip((CODE..).step_by(0x100)) {
         let mut pair = machines();
@@ -137,8 +148,9 @@ fn a_load_behind_its_store_reads_no_memory() {
     }
 }
 
-/// The guard looks up each stream of addresses, and an access of the fast copy
-/// only loads the result.
+/// The guard looks up each stream of addresses. The two with the most accesses have a
+/// register in the fast copy. The others load the result, or find it in X30 behind an
+/// access to the same stream.
 #[test]
 fn accesses_of_the_fast_copy_have_no_lookup() {
     let indexed = |base: u8, displacement: i32| Operand {
@@ -164,29 +176,54 @@ fn accesses_of_the_fast_copy_have_no_lookup() {
         insn(None, false, &[0x0F, 0x10], 0, indexed(RSI, 0)), // movups xmm0, [rsi + rcx * 8]
         insn(None, false, &[0x0F, 0x11], 0, indexed(RDI, 0)), // movups [rdi + rcx * 8], xmm0
     ];
+    let three = [
+        insn(None, true, &[0x03], RAX, indexed(RDI, 0x2000)), // add rax, [rdi + rcx * 8 + 0x2000]
+        insn(None, true, &[0x8B], RAX, indexed(RSI, 0)),      // mov rax, [rsi + rcx * 8]
+        insn(None, true, &[0x03], RAX, indexed(RSI, 8)),      // add rax, [rsi + rcx * 8 + 8]
+        insn(None, true, &[0x89], RAX, indexed(RDI, 0)),      // mov [rdi + rcx * 8], rax
+        insn(None, true, &[0x89], RAX, indexed(RDI, 8)),      // mov [rdi + rcx * 8 + 8], rax
+    ];
+    // These need one or both registers of the pins for temporary values.
+    let add_with_carry = [
+        insn(None, true, &[0x8B], RAX, indexed(RSI, 0)), // mov rax, [rsi + rcx * 8]
+        insn(None, false, &[0x10], RAX, indexed(RDI, 0)), // adc [rdi + rcx * 8], al
+    ];
+    let rotate_through_carry = [
+        insn(None, true, &[0x8B], RAX, indexed(RSI, 0)), // mov rax, [rsi + rcx * 8]
+        insn(None, true, &[0xD3], 2, indexed(RDI, 0)),   // rcl qword [rdi + rcx * 8], cl
+    ];
+    let x87 = [
+        insn(None, true, &[0x8B], RAX, indexed(RSI, 0)), // mov rax, [rsi + rcx * 8]
+        vec![0xD9, 0xE8],                                // fld1
+        vec![0xDD, 0xD8],                                // fstp st0
+        insn(None, true, &[0x89], RAX, indexed(RDI, 0)), // mov [rdi + rcx * 8], rax
+    ];
+    // The loads of each pin in the fast copy.
     let programs = [
-        ("copy", &copy[..], [2, 1]),
-        ("checksum", &checksum, [1, 1]),
-        ("vectors", &vectors, [1, 1]),
+        ("copy", &copy[..], &[0, 0][..]),
+        ("checksum", &checksum, &[0, 0]),
+        ("vectors", &vectors, &[0, 0]),
+        ("three streams", &three, &[1, 0, 0]),
+        ("add with carry", &add_with_carry, &[0, 1]),
+        ("rotate through carry", &rotate_through_carry, &[1, 1]),
+        ("x87", &x87, &[1, 1]),
     ];
     let is_lookup =
         |word: &&u32| **word & !0x3FF == 0xD340_0000 | 12 << 16 | (11 + A64_FAST_TLB_BITS) << 10;
-    for ((name, body, accesses), pc) in programs.into_iter().zip((CODE..).step_by(0x100)) {
+    for ((name, body, loads), pc) in programs.into_iter().zip((CODE..).step_by(0x100)) {
         let mut pair = machines();
         pair.native.cpu.jit_host.verify = false;
         pair.load(pc, &counted_loop(body, 100));
         pair.both(|machine| start(machine, pc, DATA, 0));
         let region = region_at_rip(&mut pair.native.cpu).expect("the program has a region");
         let code = host_code(&region);
-        for (pin, accesses) in (1..).zip(accesses) {
-            let (loads, stores) = slot_accesses(&code, pin);
-            // The guard also reads the pin of a table that can lie in two pages.
-            assert!(
-                (accesses..=accesses + 1).contains(&loads) && stores == 1,
-                "{name}: pin {pin} has {loads} loads and {stores} stores"
-            );
-        }
         let fast = fast_copy(&code);
+        for (pin, loads) in (1..).zip(loads) {
+            let (_, stores) = slot_accesses(&code, pin);
+            assert_eq!(stores, 1, "{name}: stores of pin {pin}");
+            let in_loop = slot_accesses(fast, pin);
+            assert_eq!(in_loop, (*loads, 0), "{name}: pin {pin} in the fast copy");
+        }
         assert_eq!(fast.iter().filter(is_lookup).count(), 0, "{name}");
         let stop = pair.assert_agrees(1000, name);
         assert_eq!(stop.reason, "end", "{name}");

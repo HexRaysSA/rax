@@ -186,15 +186,34 @@ pub(super) fn interpret(env: &mut TestEnv, budget: u32) -> RunExit {
     RunExit::Budget
 }
 
+/// A number for the registers of a CPU, with its best bits at the top.
+fn digest(env: &TestEnv) -> u32 {
+    env.cpu.regs.iter().fold(0u32, |digest, register| {
+        (digest ^ register).wrapping_mul(0x9e37_79b1)
+    })
+}
+
+/// Has all accesses of the code around the PC look into the table at once in one case of
+/// four, and some of them in another one. Accesses do so when they often change their
+/// page, which takes much longer than a test.
+pub(super) fn scatter_accesses(jit: &mut RegionJit, env: &TestEnv) {
+    let start = env.cpu.regs[15].wrapping_sub(0x100);
+    let code = (0..0x500)
+        .step_by(2)
+        .map(|offset| start.wrapping_add(offset));
+    match digest(env) >> 26 & 3 {
+        0 => jit.scatter(code),
+        1 => jit.scatter(code.filter(|pc| pc >> 2 & 1 != pc >> 5 & 1)),
+        _ => {}
+    }
+}
+
 /// Runs `env` both ways and compares. Returns the native counters.
 ///
 /// One case in four also runs the code for a host without optional
 /// instructions.
 pub(super) fn check(env: &TestEnv, budget: u32, label: &dyn Fn() -> String) -> RegionStats {
-    let digest = env.cpu.regs.iter().fold(0u32, |digest, register| {
-        (digest ^ register).wrapping_mul(0x9e37_79b1)
-    });
-    if digest >> 30 == 0 {
+    if digest(env) >> 30 == 0 {
         let mut jit = RegionJit::new();
         jit.set_baseline_host();
         check_with(jit, env, budget, &|| format!("baseline host, {}", label()));
@@ -214,6 +233,7 @@ fn check_with(
     let mut actual = env.clone();
     jit.set_threshold(1);
     jit.set_verify(false);
+    scatter_accesses(&mut jit, env);
     let actual_exit = actual.run(&mut jit, budget);
 
     let (expected_state, actual_state) = (expected.observe(), actual.observe());
@@ -307,6 +327,9 @@ pub(super) fn start(profile: Aarch32CoreProfile, random: &mut Random) -> TestEnv
     randomize(&mut env, random);
     env.cpu.cp15.sctlr.set_a(random.one_in(8));
     env.set_fixup(random.one_in(4));
+    if random.one_in(2) {
+        env.scatter_pages(random);
+    }
     if random.one_in(8) {
         let mode = random.pick(&[
             ProcessorMode::Supervisor,

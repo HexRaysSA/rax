@@ -1,11 +1,10 @@
 //! Scalar loads and stores.
 
-use std::iter;
-
 use super::analysis::{Guest, guest_register};
 use super::calls::Argument;
 use super::integer::boxed_destination;
 use super::masm::{Alu, Cc, Gpr, Masm, Shift};
+use super::recent_pages::{Lookup, Operand};
 use super::{Engine, unsupported};
 use crate::abi::riscv::registers::RiscVGuestRegs as Regs;
 use crate::ir::SmirBlock;
@@ -122,8 +121,9 @@ impl<'a, M: Masm> Engine<'a, M> {
             _ => boxed,
         };
         let stream = self.page_stream(position);
+        let lookup = self.own_lookup(position, address);
         if let Some(n) = float {
-            let alone = move |e: &mut Self| e.load_float(n, address, size, stream);
+            let alone = move |e: &mut Self| e.load_float(n, address, size, stream, lookup);
             match self.shared_address(position, address, alone)? {
                 Some(shared) => {
                     if let Some(host) = self.regions.float_pins[n] {
@@ -141,9 +141,7 @@ impl<'a, M: Masm> Engine<'a, M> {
             return Ok(());
         }
 
-        let expected = self.expected_distance(iter::once(position), address);
-        let alone =
-            move |e: &mut Self| e.load_integer(dst, address, size, signed, stream, expected);
+        let alone = move |e: &mut Self| e.load_integer(dst, address, size, signed, stream, lookup);
         let Some(shared) = self.shared_address(position, address, alone)? else {
             return alone(self);
         };
@@ -155,8 +153,7 @@ impl<'a, M: Masm> Engine<'a, M> {
         Ok(())
     }
 
-    /// Load with a translation of its own, or with that of `stream`. The state has
-    /// an expected distance at `expected`.
+    /// Load with a translation of its own, or with that of `stream`.
     fn load_integer(
         &mut self,
         dst: VReg,
@@ -164,7 +161,7 @@ impl<'a, M: Masm> Engine<'a, M> {
         size: u32,
         signed: bool,
         stream: Option<usize>,
-        expected: Option<i32>,
+        lookup: Lookup,
     ) -> Result<(), LowerError> {
         let va = self.address(address, M::T0)?;
         let target = self.target(dst, M::T0);
@@ -181,11 +178,7 @@ impl<'a, M: Masm> Engine<'a, M> {
                 e.m.jump(done);
                 Ok(())
             });
-            let table = self.tlb_table(false, M::T1);
-            let mut addend = self.m.probe_tlb(table, va, size, miss);
-            if let Some(slot) = expected {
-                addend = self.expect_distance(slot, addend);
-            }
+            let addend = self.translate(Operand::read(va, size), lookup, miss);
             self.m.load_indexed(target, va, addend, size, signed);
         } else {
             self.call_load(va, size, signed)?;
@@ -201,6 +194,7 @@ impl<'a, M: Masm> Engine<'a, M> {
         address: &'a Address,
         size: u32,
         stream: Option<usize>,
+        lookup: Lookup,
     ) -> Result<(), LowerError> {
         let Some(host) = self.regions.float_pins[n] else {
             return unsupported("load to an unassigned floating-point register");
@@ -219,8 +213,7 @@ impl<'a, M: Masm> Engine<'a, M> {
                 e.m.jump(done);
                 Ok(())
             });
-            let table = self.tlb_table(false, M::T1);
-            let addend = self.m.probe_tlb(table, va, size, miss);
+            let addend = self.translate(Operand::read(va, size), lookup, miss);
             self.m.fload_indexed(host, va, addend, size);
         } else {
             self.call_load(va, size, false)?;
@@ -244,7 +237,9 @@ impl<'a, M: Masm> Engine<'a, M> {
                 Argument::Immediate(self.state.pc),
             ],
         )?;
-        self.trap_unless_one(M::T1)
+        self.trap_unless_one(M::T1)?;
+        self.refresh_budget();
+        Ok(())
     }
 
     pub(super) fn lower_store(
@@ -259,6 +254,7 @@ impl<'a, M: Masm> Engine<'a, M> {
         }
         let size = Self::scalar_size(width)?;
         let stream = self.page_stream(position);
+        let lookup = self.own_lookup(position, address);
         if let Some(Guest::Float(n)) = guest_register(src)
             && let Some(host) = self.regions.float_pins[n]
         {
@@ -272,7 +268,7 @@ impl<'a, M: Masm> Engine<'a, M> {
                     e.m.fstore_indexed(host, va, addend, size);
                     return Ok(());
                 }
-                e.store_float(host, va, size)
+                e.store_float(host, va, size, lookup)
             };
             let Some(shared) = self.shared_address(position, address, alone)? else {
                 return alone(self);
@@ -282,7 +278,7 @@ impl<'a, M: Masm> Engine<'a, M> {
             return Ok(());
         }
 
-        let alone = move |e: &mut Self| e.store_integer(src, address, size, stream);
+        let alone = move |e: &mut Self| e.store_integer(src, address, size, stream, lookup);
         let Some(shared) = self.shared_address(position, address, alone)? else {
             return alone(self);
         };
@@ -299,6 +295,7 @@ impl<'a, M: Masm> Engine<'a, M> {
         address: &'a Address,
         size: u32,
         stream: Option<usize>,
+        lookup: Lookup,
     ) -> Result<(), LowerError> {
         let va = self.address(address, M::T0)?;
         let value = self.low_value(src, M::T2)?;
@@ -316,14 +313,19 @@ impl<'a, M: Masm> Engine<'a, M> {
             e.m.jump(done);
             Ok(())
         });
-        let table = self.tlb_table(true, M::T1);
-        let addend = self.m.probe_tlb(table, va, size, miss);
+        let addend = self.translate(Operand::write(va, size), lookup, miss);
         self.m.store_indexed(value, va, addend, size);
         self.m.bind(done);
         Ok(())
     }
 
-    fn store_float(&mut self, host: u8, va: Gpr, size: u32) -> Result<(), LowerError> {
+    fn store_float(
+        &mut self,
+        host: u8,
+        va: Gpr,
+        size: u32,
+        lookup: Lookup,
+    ) -> Result<(), LowerError> {
         if !self.options.fast_tlb {
             self.m.fmov_to_gpr(true, M::T2, host);
             return self.call_store(va, M::T2, size);
@@ -335,8 +337,7 @@ impl<'a, M: Masm> Engine<'a, M> {
             e.m.jump(done);
             Ok(())
         });
-        let table = self.tlb_table(true, M::T1);
-        let addend = self.m.probe_tlb(table, va, size, miss);
+        let addend = self.translate(Operand::write(va, size), lookup, miss);
         self.m.fstore_indexed(host, va, addend, size);
         self.m.bind(done);
         Ok(())

@@ -1869,9 +1869,7 @@ fn fuses_lifted_ldclr_apx_egpr_value_operands() {
     builder.set_terminator(Terminator::Return { values: vec![] });
     let func = builder.finish();
 
-    let mut lowerer = Aarch64Lowerer::new();
-    lowerer.lower_function(&func).unwrap();
-    let code = lowerer.finalize().unwrap();
+    let code = lower_with_extensions(&func);
 
     let mut expected = Vec::new();
     expected.extend_from_slice(&enc_atomic_rmw_regs(3, 0, 1, 0, 0b001, 18, 1, 16).to_le_bytes());

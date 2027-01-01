@@ -196,6 +196,19 @@ fn registers(mode: Mode) -> Registers {
     regs
 }
 
+/// Give APX and its component of XCR0 to the CPU, or take both. Native code of an
+/// x86-64 host keeps registers of the program in the words of R16 to R31 only if the CPU
+/// has neither.
+pub(in super::super) fn set_apx(cpu: &mut X86_64Vcpu, enabled: bool) {
+    const APX_STATE: u64 = 1 << 19;
+    cpu.set_apx_enabled(enabled);
+    if enabled {
+        cpu.xcr0 |= APX_STATE;
+    } else {
+        cpu.xcr0 &= !APX_STATE;
+    }
+}
+
 /// Memory of [`MEMORY_SIZE`] bytes with host pages without access behind it. The
 /// mapping lasts until the program ends.
 #[cfg(unix)]
@@ -235,7 +248,7 @@ impl Machine {
 
     /// A machine whose memory ends in front of a host page without access. Code
     /// that reads behind the last operand ends the test program there.
-    pub(super) fn in_front_of_a_guard_page(mode: Mode) -> Self {
+    pub(in super::super) fn in_front_of_a_guard_page(mode: Mode) -> Self {
         #[cfg(unix)]
         let memory = Arc::new(guarded_memory());
         #[cfg(not(unix))]
@@ -247,7 +260,6 @@ impl Machine {
     }
 
     /// Address behind the last byte of the memory.
-    #[cfg(target_arch = "aarch64")]
     pub(in super::super) fn memory_end(&self) -> u64 {
         MEMORY_SIZE as u64
     }
@@ -323,7 +335,7 @@ impl Machine {
         cpu.fpu = Default::default();
         cpu.lazy_flags = Default::default();
         cpu.mxcsr = 0x1F80;
-        cpu.xcr0 = 0x2E7 | (1 << 19);
+        cpu.xcr0 = 0x2E7;
         cpu.pkru = 0;
         cpu.halted = false;
         cpu.interrupt_inhibit = false;
@@ -339,7 +351,7 @@ impl Machine {
         cpu.set_avx10_media_enabled(true);
         cpu.set_avx10_vminmax_enabled(true);
         cpu.set_avx10_sat_convert_enabled(true);
-        cpu.set_apx_enabled(self.mode == Mode::Long);
+        set_apx(cpu, self.mode == Mode::Long);
         cpu.set_jit_call(true);
     }
 

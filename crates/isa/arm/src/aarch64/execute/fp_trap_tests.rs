@@ -432,6 +432,44 @@ fn bf16_arithmetic_and_dot_products_raise_exceptions() {
     }
 }
 
+/// `FPProcessException()` and `trapped_UF` of `FPRoundBase()` ignore the enable bits in
+/// streaming mode (shared pseudocode of 2025-12).
+#[test]
+fn streaming_mode_only_accumulates_the_exceptions() {
+    const FMUL_S0: u32 = 0x1e22_0820; // fmul s0, s1, s2
+    const HALF: u128 = 0x3f00_0000;
+    // The operands, and the exceptions that would trap.
+    for (first, enable, trapped, status) in [
+        (0x7f80_0001, 0x100, 1, 1),
+        (0x7f7f_ffff, 0x400, 4, 0x14),
+        // The result is exact and denormal.
+        (0x0080_0000, 0x800, 8, 0),
+    ] {
+        for streaming in [0, 1] {
+            let context = format!("{first:#x}, FPCR {enable:#x}, SVCR {streaming}");
+            let mut cpu = configured(FMUL_S0, 1);
+            cpu.config.features |= ArmFeatures::SVE | ArmFeatures::SME;
+            cpu.sysregs.el1.cpacr |= 3 << 16 | 3 << 24;
+            cpu.restore_streaming_state(streaming, [0; 16]);
+            cpu.fpcr = enable;
+            cpu.v[1] = first;
+            cpu.v[2] = if status == 0 { HALF } else { 0x4000_0000 };
+            let outcome = cpu.step();
+            if streaming == 0 {
+                let is_expected = matches!(
+                    outcome,
+                    Err(ArmError::ArchitecturalException { ec: 0x2c, iss, .. })
+                        if iss == 1 << 23 | trapped
+                );
+                assert!(is_expected, "{context}: {outcome:?}");
+            } else {
+                assert_eq!(outcome.unwrap(), CpuExit::Continue, "{context}");
+                assert_eq!((cpu.fpcr, cpu.fpsr), (enable, status), "{context}");
+            }
+        }
+    }
+}
+
 #[test]
 fn half_precision_conversion_ignores_fz16_for_its_exact_tiny_output() {
     for fz16 in [false, true] {

@@ -26,15 +26,15 @@ use std::mem::{offset_of, size_of};
 use super::GuestRegs;
 use crate::abi::x86_64::{
     X86_CHAIN_SLOT_FACTOR, X86_CHAIN_SLOT_SHIFT, X86_LINK_ENTRY_AT_RBP, X86_LINK_FLAGS_AT_RBP,
-    X86_LINK_FLAGS_KIND, X86_LINK_SAVED_AT_RBP, X86_LINK_SETTLE_AT_RBP, X86_VECTOR_STATE_INACTIVE,
-    X86_VECTOR_STATE_K16, X86_VECTOR_STATE_K64, X86_VECTOR_STATE_XMM16, X86_VECTOR_STATE_YMM16,
-    X86ChainEntry,
+    X86_LINK_FLAGS_KIND, X86_LINK_SAVED_AT_RBP, X86_LINK_SETTLE_AT_RBP, X86_LINK_TARGET_AT_RBP,
+    X86_STATE_PTR_AT_RBP, X86_VECTOR_STATE_INACTIVE, X86_VECTOR_STATE_K16, X86_VECTOR_STATE_K64,
+    X86_VECTOR_STATE_XMM16, X86_VECTOR_STATE_YMM16, X86ChainEntry, X86LinkedEntry,
 };
 use crate::runtime::executable_memory::ExecutableMemory;
 
 const _: () = {
-    // The lookup scales a slot by 4 * 8 bytes.
-    assert!(size_of::<X86ChainEntry>() == 32);
+    // The lookup scales a slot by 8 * 8 bytes.
+    assert!(size_of::<X86ChainEntry>() == 64);
     assert!(offset_of!(X86ChainEntry, guest_pc) == 0);
     // `x86_chain_opmasks`
     assert!(offset_of!(GuestRegs, k) == offset_of!(GuestRegs, zmm) + 32 * 64);
@@ -63,7 +63,7 @@ macro_rules! x86_chain_lookup {
             // `x86_chain_slot`
             "imul edx, dword ptr [rcx + {exit_pc}], {slot_factor}",
             "shr edx, {slot_shift}",
-            "shl edx, 2",
+            "shl edx, 3",
             "mov rax, [rcx + {chain_table}]",
             "lea rdx, [rax + 8*rdx]",
             "mov rax, [rcx + {exit_pc}]",
@@ -144,6 +144,34 @@ macro_rules! x86_chain_unlink {
             settle = const X86_LINK_SETTLE_AT_RBP,
             host_address = const offset_of!(X86ChainEntry, host_address),
             region_address = const offset_of!(X86ChainEntry, region_address),
+        );
+    };
+}
+
+// Address of an entry for a region that has left the guest MXCSR in the host, if the
+// code of the entry does not use it. This changes no flag.
+macro_rules! x86_chain_release_mxcsr {
+    ($release:literal) => {
+        core::arch::global_asm!(
+            ".text",
+            ".p2align 4",
+            $release,
+            "mov [rbp + {saved_rax}], rax",
+            "mov rax, [rbp + {state}]",
+            "stmxcsr [rax + {mxcsr}]",
+            "ldmxcsr [rax + {host_mxcsr}]",
+            "mov rax, [rbp + {entry}]",
+            "mov rax, [rax + {linked_address}]",
+            "mov [rbp + {target}], rax",
+            "mov rax, [rbp + {saved_rax}]",
+            "jmp [rbp + {target}]",
+            saved_rax = const X86_LINK_SAVED_AT_RBP[0],
+            state = const X86_STATE_PTR_AT_RBP,
+            entry = const X86_LINK_ENTRY_AT_RBP,
+            target = const X86_LINK_TARGET_AT_RBP,
+            mxcsr = const offset_of!(GuestRegs, mxcsr),
+            host_mxcsr = const offset_of!(GuestRegs, host_mxcsr),
+            linked_address = const offset_of!(X86ChainEntry, linked_address),
         );
     };
 }
@@ -308,6 +336,8 @@ x86_chain_lookup!(
 #[cfg(target_vendor = "apple")]
 x86_chain_unlink!(".globl _rax_smir_chain_unlink\n_rax_smir_chain_unlink:");
 #[cfg(target_vendor = "apple")]
+x86_chain_release_mxcsr!(".globl _rax_smir_chain_release_mxcsr\n_rax_smir_chain_release_mxcsr:");
+#[cfg(target_vendor = "apple")]
 x86_chain_vector_regions!(
     ".globl _rax_smir_chain_xmm16\n_rax_smir_chain_xmm16:",
     ".globl _rax_smir_chain_ymm16\n_rax_smir_chain_ymm16:",
@@ -324,6 +354,8 @@ x86_chain_lookup!(
 #[cfg(not(target_vendor = "apple"))]
 x86_chain_unlink!(".globl rax_smir_chain_unlink\nrax_smir_chain_unlink:");
 #[cfg(not(target_vendor = "apple"))]
+x86_chain_release_mxcsr!(".globl rax_smir_chain_release_mxcsr\nrax_smir_chain_release_mxcsr:");
+#[cfg(not(target_vendor = "apple"))]
 x86_chain_vector_regions!(
     ".globl rax_smir_chain_xmm16\nrax_smir_chain_xmm16:",
     ".globl rax_smir_chain_ymm16\nrax_smir_chain_ymm16:",
@@ -336,6 +368,7 @@ x86_chain_vector_regions!(
 unsafe extern "sysv64" {
     fn rax_smir_chain();
     fn rax_smir_chain_unlink();
+    fn rax_smir_chain_release_mxcsr();
     fn rax_smir_chain_xmm16();
     fn rax_smir_chain_ymm16();
     fn rax_smir_chain_zmm_k16();
@@ -364,7 +397,7 @@ impl ExecutableMemory {
     /// Table entry with which other regions continue in the code at
     /// `entry_offset` when they end at `guest_pc`. `vector_state` is the value
     /// of `GuestRegs::vector_active` that the code requires. A region that keeps
-    /// its frame continues at `linked_offset` if there is one, under the
+    /// its frame continues at `linked` if there is such an entry, under the
     /// convention of `abi::x86_64::chain_link`. Returns `None` for another vector
     /// state than the five that it has.
     ///
@@ -373,7 +406,7 @@ impl ExecutableMemory {
         &self,
         guest_pc: u64,
         entry_offset: usize,
-        linked_offset: Option<usize>,
+        linked: Option<X86LinkedEntry>,
         vector_state: u64,
     ) -> Option<X86ChainEntry> {
         let region_address = self.as_ptr().wrapping_add(entry_offset) as u64;
@@ -385,17 +418,15 @@ impl ExecutableMemory {
             X86_VECTOR_STATE_K64 => rax_smir_chain_zmm_k64 as *const () as u64,
             _ => return None,
         };
-        let linked_address = match linked_offset {
-            Some(offset) if vector_state == X86_VECTOR_STATE_INACTIVE => {
-                self.as_ptr().wrapping_add(offset) as u64
-            }
-            _ => unlinked_x86_address(),
-        };
+        let address_of = |offset: usize| self.as_ptr().wrapping_add(offset) as u64;
+        let linked = linked.filter(|_| vector_state == X86_VECTOR_STATE_INACTIVE);
+        let with_mxcsr = linked.and_then(|linked| linked.with_mxcsr);
         Some(X86ChainEntry {
             guest_pc,
             host_address,
             region_address,
-            linked_address,
+            linked_address: linked.map_or_else(unlinked_x86_address, |l| address_of(l.linked)),
+            mxcsr_address: with_mxcsr.map_or_else(released_x86_mxcsr_address, address_of),
         })
     }
 }
@@ -404,6 +435,12 @@ impl ExecutableMemory {
 /// for the state in which the trampoline calls one.
 pub(super) fn unlinked_x86_address() -> u64 {
     rax_smir_chain_unlink as *const () as u64
+}
+
+/// [`X86ChainEntry::mxcsr_address`] of an entry whose code does not use the guest
+/// MXCSR.
+pub(super) fn released_x86_mxcsr_address() -> u64 {
+    rax_smir_chain_release_mxcsr as *const () as u64
 }
 
 #[cfg(test)]

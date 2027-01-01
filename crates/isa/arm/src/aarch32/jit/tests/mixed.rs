@@ -8,7 +8,7 @@
 //! state and of the code between them.
 
 use super::differential::{Random, profiles, randomize};
-use super::env::{RAM_BASE, TestEnv};
+use super::env::{RAM_BASE, RAM_SIZE, TestEnv};
 use super::sessions::{PROGRAM, PROGRAM_SIZE, Session, handle_event, is_in_program};
 use super::windows::{BASES, base_address, instruction as a32_instruction};
 use crate::aarch32::cpu::ProcessorMode;
@@ -469,9 +469,37 @@ fn program(random: &mut Random, kind: Kind) -> Vec<u8> {
     assemble(&items, kind.thumb, random)
 }
 
-/// Gives all registers new values: addresses in the bases, small numbers in
-/// most of the others.
-fn refresh_registers(session: &mut Session, random: &mut Random) {
+/// These programs for the tests of another CPU that runs them in its AArch32 state.
+/// It has RAM where [`TestEnv`] has it.
+pub(crate) struct Programs(Random);
+
+impl Programs {
+    /// The address and the size of the RAM, whose last page is for reading only.
+    pub(crate) const RAM: (u32, u32) = (RAM_BASE, RAM_SIZE);
+    /// The address and the size of the space for a program.
+    pub(crate) const SPACE: (u32, u32) = (PROGRAM, PROGRAM_SIZE);
+
+    pub(crate) fn new(seed: u64) -> Self {
+        Programs(Random::fixed(seed))
+    }
+
+    pub(crate) fn program(&mut self, thumb: bool) -> Vec<u8> {
+        let kind = Kind {
+            thumb,
+            vectors: true,
+            exclusives: true,
+        };
+        program(&mut self.0, kind)
+    }
+
+    pub(crate) fn registers(&mut self) -> [u32; 15] {
+        new_registers(&mut self.0)
+    }
+}
+
+/// Values for all registers: addresses in the bases, small numbers in most of the
+/// others.
+fn new_registers(random: &mut Random) -> [u32; 15] {
     let mut registers = [0; 15];
     for (index, register) in registers.iter_mut().enumerate() {
         *register = if random.one_in(6) {
@@ -484,6 +512,12 @@ fn refresh_registers(session: &mut Session, random: &mut Random) {
         }
     }
     registers[13] &= !3;
+    registers
+}
+
+/// Gives all registers new values.
+fn refresh_registers(session: &mut Session, random: &mut Random) {
+    let registers = new_registers(random);
     session.each(|env| env.cpu.regs[..15].copy_from_slice(&registers));
 }
 

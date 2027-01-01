@@ -7,7 +7,7 @@
 
 use super::super::vector::Crypto;
 use super::Emitter;
-use super::asm::{RAX, RCX, Reg, Rm, ShiftOp, mem};
+use super::asm::{RAX, Reg, Rm, ShiftOp};
 use super::sse::{Packed, PackedShift};
 use super::vector::{FIRST, OTHER, RESULT, SECOND, WORK};
 
@@ -78,7 +78,7 @@ impl Emitter {
     /// Emits one of the instructions for hash functions.
     pub(super) fn hash(&mut self, op: Crypto, d: u8, n: u8, m: u8) {
         if op == Crypto::Sha1h {
-            self.asm.mov(RAX, mem(RCX, u32::from(m) * 8));
+            self.load_element(RAX, m * 8, 2, false);
             self.asm.shift_imm(ShiftOp::Rol, Rm::Reg(RAX), 30);
             // The move clears the other words.
             self.asm.movd_to_xmm(RESULT, Rm::Reg(RAX));

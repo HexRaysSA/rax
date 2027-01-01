@@ -203,6 +203,41 @@ pub(super) fn admits(cpu: &mut Armv7Cpu, insn: &DecodedInsn, it_state: u8) -> bo
     Executor::new(cpu, &mut NoMemory).admits_native(insn, it_state)
 }
 
+/// What decides about [`admits`] besides the properties in a [`RegionConfig`].
+/// Code holds only where all of it is the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Admission {
+    /// SETEND exists (SCTLR.SED).
+    setend: bool,
+    /// The barriers of CP15 exist in User mode (SCTLR.CP15BEN).
+    barriers: bool,
+    /// The primary registers of CP15 that EL2 traps, one bit for each (HSTR).
+    trapped_registers: u16,
+    /// The groups of identification registers that EL2 traps (HCR.TID0 to
+    /// HCR.TID3).
+    trapped_identity: u64,
+}
+
+impl Admission {
+    pub(super) fn of(cpu: &mut Armv7Cpu) -> Self {
+        const HCR_TID: u64 = 0xf << 15;
+        let access = cpu.fp_control_context();
+        let is_below_el2 = access.current_el <= 1 && access.el2_enabled;
+        Admission {
+            setend: Executor::new(cpu, &mut NoMemory).has_setend(),
+            barriers: cpu.cp15.sctlr.cp15ben(),
+            trapped_registers: (0..16)
+                .filter(|&register| access.traps_cp15(register))
+                .fold(0, |registers, register| registers | 1 << register),
+            trapped_identity: if is_below_el2 {
+                access.hcr & HCR_TID
+            } else {
+                0
+            },
+        }
+    }
+}
+
 /// The configuration regions are compiled under in the CPU's current state.
 pub(super) fn region_config<E: RegionEnv>(env: &mut E) -> RegionConfig {
     let shared = env.is_shared();

@@ -38,7 +38,11 @@ pub(in crate::lower::cross::riscv) struct Inline {
     /// Binary16 arithmetic, comparisons and conversions of results to that
     /// format. Every host converts its numbers to the larger formats.
     pub half: bool,
+    /// The same for the elements of vectors, for which integers are no alternative.
+    pub half_lanes: bool,
     pub fma: bool,
+    /// Fused operations of the elements of vectors.
+    pub fma_lanes: bool,
     /// Rounding to an integral value.
     pub integral: bool,
 }

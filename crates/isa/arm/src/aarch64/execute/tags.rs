@@ -100,6 +100,13 @@ impl AArch64Cpu {
         result
     }
 
+    /// Whether the accesses of the current instruction compare no tags. Those in
+    /// AArch32 state never do (`AArch64.AccessIsTagChecked`).
+    #[inline]
+    fn has_unchecked_tags(&self) -> bool {
+        self.skips_tag_checks || self.aarch32.is_some()
+    }
+
     /// Have the memory system compare the tag of `va` with those of the `width`
     /// bytes at the physical address `pa`, which the access may reach. This is the
     /// last check of an access (`AArch64.MemSingle[]`).
@@ -111,7 +118,7 @@ impl AArch64Cpu {
         width: usize,
         is_write: bool,
     ) -> Result<(), ArmError> {
-        if self.skips_tag_checks {
+        if self.has_unchecked_tags() {
             return Ok(());
         }
         self.memory.check_tags(va, pa, width, is_write)
@@ -120,7 +127,7 @@ impl AArch64Cpu {
     /// Whether [`Self::check_tags`] may find a wrong tag.
     #[inline]
     pub(in crate::aarch64) fn compares_tags(&self) -> bool {
-        !self.skips_tag_checks && self.memory.has_allocation_tags()
+        !self.has_unchecked_tags() && self.memory.has_allocation_tags()
     }
 
     fn load_tag(&self, pa: u64) -> Result<u64, ArmError> {

@@ -191,7 +191,7 @@ impl FlagInstruction {
                 ..
             }
         );
-        !half || host.f16c && controls.has_ieee_halves()
+        !half || host.converts_halves() && controls.has_ieee_halves()
     }
 }
 

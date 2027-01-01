@@ -38,6 +38,7 @@ mod constant;
 mod distances;
 mod encoding;
 mod exclusive;
+mod exclusive_loops;
 mod fast_atomic;
 mod fast_tlb;
 mod fence;
@@ -55,8 +56,10 @@ mod logic;
 mod loop_edges;
 mod memory;
 mod mov;
+mod older_hosts;
 mod operand_table;
 mod ops;
+mod page_crossings;
 pub(in crate::lower) mod page_loops;
 mod pauth;
 mod permute;
@@ -71,6 +74,7 @@ mod sequence;
 mod shared_probes;
 mod shift;
 mod simd;
+mod split_vectors;
 mod state_regs;
 mod sysreg;
 mod tagged_pages;
@@ -87,6 +91,8 @@ pub use calls::{A64Call, A64Return};
 pub use comparisons::aarch64_cmn_shape_valid;
 #[cfg(all(feature = "jit", feature = "guest-arm"))]
 pub(crate) use comparisons::aarch64_hybrid_cmn_shape_valid;
+#[cfg(any(test, feature = "test-instrumentation"))]
+pub use exclusive_loops::{hides_lse, without_lse_for_test};
 pub use fusion::{
     ExactFusion, aarch64_fusion, aarch64_fusions_are_private,
     aarch64_instruction_fusions_are_private,
@@ -94,6 +100,8 @@ pub use fusion::{
 pub use insn_fallback::A64FallbackBlock;
 pub use lanes::{aarch64_neon_lane_shape_valid, aarch64_vcmp_shape_valid};
 pub use linked::A64LinkedRegion;
+pub(in crate::lower) use older_hosts::Replacements;
+pub use older_hosts::{executes_on_host, executes_sequence_on_host};
 pub use resize::aarch64_resize_shape_valid;
 pub use saturating::aarch64_saturating_shape_valid;
 pub use scalar_simd::integer_scalar_provenance_valid;

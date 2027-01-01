@@ -448,9 +448,7 @@ fn jit_vpcom_synchronizes_both_sides_of_a_mixed_physical_vector_region() {
         .jit_compile_region()
         .expect("compile mixed physical/state-backed VPCOM region")
         .expect("mixed VPCOM region must be native eligible");
-    assert!(region.uses_vector);
-    assert!(region.uses_xmm_state);
-    assert!(region.avx_ymm16_vector_state);
+    super::xop_tests::assert_mixed_vector_state(&region, "mixed VPCOM region");
     native.jit_run_region_native(&region);
 
     assert_registers_equal(&native.regs, &direct.regs, "mixed VPCOM region");

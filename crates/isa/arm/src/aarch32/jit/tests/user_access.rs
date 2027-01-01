@@ -306,7 +306,7 @@ fn stores_as_user_mode_end_reservations() {
 /// `--ignored --nocapture` and a release build.
 #[test]
 #[ignore = "measures time"]
-fn user_copy_time() {
+fn measure_user_copies() {
     const BUDGET: u32 = 40_000_000;
     let ordinary = [0xe490_4004, 0xe481_4004]; // ldr r4, [r0], #4; str
     for (name, copy) in [

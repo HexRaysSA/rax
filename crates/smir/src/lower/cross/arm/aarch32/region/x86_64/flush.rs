@@ -10,9 +10,10 @@
 //!
 //! The checks treat the least normal number as a subnormal one.
 
+use super::super::copies::view;
 use super::super::scalar::{Binary, Precision, Scalar};
 use super::asm::{Arith, Cond, RAX, RDX, Reg, Rm, ShiftOp};
-use super::scalar::{RESULT, word};
+use super::scalar::RESULT;
 use super::{Emitter, Label};
 
 /// FPSCR.FZ.
@@ -148,9 +149,10 @@ impl Emitter {
 
     /// Loads a register and applies [`Self::double_magnitude`].
     fn load_magnitude(&mut self, rd: Reg, precision: Precision, first: u8) {
+        let source = self.place(view(precision, first));
         match precision {
-            Precision::Double => self.asm.mov_64(rd, word(first)),
-            Precision::Single | Precision::Half => self.asm.mov(rd, word(first)),
+            Precision::Double => self.asm.mov_64(rd, source),
+            Precision::Single | Precision::Half => self.asm.mov(rd, source),
         }
         self.double_magnitude(rd, precision);
     }
@@ -175,7 +177,7 @@ impl Emitter {
     fn check_magnitude(&mut self, rd: Reg, precision: Precision, exponent: u32, special: Label) {
         let limit = exponent << (fraction_bits(precision) + 1);
         self.asm.arith_imm(Arith::Cmp, Rm::Reg(rd), limit);
-        self.asm.jcc(Cond::Below, special);
+        self.leave_if(Cond::Below, special);
     }
 
     /// Goes to `special` if the product of the numbers with the magnitudes
@@ -205,7 +207,7 @@ impl Emitter {
         self.asm.arith(Arith::Add, RAX, Rm::Reg(RDX));
         self.asm
             .arith_imm(Arith::Cmp, Rm::Reg(RAX), least << fraction_bits);
-        self.asm.jcc(Cond::Below, special);
+        self.leave_if(Cond::Below, special);
     }
 
     /// Goes to `special` if the number with the magnitude in RDX divided by
@@ -222,6 +224,6 @@ impl Emitter {
         self.asm.arith(Arith::Sub, RDX, Rm::Reg(RAX));
         let limit = (least << fraction_bits(precision)) as u32;
         self.asm.arith_imm(Arith::Cmp, Rm::Reg(RDX), limit);
-        self.asm.jcc(Cond::Less, special);
+        self.leave_if(Cond::Less, special);
     }
 }

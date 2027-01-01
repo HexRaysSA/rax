@@ -55,6 +55,7 @@ impl Aarch64Lowerer {
         );
     }
 
+    /// `CAS`, or a loop with the same results on a host without it.
     pub(super) fn emit_cas(
         &mut self,
         rs: u8,
@@ -63,8 +64,8 @@ impl Aarch64Lowerer {
         size: u32,
         acquire: u32,
         release: u32,
-    ) {
-        self.emit(
+    ) -> Result<(), LowerError> {
+        self.emit_atomic_word(
             (size << 30)
                 | (0b001000 << 24)
                 | (1 << 23)
@@ -75,7 +76,7 @@ impl Aarch64Lowerer {
                 | (0b11111 << 10)
                 | ((rn as u32) << 5)
                 | (rt as u32),
-        );
+        )
     }
 
     pub(super) fn lower_atomic_addr_to_base(
@@ -554,7 +555,7 @@ impl Aarch64Lowerer {
         }
 
         if dst == expected && success_reg.is_none() {
-            self.emit_cas(dst_reg, new_reg, rn, size, acquire, release);
+            self.emit_cas(dst_reg, new_reg, rn, size, acquire, release)?;
             self.emit_scratch_restore(&addr_scratches);
             return Ok(());
         }
@@ -612,7 +613,7 @@ impl Aarch64Lowerer {
             self.emit_mask_cas_compare_value(saved_expected, width)?;
         }
 
-        self.emit_cas(compare_reg, new_reg, rn, size, acquire, release);
+        self.emit_cas(compare_reg, new_reg, rn, size, acquire, release)?;
         if need_compare {
             self.emit_mov_reg(dst_reg, compare_reg, compare_width)?;
         }

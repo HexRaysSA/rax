@@ -4,8 +4,9 @@
 //! are added only after the architectural access they stand for succeeded, so a
 //! hit already has the permissions and the A and D bits of that access.
 
+use rax_smir::abi::recent_pages::RecentPages;
 use rax_smir::abi::riscv::address_space::RV_SPACES;
-use rax_smir::abi::riscv::{RV_FAST_TLB_MASK, RV_FAST_TLB_SIZE, RvFastTlbEntry};
+use rax_smir::abi::riscv::{RV_FAST_TLB_MASK, RV_FAST_TLB_SIZE, RvFastTlbEntry, RvFastTlbTable};
 
 use super::hash::NumberMap;
 use crate::memory::Sv39;
@@ -23,13 +24,11 @@ const TRACKED_SLOTS: usize = 256;
 /// Words of a set with one bit for each slot of both arrays.
 const SLOT_WORDS: usize = 2 * RV_FAST_TLB_SIZE / 64;
 
-type Entries = Box<[RvFastTlbEntry; RV_FAST_TLB_SIZE]>;
-
-fn empty_entries() -> Entries {
-    vec![RvFastTlbEntry::INVALID; RV_FAST_TLB_SIZE]
-        .into_boxed_slice()
-        .try_into()
-        .expect("fast TLB size matches constant")
+fn empty_table() -> Box<RvFastTlbTable> {
+    Box::new(RvFastTlbTable {
+        recent: RecentPages::EMPTY,
+        table: [RvFastTlbEntry::INVALID; RV_FAST_TLB_SIZE],
+    })
 }
 
 fn slot(page: u64) -> usize {
@@ -37,9 +36,14 @@ fn slot(page: u64) -> usize {
 }
 
 /// Read and write entries of one data address space.
+///
+/// Native code copies entries to the recent pages in front of each array. A page can
+/// be there although another one has taken its slot. So whatever drops an entry also
+/// drops the page there, without a look at the array. The recent pages are empty when
+/// no slot is filled.
 struct FastTlb {
-    read: Entries,
-    write: Entries,
+    read: Box<RvFastTlbTable>,
+    write: Box<RvFastTlbTable>,
     /// Slots filled since the last flush in either array. More than
     /// [`TRACKED_SLOTS`] stands for an unknown set.
     filled: Vec<u16>,
@@ -57,8 +61,8 @@ fn global_position(index: usize, write: bool) -> (usize, u64) {
 impl FastTlb {
     fn new() -> Self {
         Self {
-            read: empty_entries(),
-            write: empty_entries(),
+            read: empty_table(),
+            write: empty_table(),
             filled: Vec::with_capacity(TRACKED_SLOTS + 1),
             global: [0; SLOT_WORDS],
         }
@@ -66,17 +70,18 @@ impl FastTlb {
 
     /// Addresses of the read and write arrays.
     fn addresses(&self) -> (u64, u64) {
-        (self.read.as_ptr() as u64, self.write.as_ptr() as u64)
+        (self.read.address(), self.write.address())
     }
 
     fn flush(&mut self) {
-        if self.filled.len() > TRACKED_SLOTS {
-            self.read.fill(RvFastTlbEntry::INVALID);
-            self.write.fill(RvFastTlbEntry::INVALID);
-        } else {
-            for &index in &self.filled {
-                self.read[usize::from(index)] = RvFastTlbEntry::INVALID;
-                self.write[usize::from(index)] = RvFastTlbEntry::INVALID;
+        for table in [&mut self.read, &mut self.write] {
+            table.recent.clear();
+            if self.filled.len() > TRACKED_SLOTS {
+                table.table.fill(RvFastTlbEntry::INVALID);
+            } else {
+                for &index in &self.filled {
+                    table.table[usize::from(index)] = RvFastTlbEntry::INVALID;
+                }
             }
         }
         self.filled.clear();
@@ -84,11 +89,14 @@ impl FastTlb {
 
     /// Drop the entries that not every address space has.
     fn flush_own(&mut self) {
+        // Which of the recent pages every address space has is not known.
+        self.read.recent.clear();
+        self.write.recent.clear();
         let drop_own = |tlb: &mut Self, index: usize| {
             for write in [false, true] {
                 let (word, bit) = global_position(index, write);
                 if tlb.global[word] & bit == 0 {
-                    tlb.array(write)[index] = RvFastTlbEntry::INVALID;
+                    tlb.table(write).table[index] = RvFastTlbEntry::INVALID;
                 }
             }
         };
@@ -102,7 +110,7 @@ impl FastTlb {
             drop_own(self, index);
             [&self.read, &self.write]
                 .iter()
-                .any(|array| array[index] != RvFastTlbEntry::INVALID)
+                .any(|table| table.table[index] != RvFastTlbEntry::INVALID)
         });
         self.filled = filled;
     }
@@ -114,14 +122,16 @@ impl FastTlb {
         for write in [false, true] {
             let (word, bit) = global_position(index, write);
             let is_global = self.global[word] & bit != 0;
-            let entry = &mut self.array(write)[index];
+            let table = self.table(write);
+            table.recent.remove(page);
+            let entry = &mut table.table[index];
             if entry.vpage_tag == page && (global || !is_global) {
                 *entry = RvFastTlbEntry::INVALID;
             }
         }
     }
 
-    fn array(&mut self, write: bool) -> &mut Entries {
+    fn table(&mut self, write: bool) -> &mut RvFastTlbTable {
         if write {
             &mut self.write
         } else {
@@ -142,34 +152,41 @@ impl FastTlb {
             vpage_tag: page,
             host_addend: (host_page as u64).wrapping_sub(page),
         };
-        self.array(write)[index] = entry;
+        let table = self.table(write);
+        if table.table[index] != entry {
+            // The page can lead to another host page than before.
+            table.recent.remove(page);
+        }
+        table.table[index] = entry;
         if self.filled.len() <= TRACKED_SLOTS {
             self.filled.push(index as u16);
         }
     }
 
     fn flush_writes(&mut self) {
+        self.write.recent.clear();
         if self.filled.len() > TRACKED_SLOTS {
-            self.write.fill(RvFastTlbEntry::INVALID);
+            self.write.table.fill(RvFastTlbEntry::INVALID);
         } else {
             for &index in &self.filled {
-                self.write[usize::from(index)] = RvFastTlbEntry::INVALID;
+                self.write.table[usize::from(index)] = RvFastTlbEntry::INVALID;
             }
         }
     }
 
     /// Drop the write entries for the page at `host_page`.
     fn evict_writes(&mut self, host_page: u64) {
+        self.write.recent.remove_host_page(host_page);
         let evict = |entry: &mut RvFastTlbEntry| {
             if entry.vpage_tag.wrapping_add(entry.host_addend) == host_page {
                 *entry = RvFastTlbEntry::INVALID;
             }
         };
         if self.filled.len() > TRACKED_SLOTS {
-            self.write.iter_mut().for_each(evict);
+            self.write.table.iter_mut().for_each(evict);
         } else {
             for &index in &self.filled {
-                evict(&mut self.write[usize::from(index)]);
+                evict(&mut self.write.table[usize::from(index)]);
             }
         }
     }
@@ -552,6 +569,86 @@ mod tests {
         assert_eq!(tag(untranslated, 0x7000), 0x7000);
         tlbs.flush();
         assert_eq!(tag(untranslated, 0x7000), u64::MAX);
+    }
+
+    /// Whatever drops an entry also drops the page that native code has copied from
+    /// it, even if another page has taken the slot of the entry since.
+    #[test]
+    fn recent_pages_leave_with_their_entries() {
+        const NEAR: u64 = 0x5000;
+        const FAR: u64 = NEAR + RV_FAST_TLB_SIZE as u64 * PAGE_SIZE;
+        const OTHER: u64 = 0x6000;
+        let mut pages = [0u8; 3];
+        let host = |index: usize, pages: &mut [u8; 3]| &raw mut pages[index];
+        let kept = |tlb: &FastTlb, write: bool| {
+            let table = if write { &tlb.write } else { &tlb.read };
+            [0, 1].map(|index| table.recent.page(index).is_some())
+        };
+        type Change = fn(&mut FastTlb, *mut u8);
+        // What remains of NEAR and OTHER among the reads and the writes.
+        let changes: [(&str, Change, [[bool; 2]; 2]); 8] = [
+            ("flush", |tlb, _| tlb.flush(), [[false; 2]; 2]),
+            ("flush_own", |tlb, _| tlb.flush_own(), [[false; 2]; 2]),
+            (
+                "flush_page",
+                |tlb, _| tlb.flush_page(NEAR, true),
+                [[false, true]; 2],
+            ),
+            (
+                "flush_page of one address space",
+                |tlb, _| tlb.flush_page(NEAR, false),
+                [[false, true]; 2],
+            ),
+            (
+                "flush_writes",
+                |tlb, _| tlb.flush_writes(),
+                [[true; 2], [false; 2]],
+            ),
+            (
+                "evict_writes",
+                |tlb, near| tlb.evict_writes(near as u64),
+                [[true; 2], [false, true]],
+            ),
+            (
+                "insert of another host page",
+                |tlb, near| {
+                    tlb.insert(NEAR, near.wrapping_add(1 << 20), false, false);
+                },
+                [[false, true], [true; 2]],
+            ),
+            (
+                "insert of a page in another slot",
+                |tlb, near| tlb.insert(OTHER + PAGE_SIZE, near, true, false),
+                [[true; 2]; 2],
+            ),
+        ];
+        for repetitions in [1, TRACKED_SLOTS + 1] {
+            for is_displaced in [false, true] {
+                for (name, change, expected) in &changes {
+                    let mut tlb = FastTlb::new();
+                    let near = host(0, &mut pages);
+                    let other = host(1, &mut pages);
+                    for write in [false, true] {
+                        for _ in 0..repetitions {
+                            tlb.insert(NEAR, near, write, false);
+                            tlb.insert(OTHER, other, write, false);
+                        }
+                        let recent = &mut tlb.table(write).recent;
+                        recent.set(0, NEAR, near as u64);
+                        recent.set(1, OTHER, other as u64);
+                        if is_displaced {
+                            tlb.insert(FAR, host(2, &mut pages), write, false);
+                        }
+                    }
+                    change(&mut tlb, near);
+                    assert_eq!(
+                        [kept(&tlb, false), kept(&tlb, true)],
+                        *expected,
+                        "{name}, {repetitions} repetitions, displaced {is_displaced}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

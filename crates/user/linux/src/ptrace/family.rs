@@ -155,6 +155,7 @@ mod tests {
                 assert!(ptrace::link_fds(&child.proc.state).contains(&(watch, false, false)));
             }
             poll(&mut ancestor);
+            parent.proc.state.parent_link.take().unwrap().end();
             drop(parent);
             poll(&mut ancestor);
 
@@ -250,11 +251,8 @@ mod tests {
             let mut actual = vec![0; expected.len()];
             child.proc.state.space.read(output, &mut actual).unwrap();
             assert_eq!(actual, expected);
-            for (_, link) in &child.proc.state.adopted {
-                // Concurrent host-fork tests can briefly inherit descriptors.
-                // Model loss of this peer independently of those extra copies.
-                // SAFETY: Link owns this live socket; shutdown retains ownership.
-                assert_eq!(unsafe { libc::shutdown(link.fd(), libc::SHUT_RDWR) }, 0);
+            for (_, link) in child.proc.state.adopted.drain(..) {
+                link.end();
             }
             drop(child);
             let link = ptrace::link_to(&ancestor.proc.state, c).unwrap();

@@ -3,30 +3,14 @@
 use super::*;
 
 impl Aarch64Lowerer {
-    #[cfg(target_arch = "aarch64")]
-    pub(super) fn detect_flagm_available() -> bool {
-        std::arch::is_aarch64_feature_detected!("flagm")
-    }
-
-    #[cfg(not(target_arch = "aarch64"))]
-    pub(super) fn detect_flagm_available() -> bool {
-        true
-    }
-
-    #[cfg(target_arch = "aarch64")]
-    pub(super) fn detect_flagm2_available() -> bool {
-        cfg!(target_feature = "flagm2")
-    }
-
-    #[cfg(not(target_arch = "aarch64"))]
-    pub(super) fn detect_flagm2_available() -> bool {
-        true
-    }
-
     #[cfg(any(test, feature = "test-instrumentation"))]
     pub fn set_flagm_features_for_test(&mut self, flagm: bool, flagm2: bool) {
+        use rax_core::extensions::aarch64::Extensions;
+
         self.flagm_available = flagm;
         self.flagm2_available = flagm2;
+        self.code.set_a64_extensions(Extensions::FLAGM, flagm);
+        self.code.set_a64_extensions(Extensions::FLAGM2, flagm2);
     }
 
     pub(super) fn emit_cond_select(

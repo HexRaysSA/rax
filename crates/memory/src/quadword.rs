@@ -6,7 +6,8 @@
 //! Rust need natural alignment. A lock around several accesses keeps out only those that
 //! take it as well, not aligned atomic operations and native code of other CPUs.
 //!
-//! A change of a [`Part`] is therefore a compare-and-swap of its whole block.
+//! A change of a [`Part`] is therefore a compare-and-swap of its whole block. A pair of
+//! 64-bit registers is a whole block, which [`load_quadword`] and [`store_quadword`] transfer.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -15,10 +16,16 @@ use crate::atomic_ram::atomic_cas_128_le_ptr;
 const BLOCK: usize = 16;
 
 /// Whether [`atomic_cas_128_le_ptr`] is one access to an aligned block.
-const EXCHANGES_BLOCKS: bool = cfg!(any(
-    all(target_arch = "x86_64", target_feature = "cmpxchg16b"),
-    all(target_arch = "aarch64", target_endian = "little"),
-));
+///
+/// On x86-64 the CPU decides, whatever features the build allows: native code of a guest
+/// uses `CMPXCHG16B` if the CPU has it, and no lock keeps that out.
+#[inline]
+pub(crate) fn host_exchanges_blocks() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    return std::arch::is_x86_feature_detected!("cmpxchg16b");
+    #[cfg(not(target_arch = "x86_64"))]
+    cfg!(all(target_arch = "aarch64", target_endian = "little"))
+}
 
 /// Low and high half of a block.
 type Halves = (u64, u64);
@@ -35,7 +42,7 @@ impl Part {
     /// block.
     pub(crate) fn new(address: *mut u8, width: usize) -> Option<Self> {
         let fits = address as usize % BLOCK + width <= BLOCK;
-        let is_part = EXCHANGES_BLOCKS && matches!(width, 2 | 4 | 8) && fits;
+        let is_part = matches!(width, 2 | 4 | 8) && fits && host_exchanges_blocks();
         is_part.then_some(Self { address, width })
     }
 
@@ -102,25 +109,9 @@ impl Part {
         }
         #[cfg(target_arch = "x86_64")]
         if std::arch::is_x86_feature_detected!("avx") {
-            use std::arch::x86_64::{__m128i, _mm_cvtsi128_si64, _mm_unpackhi_epi64};
-
-            let block: __m128i;
-            // SAFETY: The caller guarantees the block, which is aligned. The instruction
-            // changes nothing but its result.
-            unsafe {
-                std::arch::asm!(
-                    "vmovdqa {block}, [{address}]",
-                    block = out(xmm_reg) block,
-                    address = in(reg) self.block(),
-                    options(nostack, readonly, preserves_flags),
-                );
-            }
-            // SAFETY: Every x86-64 processor has SSE2.
-            let halves = unsafe {
-                let high = _mm_unpackhi_epi64(block, block);
-                (_mm_cvtsi128_si64(block), _mm_cvtsi128_si64(high))
-            };
-            return self.value((halves.0 as u64, halves.1 as u64));
+            // SAFETY: The caller guarantees the block, which is aligned, and the host has
+            // AVX.
+            return self.value(unsafe { load_with_avx(self.block()) });
         }
         // SAFETY: The caller guarantees the block.
         unsafe { self.update(|_| None).0 }
@@ -138,6 +129,123 @@ impl Part {
         }
         // SAFETY: The caller guarantees the block.
         unsafe { self.update(|_| Some(value)) };
+    }
+}
+
+/// Load the low and high half of an aligned block. That is one access on hosts with
+/// `FEAT_LSE2` or AVX, and one for each half on others.
+///
+/// # Safety
+/// `address` is a multiple of 16, and the block is in live guest RAM.
+#[inline]
+pub unsafe fn load_quadword(address: *const u8) -> Halves {
+    debug_assert!(address as usize % BLOCK == 0);
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    {
+        let low: u64;
+        let high: u64;
+        // SAFETY: The caller guarantees the block. The instruction changes nothing but its
+        // results.
+        unsafe {
+            std::arch::asm!(
+                "ldp {low}, {high}, [{address}]",
+                low = out(reg) low,
+                high = out(reg) high,
+                address = in(reg) address,
+                options(nostack, readonly, preserves_flags),
+            );
+        }
+        (low, high)
+    }
+    #[cfg(not(all(target_arch = "aarch64", target_endian = "little")))]
+    {
+        #[cfg(target_arch = "x86_64")]
+        if std::arch::is_x86_feature_detected!("avx") {
+            // SAFETY: The caller guarantees the block, and the host has AVX.
+            return unsafe { load_with_avx(address) };
+        }
+        [0, 8]
+            .map(|offset| {
+                // SAFETY: The caller guarantees the block, and its halves are aligned.
+                let half = unsafe { &*address.add(offset).cast::<AtomicU64>() };
+                u64::from_le(half.load(Ordering::Relaxed))
+            })
+            .into()
+    }
+}
+
+/// Store both halves of an aligned block, as [`load_quadword`] loads them.
+///
+/// # Safety
+/// As for [`load_quadword`], in RAM that the host can write.
+#[inline]
+pub unsafe fn store_quadword(address: *mut u8, (low, high): Halves) {
+    debug_assert!(address as usize % BLOCK == 0);
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    // SAFETY: The caller guarantees the block. The instruction changes nothing else.
+    unsafe {
+        std::arch::asm!(
+            "stp {low}, {high}, [{address}]",
+            low = in(reg) low,
+            high = in(reg) high,
+            address = in(reg) address,
+            options(nostack, preserves_flags),
+        );
+    }
+    #[cfg(not(all(target_arch = "aarch64", target_endian = "little")))]
+    {
+        #[cfg(target_arch = "x86_64")]
+        if std::arch::is_x86_feature_detected!("avx") {
+            use std::arch::x86_64::_mm_set_epi64x;
+
+            // SAFETY: Every x86-64 processor has SSE2. The caller guarantees the block, which
+            // is aligned. The instruction changes nothing else.
+            unsafe {
+                std::arch::asm!(
+                    "vmovdqa [{address}], {block}",
+                    block = in(xmm_reg) _mm_set_epi64x(high as i64, low as i64),
+                    address = in(reg) address,
+                    options(nostack, preserves_flags),
+                );
+            }
+            return;
+        }
+        for (offset, value) in [(0, low), (8, high)] {
+            // SAFETY: The caller guarantees the block, and its halves are aligned.
+            let half = unsafe { &*address.add(offset).cast::<AtomicU64>() };
+            half.store(value.to_le(), Ordering::Relaxed);
+        }
+    }
+}
+
+/// Load an aligned block with `VMOVDQA`, which is one access on processors with AVX (Intel
+/// SDM volume 3A, section 10.1.1).
+///
+/// # Safety
+/// `address` is a multiple of 16, the block is in live guest RAM, and the host has AVX.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+unsafe fn load_with_avx(address: *const u8) -> Halves {
+    use std::arch::x86_64::{__m128i, _mm_cvtsi128_si64, _mm_unpackhi_epi64};
+
+    let block: __m128i;
+    // SAFETY: The caller guarantees the block and AVX. The instruction changes nothing but
+    // its result.
+    unsafe {
+        std::arch::asm!(
+            "vmovdqa {block}, [{address}]",
+            block = out(xmm_reg) block,
+            address = in(reg) address,
+            options(nostack, readonly, preserves_flags),
+        );
+    }
+    // SAFETY: Every x86-64 processor has SSE2.
+    unsafe {
+        let high = _mm_unpackhi_epi64(block, block);
+        (
+            _mm_cvtsi128_si64(block) as u64,
+            _mm_cvtsi128_si64(high) as u64,
+        )
     }
 }
 
@@ -262,7 +370,8 @@ mod tests {
         RamAtomicOp, atomic_cas_le_ptr, atomic_cond_add_le_ptr, atomic_load_le_ptr,
         atomic_rmw_le_ptr, atomic_store_le_ptr, contiguous_host_ptr, read_bytes_relaxed_ptr,
         read_u16_le_relaxed_ptr, read_u32_le_relaxed_ptr, read_u64_le_relaxed_ptr,
-        write_u16_le_relaxed_ptr, write_u32_le_relaxed_ptr, write_u64_le_relaxed_ptr,
+        write_bytes_relaxed_ptr, write_u16_le_relaxed_ptr, write_u32_le_relaxed_ptr,
+        write_u64_le_relaxed_ptr,
     };
 
     /// Below 65,536, so that the sum of a counter with 2 bytes has no carry.
@@ -439,6 +548,67 @@ mod tests {
         }
     }
 
+    /// Whether [`load_quadword`] and [`store_quadword`] are one access.
+    fn has_quadwords() -> bool {
+        #[cfg(target_arch = "aarch64")]
+        return std::arch::is_aarch64_feature_detected!("lse2");
+        #[cfg(target_arch = "x86_64")]
+        return std::arch::is_x86_feature_detected!("avx");
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+        false
+    }
+
+    #[test]
+    fn a_load_of_a_quadword_sees_one_store_of_it() {
+        if !has_quadwords() {
+            return;
+        }
+        let (_memory, block) = ram();
+        let store = |number| {
+            let half = alternate(number);
+            // SAFETY: The block is in the memory.
+            unsafe {
+                if number / 2 % 2 == 0 {
+                    store_quadword(block as *mut u8, (half, half));
+                } else {
+                    write_bytes_relaxed_ptr(block as *mut u8, &[half as u8; BLOCK]);
+                }
+            }
+        };
+        let load = |number| {
+            let mut bytes = [0; BLOCK];
+            // SAFETY: As above.
+            let (low, high) = unsafe {
+                if number % 2 == 0 {
+                    load_quadword(block as *const u8)
+                } else {
+                    read_bytes_relaxed_ptr(block as *const u8, &mut bytes);
+                    let value = u128::from_le_bytes(bytes);
+                    (value as u64, (value >> 64) as u64)
+                }
+            };
+            assert_eq!(low, high);
+        };
+        while_another_thread(store, || (0..10 * ROUNDS).for_each(load));
+    }
+
+    #[test]
+    fn the_first_half_of_a_quadword_is_at_the_lower_address() {
+        let (_memory, block) = ram();
+        let bytes: [u8; BLOCK] = std::array::from_fn(|index| 0x81 + 3 * index as u8);
+        let value = u128::from_le_bytes(bytes);
+        let halves = (value as u64, (value >> 64) as u64);
+        let mut copy = [0; BLOCK];
+        // SAFETY: The block is in the memory, which this thread uses alone.
+        unsafe {
+            write_bytes_relaxed_ptr(block as *mut u8, &bytes);
+            assert_eq!(load_quadword(block as *const u8), halves);
+            store_quadword(block as *mut u8, (!halves.0, !halves.1));
+            read_bytes_relaxed_ptr(block as *const u8, &mut copy);
+        }
+        assert_eq!(copy, bytes.map(|byte| !byte));
+    }
+
     #[test]
     fn each_misaligned_access_has_the_bytes_of_its_location() {
         let (_memory, block) = ram();
@@ -452,7 +622,7 @@ mod tests {
             let value = u64::from_le_bytes(value);
             // SAFETY: All bytes are in the memory, which this thread uses alone.
             let (loads, stored) = unsafe {
-                crate::atomic_ram::write_bytes_relaxed_ptr(block as *mut u8, &bytes);
+                write_bytes_relaxed_ptr(block as *mut u8, &bytes);
                 let loads = [
                     atomic_load_le_ptr(address, width, Ordering::SeqCst),
                     atomic_rmw_le_ptr(address, width, RamAtomicOp::Not, 0, Ordering::SeqCst),

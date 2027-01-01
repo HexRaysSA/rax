@@ -6,7 +6,6 @@ use crate::aarch64::cpu::tests::*;
 use rax_model_arm::common::cpu::{ArmCpu, MemoryFaultType};
 use rax_model_arm::common::memory::{ArmMemory, FlatMemory};
 
-#[cfg(target_arch = "x86_64")]
 mod baseline;
 mod comparisons;
 mod fetch;

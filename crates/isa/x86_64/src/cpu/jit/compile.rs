@@ -16,6 +16,8 @@ use rax_core::error::Result;
 #[cfg(target_arch = "x86_64")]
 use rax_smir::{ir::SmirFunction, lift::x86_64::X86LiftMode};
 #[cfg(target_arch = "x86_64")]
+use rax_smir_x86_64::lower::SparedRegisters;
+#[cfg(target_arch = "x86_64")]
 use std::collections::HashSet;
 
 /// Maximum guest-code prefix examined for one JIT region and retained for an
@@ -26,6 +28,29 @@ pub(in crate::cpu) const JIT_LIFT_WINDOW: usize = 4096;
 #[cfg(all(test, target_arch = "x86_64"))]
 thread_local! {
     static ALWAYS_OPTIMIZED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static ALWAYS_SPARED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static SPARED_REGIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Run `test`, whose regions keep registers in the state wherever that is possible.
+/// Also returns how many of them do.
+#[cfg(all(test, target_arch = "x86_64"))]
+pub(super) fn with_spared_registers<T>(test: impl FnOnce() -> T) -> (T, u64) {
+    let before = ALWAYS_SPARED.replace(true);
+    let regions = SPARED_REGIONS.get();
+    let result = test();
+    ALWAYS_SPARED.set(before);
+    (result, SPARED_REGIONS.get() - regions)
+}
+
+/// When a region of a guest without APX keeps registers in the state.
+#[cfg(target_arch = "x86_64")]
+fn sparing() -> SparedRegisters {
+    #[cfg(test)]
+    if ALWAYS_SPARED.get() {
+        return SparedRegisters::Always;
+    }
+    SparedRegisters::IfUseful
 }
 
 /// Run `test`, which optimizes every region before the lowerer sees it.
@@ -648,6 +673,10 @@ impl X86_64Vcpu {
             // instruction.
             #[cfg(target_arch = "x86_64")]
             lowerer.set_borrowed_registers(fast_chainable && can_borrow && !uses_fallback_insns);
+            #[cfg(target_arch = "x86_64")]
+            if !self.has_upper_registers() {
+                lowerer.set_spared_registers(sparing());
+            }
             // Rust callbacks may clobber every host vector register. x87
             // arithmetic, atomics and cache control call them as well, also
             // without a guest-memory operand.
@@ -705,6 +734,8 @@ impl X86_64Vcpu {
                     continue 'modes;
                 }
             };
+            #[cfg(all(test, target_arch = "x86_64"))]
+            SPARED_REGIONS.set(SPARED_REGIONS.get() + u64::from(lowerer.spared_registers() != 0));
             let code = match lowerer.finalize() {
                 Ok(c) => c,
                 Err(_) => continue 'modes,
@@ -735,7 +766,7 @@ impl X86_64Vcpu {
                 #[cfg(target_arch = "x86_64")]
                 continuation_entries: lowerer.continuation_entries().to_vec(),
                 #[cfg(target_arch = "x86_64")]
-                has_linked_entries: lowerer.has_links(),
+                linked_entry: lowerer.linked_entry(),
                 #[cfg(target_arch = "x86_64")]
                 _decoded_calls: decoded_calls,
                 #[cfg(target_arch = "x86_64")]

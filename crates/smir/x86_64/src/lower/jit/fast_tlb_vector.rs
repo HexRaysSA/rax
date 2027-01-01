@@ -191,6 +191,7 @@ impl X86_64Lowerer {
             self.patch_rel32_to_current(deferred.miss)?;
             self.unpublished_retirement = deferred.retired;
             if self.shared_code.is_some() {
+                self.emit_resident_access_in_two_pages(&deferred.access, deferred.release)?;
                 self.emit_shared_vector_access(&deferred.access, deferred.release)?;
                 continue;
             }
@@ -204,6 +205,41 @@ impl X86_64Lowerer {
         }
         self.unpublished_retirement = 0;
         Ok(())
+    }
+
+    /// Perform a missed access of a host-resident register if the inline TLB has the
+    /// two pages of its operand, and continue at `release`. RSI holds the linear
+    /// address, also in the code behind this one.
+    fn emit_resident_access_in_two_pages(
+        &mut self,
+        access: &VectorMemAccess,
+        release: usize,
+    ) -> Result<(), LowerError> {
+        let Some(VectorOperand::Register { resident }) = self.inline_vector_operand(access) else {
+            return Ok(());
+        };
+        // An aligned operand is in one page.
+        if access.alignment > 1 || !matches!(access.size, 16 | 32) {
+            return Ok(());
+        }
+        let (rax, rsi, rdi) = (PhysReg::Rax, PhysReg::Rsi, PhysReg::Rdi);
+        if access.is_load {
+            self.emit_two_pages(true, access.size);
+            let missing = self.emit_short_jump(0x75); // jnz
+            self.emit_load_state_ptr_rdi();
+            self.emit_resident_vector_access(access, resident);
+            self.emit_jump_back(&[0xE9], release)?; // jmp
+            self.patch_short_jump(missing);
+            return Ok(());
+        }
+        self.emit_load_state_ptr_rdi();
+        let mut emitter = X86Emitter::new(&mut self.code);
+        emitter.emit_mov_rr(rax, rsi, OpWidth::W64);
+        emitter.emit_lea(rsi, rdi, X86_GUEST_VECTOR_SCRATCH_OFFSET);
+        self.emit_resident_vector_access(access, resident);
+        X86Emitter::new(&mut self.code).emit_mov_rr(rsi, rax, OpWidth::W64);
+        self.emit_two_pages(false, access.size);
+        self.emit_jump_back(&[0x0F, 0x84], release) // jz
     }
 
     /// Transfer `[RSI]` directly from or to a host-resident register. RDI

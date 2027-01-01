@@ -4,14 +4,15 @@
 use crate::abi::aarch64::{A64_FAST_TLB_BITS, Aarch64GuestRegs};
 use crate::hash::FastHashMap;
 use crate::ir::ops::{
-    ARM_SEQUENCE_ADDRESS, ARM_SEQUENCE_CPU, ARM_SEQUENCE_TAGS, ARM_SEQUENCE_TEMPORARIES,
-    ArmElementAccess, ArmSequence, ArmStep,
+    ARM_SEQUENCE_ADDRESS, ARM_SEQUENCE_CPU, ARM_SEQUENCE_FIELDS, ARM_SEQUENCE_TAGS,
+    ARM_SEQUENCE_TEMPORARIES, ArmElementAccess, ArmSequence, ArmStep,
 };
 use crate::ir::types::{Address, OpWidth, VReg};
 use crate::lower::LowerError;
 
 use super::fast_tlb::{FastTlbAccess, SlowBranchKind};
 use super::linked::Scratches;
+use super::older_hosts::replaced_sequence;
 use super::tagged_pages::TaggedLookup;
 use super::{A64_GUEST_CTX_OFFSET, A64_GUEST_V_OFFSET, A64_STATE_REG, Aarch64Lowerer};
 
@@ -50,7 +51,7 @@ struct Temporaries {
 impl Temporaries {
     /// `word` with host registers in the fields at the bits in `general`.
     fn renamed(&self, word: u32, general: u32) -> u32 {
-        [0, 5, 16]
+        ARM_SEQUENCE_FIELDS
             .into_iter()
             .filter(|shift| general >> shift & 1 != 0)
             .fold(word, |word, shift| {
@@ -62,7 +63,7 @@ impl Temporaries {
 
 /// The bits of a branch between steps that have its offset, and the number of
 /// steps from the branch to its target.
-fn step_branch(word: u32) -> Option<(u32, usize)> {
+pub(super) fn step_branch(word: u32) -> Option<(u32, usize)> {
     let mask: u32 = match word >> 24 {
         0x14..=0x17 => 0x03ff_ffff, // b
         0x35 => 0x7_ffff << 5,      // cbnz of a W register
@@ -79,6 +80,10 @@ impl Aarch64Lowerer {
         guest_pc: u64,
         sequence: &ArmSequence,
     ) -> Result<(), LowerError> {
+        let replaced = replaced_sequence(sequence).map_err(|word| LowerError::UnsupportedOp {
+            op: format!("AArch64 instruction {word:#010x} on a host without its extension"),
+        })?;
+        let sequence = replaced.as_ref().unwrap_or(sequence);
         let operands: Vec<VReg> = sequence.general_registers().collect();
         if let Some(elements) = sequence.elements {
             return self.lower_element_sequence(guest_pc, sequence, elements, &operands);
@@ -117,6 +122,7 @@ impl Aarch64Lowerer {
             Aarch64GuestRegs::READ_TLB_PTR_OFFSET
         };
         let (address, bytes) = (&access.address, access.bytes);
+        let start = self.code.position();
         let mut probe = if access.tags {
             self.emit_tag_probe(guest_pc, table_offset, address, &operands, bytes)?
         } else {
@@ -143,6 +149,7 @@ impl Aarch64Lowerer {
                 .push((site, SlowBranchKind::Cbnz(register)));
         }
         self.emit_sequence_steps(sequence, temporaries)?;
+        let interpreted = interpreted.retried_at(start, &probe);
         self.finish_fast_tlb_access(
             guest_pc,
             &access.address,
@@ -444,7 +451,7 @@ impl Aarch64Lowerer {
             let position = *positions.entry(constant.value).or_insert_with(|| {
                 let position = self.code.position();
                 for shift in [0, 32, 64, 96] {
-                    self.emit((constant.value >> shift) as u32);
+                    self.code.emit_u32((constant.value >> shift) as u32);
                 }
                 position
             });

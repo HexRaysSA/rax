@@ -185,10 +185,10 @@ fn early_branches() -> TestEnv {
     env
 }
 
-/// `cargo test --release -- --ignored it_block_time --nocapture`
+/// `cargo test --release -- --ignored measure_it_blocks --nocapture`
 #[test]
 #[ignore = "measures time"]
-fn it_block_time() {
+fn measure_it_blocks() {
     const ROUNDS: u32 = 3_000_000;
     // itttt eq; add r1 to r4, #1
     let across = block_across_sections(0xbf01, &[0x3101, 0x3201, 0x3301, 0x3401], 8);
@@ -352,6 +352,47 @@ fn a_retried_instruction_inside_a_block_stays_in_native_code() {
     env.cpu.cp15.sctlr.set_a(false);
     let stats = check_native(&env, 90 * 14, "an abort inside a block");
     assert_eq!(stats.callouts, 0, "{stats:?}");
+}
+
+/// The condition of an exception return can fail in the middle of a block. The
+/// next instruction then has its own condition, also in a verified run.
+#[test]
+fn a_skipped_exception_return_does_not_hold_up_the_block() {
+    // A trial of the verification ends in front of an RFE.
+    for (name, first, second, is_verified) in [
+        ("eret", 0xf3de, 0x8f00, true),
+        ("subs pc, lr, #4", 0xf3de, 0x8f04, true),
+        ("rfeia r7", 0xe997, 0xc000, false),
+    ] {
+        let mut env = TestEnv::with_profile(v7());
+        env.set_mode(ProcessorMode::Supervisor);
+        env.cpu.cpsr.t = true;
+        let program = [
+            0x2801, // cmp r0, #1
+            0xbf0c, // ite eq
+            first, second, // the exception return, if equal
+            0x3101, // addne r1, #1
+            0x3e01, // subs r6, #1
+            0xd1f8, // bne program
+            SELF,
+        ];
+        env.load_halfwords(CODE, &program);
+        env.cpu.regs[0] = 0;
+        env.cpu.regs[1] = 0;
+        env.cpu.regs[6] = 20;
+        let stats = check(&env, 20 * 6, &|| name.into());
+        assert_eq!(stats.callouts, 0, "{name}: {stats:?}");
+        let mut jit = RegionJit::new();
+        jit.set_enabled(true);
+        jit.set_threshold(1);
+        jit.set_verify(true);
+        assert_eq!(jit.run(&mut env, 20 * 6), RunExit::Budget, "{name}");
+        assert_eq!(env.cpu.regs[1], 20, "{name}");
+        let stats = jit.stats();
+        assert_eq!(stats.native_instructions, 20 * 6, "{name}: {stats:?}");
+        let verified = if is_verified { 20 * 6 } else { 0 };
+        assert_eq!(stats.verified_instructions, verified, "{name}");
+    }
 }
 
 #[test]

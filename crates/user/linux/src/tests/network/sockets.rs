@@ -448,6 +448,12 @@ fn unix_names_bind_resolve_and_report() {
 
 #[test]
 fn abstract_names_and_autobind() {
+    // A copy of a socket in the process of another test would keep its emulated name.
+    if rax_user_core::test_support::fork::isolated(
+        "tests::network::sockets::abstract_names_and_autobind",
+    ) {
+        return;
+    }
     each_abi(|abi| {
         let mut h = Harness::new(abi);
         let m = area(&mut h);

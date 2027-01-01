@@ -76,7 +76,7 @@ impl Emitter {
     }
 
     /// `live` are the flags the instruction has to set.
-    fn data_processing(
+    pub(super) fn data_processing(
         &mut self,
         kind: AluKind,
         dest: Dest,

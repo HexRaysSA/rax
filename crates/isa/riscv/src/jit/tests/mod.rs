@@ -16,6 +16,7 @@ mod kernels;
 mod modes;
 mod profile;
 mod programs;
+mod recent_pages;
 mod regions;
 mod reservations;
 mod shared;
@@ -26,8 +27,11 @@ mod systems;
 mod translation;
 mod walker;
 
+use std::ops::Range;
+
 use rax_model_riscv::{FlatMemory, Isa, RiscVConfig, Xlen};
 
+use super::region::RegionCompiler;
 use crate::cpu::RiscVCpu;
 
 const CODE: u64 = 0x1000;
@@ -40,6 +44,15 @@ fn cpu_with_code(config: RiscVConfig, code: &[u8]) -> RiscVCpu {
     cpu.write_memory(CODE, code).unwrap();
     cpu.set_pc(CODE);
     cpu
+}
+
+/// Let the hart treat exactly the accesses of the instructions at `code` as scattered.
+/// Regions that it compiles from now on look into the whole fast TLB at once there, and
+/// at the last page of all other accesses, also on hosts that gain nothing from it.
+fn scatter_accesses(cpu: &mut RiscVCpu, code: Range<u64>) {
+    let mut compiler = RegionCompiler::new(cpu.cfg, cpu.supplies_sv39());
+    compiler.use_recent_pages(code);
+    cpu.jit.compiler = Some(compiler);
 }
 
 fn config(xlen: Xlen, isa: Isa) -> RiscVConfig {

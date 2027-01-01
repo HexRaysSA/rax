@@ -8,6 +8,7 @@
 //! `returns`. `verify` repeats native runs with the interpreter if the user asks
 //! for it, and `stats` counts what native code and the interpreter execute.
 
+mod arrivals;
 mod callout;
 mod compile;
 mod context;
@@ -18,6 +19,7 @@ mod levels;
 mod memory;
 mod returns;
 mod run;
+mod scattered;
 mod stats;
 mod system;
 mod transfer;
@@ -26,10 +28,12 @@ mod verify;
 use std::sync::OnceLock;
 
 use rax_smir::runtime::distances::ExpectedDistances;
+use rax_smir::runtime::page_changes::ScatteredAccesses;
 
 pub(in crate::cpu) use super::source::RegionSource;
 use super::{decoded, extensions, source};
 use crate::cpu::X86_64Vcpu;
+use arrivals::ArrivalTable;
 use context::NativeContext;
 use stats::NativeStats;
 use verify::WriteLog;
@@ -49,6 +53,10 @@ pub(in crate::cpu) struct NativeHost {
     write_log: Option<WriteLog>,
     /// How well the addresses of loads can be expected.
     distances: ExpectedDistances,
+    /// Which accesses change their page too often to look at the last one first.
+    scattered: ScatteredAccesses,
+    /// The registers at targets that get a region soon.
+    arrivals: ArrivalTable,
     /// Counters for a report.
     stats: Option<Box<NativeStats>>,
     /// Instructions that native code has handed to the interpreter.
@@ -80,6 +88,8 @@ impl Default for NativeHost {
             verify: verification_requested(),
             write_log: None,
             distances: ExpectedDistances::new(distances::INSNS_PER_MISTAKE),
+            scattered: ScatteredAccesses::new(scattered::CHANGE_COSTS),
+            arrivals: ArrivalTable::default(),
             stats: NativeStats::from_environment(),
             #[cfg(test)]
             interpreter_calls: 0,

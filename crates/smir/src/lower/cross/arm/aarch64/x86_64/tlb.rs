@@ -36,7 +36,7 @@ const SUB_OPCODE: u8 = 0x28;
 /// Opcode of the 8-bit form of XOR.
 pub(super) const XOR_OPCODE: u8 = 0x30;
 /// Opcode of the 8-bit form of CMP.
-const CMP_OPCODE: u8 = 0x38;
+pub(super) const CMP_OPCODE: u8 = 0x38;
 /// SUB in the ModRM byte of the forms with an immediate operand.
 const SUB_DIGIT: u8 = 5;
 
@@ -179,7 +179,7 @@ impl Aarch64X86_64Lowerer {
     }
 
     /// Set `ACC` to the offset of the entry for `address` in its table.
-    fn emit_entry_offset(&mut self, address: PhysReg) {
+    pub(super) fn emit_entry_offset(&mut self, address: PhysReg) {
         // The table has an entry of 16 bytes for each page of 4 KiB.
         const ENTRY_MASK: i64 = (A64_FAST_TLB_MASK as i64) << 4;
         const { assert!(A64FastTlbEntry::SIZE == 16) };
@@ -356,6 +356,14 @@ impl Aarch64X86_64Lowerer {
         Ok(absent)
     }
 
+    /// Jump if `address` is not a multiple of `size`.
+    pub(super) fn emit_alignment_test(&mut self, address: PhysReg, size: i64) -> Option<usize> {
+        (size > 1).then(|| {
+            self.asm().emit_test_ri(address, size - 1, OpWidth::W32);
+            self.emit_jcc_placeholder(X86Cond::Ne)
+        })
+    }
+
     /// Look up an access that must be aligned to its size. Misses if it is not,
     /// and leaves the host address in `result` otherwise. Uses `ACC` and `RHS`.
     pub(super) fn emit_aligned_tlb_lookup(
@@ -367,10 +375,7 @@ impl Aarch64X86_64Lowerer {
         result: PhysReg,
     ) -> Result<Vec<usize>, LowerError> {
         let mut misses = Vec::with_capacity(2);
-        if size > 1 {
-            self.asm().emit_test_ri(address, size - 1, OpWidth::W32);
-            misses.push(self.emit_jcc_placeholder(X86Cond::Ne));
-        }
+        misses.extend(self.emit_alignment_test(address, size));
         let (mem, miss) = self.emit_range_lookup(GuestRange {
             guest_pc,
             address,

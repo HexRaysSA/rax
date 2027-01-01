@@ -1,9 +1,9 @@
 //! Compare-and-swap on a page that the inline fast TLB maps for stores.
 //!
 //! `CAS` of FEAT_LSE performs the whole operation, so the probe and the access
-//! need no more scratch registers than a pair does, and NZCV stays unchanged.
-//! Misses, addresses that are not aligned, and hosts without FEAT_LSE use the
-//! runtime callback.
+//! need no more scratch registers than a pair does, and NZCV stays unchanged. A
+//! host without it executes a loop of exclusive accesses, which has the same
+//! results. Misses and addresses that are not aligned use the runtime callback.
 
 use crate::abi::aarch64::Aarch64GuestRegs;
 use crate::ir::types::{Address, MemWidth, MemoryOrder, OpWidth, VReg};
@@ -24,7 +24,7 @@ pub(super) struct CompareAndSwap {
 }
 
 impl Aarch64Lowerer {
-    /// Emit `swap` at `addr`, inline if the host and the operands allow it.
+    /// Emit `swap` at `addr`, inline if the operands allow it.
     pub(super) fn emit_jit_compare_and_swap(
         &mut self,
         guest_pc: u64,
@@ -67,8 +67,7 @@ impl Aarch64Lowerer {
             self.resolve_hybrid_backing(register).is_some()
                 || Self::dst_gpr_arm_or_x86(register).is_ok()
         };
-        self.lse_available
-            && self.wide_fast_tlb_supported(addr)
+        self.wide_fast_tlb_supported(addr)
             && Self::mem_size(swap.width).is_ok()
             && [swap.expected, swap.new].into_iter().all(readable)
             && [swap.dst, swap.success].into_iter().all(writable)
@@ -91,7 +90,7 @@ impl Aarch64Lowerer {
 
         self.emit_fetch_stored(old, swap.expected, stack_bytes)?;
         let new = self.emit_stored_register(value, swap.new, stack_bytes)?;
-        self.emit_cas(old, new, probe.host_addr(), size, acquire, release);
+        self.emit_cas(old, new, probe.host_addr(), size, acquire, release)?;
 
         // The swap succeeded if the old and the expected value agree in the bits
         // that the access compares. Only for a difference of zero the count of
@@ -127,6 +126,7 @@ mod tests {
     use crate::ir::types::{ArchReg, ArmReg, FunctionId};
     use crate::ir::{FunctionBuilder, Terminator};
     use crate::lower::SmirLowerer;
+    use crate::lower::aarch64::without_lse_for_test;
     use crate::runtime::executable_memory::ExecutableMemory;
 
     const PAGE: u64 = 0x10_0000;
@@ -226,6 +226,11 @@ mod tests {
 
     #[test]
     fn a_swap_on_a_mapped_page_is_inline() {
+        check_inline_swaps();
+        without_lse_for_test(check_inline_swaps);
+    }
+
+    fn check_inline_swaps() {
         const VALUE: u64 = 0x8877_6655_4433_2211;
         const NEW: u64 = 0x1122_3344_5566_7788;
         // Registers with and without a host register, and the operands.

@@ -1,7 +1,7 @@
 //! Code of the blocks between the copies of a loop.
 
 use super::super::analysis::{PAGE_ADDENDS, PAGE_COUNT};
-use super::super::masm::{Alu, Cc, DivResults, Gpr, Masm, Shift};
+use super::super::masm::{Alu, Cc, DivResults, Gpr, Label, Masm, Shift};
 use super::super::{Engine, frame};
 use crate::ir::types::BlockId;
 use crate::lower::LowerError;
@@ -20,8 +20,8 @@ const ITERATIONS_AFTER_UNUSED: u64 = 31;
 /// Largest table that is looked up like one access. Few of them lie in two
 /// pages.
 const MIN_SPLIT_SPAN: u32 = 64;
-/// Most iterations of the fast copy after one guard, less one. The hart does not
-/// see requests of others while they run.
+/// Most iterations of the fast copy after one guard, less one, unless the slice
+/// limits them. The hart does not see requests of others while they run.
 const MOST_ITERATIONS: u64 = 1023;
 
 impl<'a, M: Masm> Engine<'a, M> {
@@ -84,7 +84,9 @@ impl<'a, M: Masm> Engine<'a, M> {
                 // that it reserves, so that stores of this hart end the
                 // reservation.
                 self.settle_reservation();
-                self.translate_streams(&found.streams, found.slow)?;
+                let pass = pages.instructions_of_pass(index);
+                let pass = pass.filter(|_| self.exact_budget);
+                self.translate_streams(&found.streams, found.slow, pass)?;
                 self.continue_at(found.fast, next)
             }
             Role::Step(_) | Role::Wait(_) => self.count_iteration(role, None, next),
@@ -102,8 +104,9 @@ impl<'a, M: Masm> Engine<'a, M> {
             .filter(|role| matches!(role, Role::Step(_) | Role::Wait(_)))
     }
 
-    /// Jump to `target`, or do what it does when it only counts an iteration.
-    /// A backward edge polls the runtime at the guest address `backedge`.
+    /// Jump to `target`, or do what it does when it only counts an iteration. The
+    /// edge polls the runtime at the guest address `backedge`; see
+    /// [`Engine::polled_edge`].
     pub(in super::super) fn jump_to(
         &mut self,
         target: BlockId,
@@ -156,10 +159,7 @@ impl<'a, M: Masm> Engine<'a, M> {
             Role::Step(index) => (index, true),
         };
         let found = &pages.loops[index];
-        // The number of iterations bounds the time without a poll. Without
-        // exact retirement bounds the poll also counts the iterations of loops.
-        let polls_at_guard = is_fast && self.exact_budget;
-        if let Some(pc) = backedge.filter(|_| !polls_at_guard) {
+        if let Some(pc) = backedge {
             self.emit_backedge_check(pc)?;
         }
         let count = self.page_count(M::T0);
@@ -168,18 +168,28 @@ impl<'a, M: Masm> Engine<'a, M> {
         let head = if is_fast { found.fast } else { found.slow };
         let head = self.block_label(head)?;
         self.m.jump_if(Cc::Uge, head);
-        if let Some(pc) = backedge.filter(|_| polls_at_guard) {
-            self.emit_backedge_check(pc)?;
-        }
         self.continue_at(found.guard, next)
     }
 
+    /// Set the number of iterations to those that the slice covers if each has at most
+    /// `pass` instructions, and continue at `uncovered` if it covers none.
+    fn count_covered_passes(&mut self, pass: u64, uncovered: Label) {
+        let left = self.retire_pin();
+        let count = self.regions.int_pins[PAGE_COUNT].unwrap_or(M::T1);
+        let shift = pass.next_power_of_two().trailing_zeros();
+        self.m.shift_imm(Shift::Shr, true, count, left, shift);
+        self.m.sub_compare(count, count, 1);
+        self.store_page_count(count);
+        self.m.jump_if(Cc::Ult, uncovered);
+    }
+
     /// Look up the translation of every stream and count the iterations for
-    /// which all of them hold.
+    /// which all of them hold. With `pass`, the slice has to cover them as well.
     fn translate_streams(
         &mut self,
         streams: &'a [Stream],
         slow: BlockId,
+        pass: Option<u64>,
     ) -> Result<(), LowerError> {
         let slow = self.block_label(slow)?;
         let continue_slowly = |e: &mut Self, count: u64| {
@@ -190,7 +200,10 @@ impl<'a, M: Masm> Engine<'a, M> {
             })
         };
         let missing = continue_slowly(self, ITERATIONS_AFTER_MISS);
-        self.set_page_count(MOST_ITERATIONS);
+        match pass {
+            Some(pass) => self.count_covered_passes(pass, missing),
+            None => self.set_page_count(MOST_ITERATIONS),
+        }
         for (index, stream) in streams.iter().enumerate() {
             let address = self.stream_address(stream)?;
             let table = self.tlb_table(stream.writes, M::T1);

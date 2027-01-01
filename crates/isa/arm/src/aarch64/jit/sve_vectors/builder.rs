@@ -6,6 +6,7 @@
 use std::mem::offset_of;
 
 use super::super::host::host_instruction;
+use super::super::words::converts_scalable_halves;
 use super::*;
 use crate::aarch64::execute::math::FPCR_NEP;
 #[cfg(target_arch = "aarch64")]
@@ -164,7 +165,14 @@ impl Builder {
     }
 
     pub(super) fn finish(self) -> Option<ArmSequence> {
-        self.supported.then_some(self.sequence)
+        // On an older host, the lowerer replaces instructions. It may need a
+        // general-purpose temporary that the other steps use.
+        #[cfg(target_arch = "aarch64")]
+        let supported =
+            self.supported && rax_smir::lower::aarch64::executes_sequence_on_host(&self.sequence);
+        #[cfg(not(target_arch = "aarch64"))]
+        let supported = self.supported;
+        supported.then_some(self.sequence)
     }
 
     /// The registers of the guest that the steps so far read, and those that they
@@ -246,6 +254,22 @@ impl Builder {
         self.three(UMAXP_WORDS, mask, mask, mask);
         self.vector_to_general(true, G0, mask);
         self.step(ArmStep::RequireZero { general: G0 as u8 });
+    }
+
+    /// Let the runtime execute a conversion of halves while FPCR.AHP is set, which only
+    /// the instructions of the host follow. Code of x86-64 hosts is for one FPCR, so
+    /// there the planner decides this.
+    pub(super) fn require_ieee_halves(&mut self) {
+        const MRS_FPCR: u32 = 0xd53b_4400;
+        /// `AND` of W registers with the bit of AHP.
+        const AND_AHP: u32 = AND_IMMEDIATE | 6 << 16;
+        // The steps for the upper half follow those for the lower one.
+        let is_first = !self.upper;
+        if cfg!(target_arch = "aarch64") && is_first && converts_scalable_halves(self.word) {
+            self.general(MRS_FPCR | G0, RD);
+            self.general(AND_AHP | G0 << 5 | G0, RD | RN);
+            self.step(ArmStep::RequireZero { general: G0 as u8 });
+        }
     }
 
     /// Record that an instruction reads `register`, which its fields do not say.

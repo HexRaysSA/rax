@@ -1,8 +1,8 @@
 //! Procedures that call themselves and each other.
 //!
-//! On an AArch64 host, their calls and returns inside a region are those of the
-//! host. The programs return to their callers, to the instruction behind that and
-//! out of the region, through both link registers and others.
+//! Their calls and returns inside a region are those of the host. The programs return
+//! to their callers, to the instruction behind that and out of the region, through
+//! both link registers and others.
 
 use super::*;
 

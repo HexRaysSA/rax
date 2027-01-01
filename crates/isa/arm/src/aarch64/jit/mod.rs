@@ -74,7 +74,17 @@ mod clock;
     feature = "smir-jit",
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
+mod compat;
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 mod compile;
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+mod device_pages;
 #[cfg(all(
     feature = "smir-jit",
     any(target_arch = "aarch64", target_arch = "x86_64")
@@ -126,6 +136,11 @@ mod helper;
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
 mod host;
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+mod interpreted;
 #[cfg(all(
     feature = "smir-jit",
     any(target_arch = "aarch64", target_arch = "x86_64")

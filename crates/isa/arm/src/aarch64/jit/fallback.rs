@@ -1,11 +1,12 @@
 //! Unified runtime callbacks for multi-block AArch64 guest JIT regions:
 //! - Fault-atomic pair memory helpers (`rax_a64_pair_load`, `rax_a64_pair_store`)
 //! - Exclusive-monitor memory helpers (`rax_a64_load_excl`, `rax_a64_store_excl`,
-//!   `rax_a64_exclusive_pair`, `rax_a64_clear_excl`)
+//!   `rax_a64_exclusive_pair`, `rax_a64_clear_excl`, `rax_a64_pass_on_monitor`)
 //! - Plain-RAM / SMC preflight guards and verify-mode memory undo logging.
 
 use super::*;
 use rax_smir::abi::aarch64::A64LoadRet;
+use rax_smir::abi::aarch64::exclusive_monitor::A64FrameMonitor;
 
 impl AArch64Cpu {
     /// Return true iff an access to `[addr, addr + size - 1]` succeeds and only
@@ -35,6 +36,9 @@ impl AArch64Cpu {
         if size == 0 || self.tlb_admits_access(addr, size, is_write) {
             return true;
         }
+        if self.device_address(addr, size, is_write).is_some() {
+            return false;
+        }
         let Some(last) = addr.checked_add((size - 1) as u64) else {
             return false;
         };
@@ -50,7 +54,7 @@ impl AArch64Cpu {
                 return false;
             };
             let pa_page = pa & !0xfff;
-            if is_write && self.jit.code_pages.contains(&pa_page) {
+            if is_write && self.jit_has_code_of(pa_page) {
                 return false;
             }
             let (first, last) = (eff_start.max(page), eff_last.min(page | 0xfff));
@@ -143,8 +147,14 @@ impl AArch64Cpu {
     }
 
     /// Store `bytes` to `addr` if the monitor of the memory system permits it, and
-    /// return whether it did. `None` as for [`Self::jit_load_exclusive`].
-    fn jit_store_exclusive(&mut self, addr: u64, bytes: &[u8]) -> Option<bool> {
+    /// return whether it did. `None` as for [`Self::jit_load_exclusive`]. If
+    /// `opens_granule`, native code can make the next exclusive accesses there itself.
+    fn jit_store_exclusive(
+        &mut self,
+        addr: u64,
+        bytes: &[u8],
+        opens_granule: bool,
+    ) -> Option<bool> {
         self.jit.lose_host_monitor();
         let size = bytes.len();
         if addr & (size as u64 - 1) != 0 {
@@ -167,8 +177,9 @@ impl AArch64Cpu {
         self.jit.note_store_exclusive(succeeded);
         if succeeded {
             self.jit_note_write(pa, size);
+            let is_open = opens_granule && self.jit_open_granule(addr, pa);
             // The monitor is clear again, so later stores need not reach it.
-            if self.jit.verify_mem_undo.is_none() {
+            if !is_open && self.jit.verify_mem_undo.is_none() {
                 self.populate_jit_fast_tlb(addr, true);
             }
         }
@@ -229,26 +240,8 @@ pub(crate) unsafe extern "C" fn rax_a64_pair_load(
     {
         return 0;
     }
-    let (v1, v2) = match sz {
-        4 => {
-            let Ok(a) = cpu.mem_read_u32(addr) else {
-                return 0;
-            };
-            let Ok(b) = cpu.mem_read_u32(addr2) else {
-                return 0;
-            };
-            (u64::from(a), u64::from(b))
-        }
-        8 => {
-            let Ok(a) = cpu.mem_read_u64(addr) else {
-                return 0;
-            };
-            let Ok(b) = cpu.mem_read_u64(addr2) else {
-                return 0;
-            };
-            (a, b)
-        }
-        _ => return 0,
+    let Ok((v1, v2)) = cpu.read_pair(addr, sz, cpu.current_el > 0) else {
+        return 0;
     };
     // SAFETY: as above.
     unsafe {
@@ -296,16 +289,8 @@ pub(crate) unsafe extern "C" fn rax_a64_pair_store(
     if !cpu.jit_verify_log_write(addr, sz) || !cpu.jit_verify_log_write(addr2, sz) {
         return 0;
     }
-    let res = match sz {
-        4 => cpu
-            .mem_write_u32(addr, val1 as u32)
-            .and_then(|()| cpu.mem_write_u32(addr2, val2 as u32)),
-        8 => cpu
-            .mem_write_u64(addr, val1)
-            .and_then(|()| cpu.mem_write_u64(addr2, val2)),
-        _ => return 0,
-    };
-    u64::from(res.is_ok())
+    let result = cpu.write_pair(addr, sz, (val1, val2), cpu.current_el > 0);
+    u64::from(result.is_ok())
 }
 
 /// Exclusive-monitor load helper (`LDXR`/`LDAXR`):
@@ -338,6 +323,8 @@ pub(crate) unsafe extern "C" fn rax_a64_load_excl(
 /// Exclusive-monitor store helper (`STXR`/`STLXR`):
 /// `extern "C" fn(ctx, addr, value, size) -> A64LoadRet { value: status (0=ok, 1=fail), ok }`
 ///
+/// `size` may have [`A64FrameMonitor::OPEN_GRANULE`].
+///
 /// # Safety
 /// `ctx` must be the live `*mut AArch64Cpu` the JIT installed for this run.
 pub(crate) unsafe extern "C" fn rax_a64_store_excl(
@@ -349,10 +336,31 @@ pub(crate) unsafe extern "C" fn rax_a64_store_excl(
     // SAFETY: as in `rax_a64_pair_load`.
     let cpu = unsafe { &mut *ctx };
     let value = value.to_le_bytes();
-    store_status(match size {
-        1 | 2 | 4 | 8 => cpu.jit_store_exclusive(addr, &value[..size as usize]),
+    let opens_granule = size & A64FrameMonitor::OPEN_GRANULE != 0;
+    store_status(match size & !A64FrameMonitor::OPEN_GRANULE {
+        size @ (1 | 2 | 4 | 8) => {
+            cpu.jit_store_exclusive(addr, &value[..size as usize], opens_granule)
+        }
         _ => None,
     })
+}
+
+/// Passes the monitor in the frame of native code for an x86-64 host on:
+/// `extern "C" fn(ctx, monitor) -> armed`
+///
+/// # Safety
+/// `ctx` must be the live `*mut AArch64Cpu` the JIT installed for this run, and
+/// `monitor` must be aligned and readable.
+pub(crate) unsafe extern "C" fn rax_a64_pass_on_monitor(
+    ctx: *mut AArch64Cpu,
+    monitor: *const A64FrameMonitor,
+) -> u64 {
+    // SAFETY: as in `rax_a64_pair_load`.
+    let cpu = unsafe { &mut *ctx };
+    // SAFETY: the native code passes the address of a slot of its frame, which it does not
+    // use until this call returns.
+    let monitor = unsafe { &*monitor };
+    u64::from(cpu.jit_pass_on_monitor(monitor))
 }
 
 /// Exclusive-monitor helper for a pair of doublewords (`LDXP`/`STXP`):
@@ -374,7 +382,7 @@ pub(crate) unsafe extern "C" fn rax_a64_exclusive_pair(
     let pair = unsafe { &mut *pair };
     if store != 0 {
         let bytes = pair.map(u64::to_le_bytes);
-        return store_status(cpu.jit_store_exclusive(addr, bytes.as_flattened()));
+        return store_status(cpu.jit_store_exclusive(addr, bytes.as_flattened(), false));
     }
     let Some(bytes) = cpu.jit_load_exclusive(addr, 16) else {
         return A64LoadRet { value: 0, ok: 0 };

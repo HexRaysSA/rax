@@ -27,6 +27,15 @@ const BORROW: i64 = 1 << CAPTURED_C;
 
 const ARCHITECTURAL: i64 = NZCV_N | NZCV_Z | NZCV_C | NZCV_V;
 
+/// x86 ALU digit of CMP.
+const CMP_DIGIT: u8 = 7;
+
+/// A value that stands for the NZCV of comparison `index` in a slot with the captured
+/// form, see [`flag_plan`](super::flag_plan). NZCV itself has zeros in bits 7 to 1.
+fn marker(index: usize) -> i64 {
+    2 * (index as i64 + 1)
+}
+
 /// Position in the captured form of bit `bit` in the architectural form.
 fn captured_position(bit: u32) -> u32 {
     match bit {
@@ -100,6 +109,32 @@ impl Aarch64X86_64Lowerer {
             i64::from(value as i32),
             OpWidth::W32,
         );
+    }
+
+    /// Store the marker of comparison `index` instead of NZCV. RFLAGS keeps its value.
+    pub(super) fn emit_store_marker(&mut self, index: usize) {
+        debug_assert!(self.captures_nzcv());
+        self.asm().emit_mov_mi_disp(
+            STATE,
+            A64_NZCV_OFFSET,
+            DispSize::Auto,
+            marker(index),
+            OpWidth::W32,
+        );
+    }
+
+    /// Look for the marker of comparison `index` in the slot. Returns the jump that is
+    /// taken if the slot has something else.
+    pub(super) fn emit_test_marker(&mut self, index: usize) -> usize {
+        self.asm().emit_alu_mi_disp(
+            CMP_DIGIT,
+            STATE,
+            A64_NZCV_OFFSET,
+            DispSize::Auto,
+            marker(index),
+            OpWidth::W8,
+        );
+        self.emit_jcc_placeholder(X86Cond::Ne)
     }
 
     /// Store NZCV from RFLAGS, where it has `form`, which is not one of a

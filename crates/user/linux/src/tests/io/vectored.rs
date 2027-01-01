@@ -215,7 +215,7 @@ fn rwf_flags_are_refused_as_kiocb_set_rw_flags_refuses_them() {
         let b: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
         h.proc.state.space.write_raw(act, &b).unwrap();
         h.ok(Sysno::RtSigaction, &[SIGPIPE as u64, act, 0, 8]);
-        h.ok(Sysno::Close, &[r]);
+        h.hang_up(r, w);
         assert_eq!(h.err(Sysno::Pwritev2, &[w, v, 1, pipe_v, 0, 0x100]), EPIPE);
         assert!(!h.proc.threads[0].pending.contains(SIGPIPE), "{abi:?}");
         assert_eq!(h.err(Sysno::Pwritev2, &[w, v, 1, pipe_v, 0, 0]), EPIPE);

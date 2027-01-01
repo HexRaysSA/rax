@@ -46,7 +46,7 @@ impl Assembler {
     }
 
     /// Convert binary32 lanes to binary16.
-    fn narrow_single(&mut self, dst: Simd, src: Simd) {
+    pub(super) fn narrow_single(&mut self, dst: Simd, src: Simd) {
         self.code
             .vex(VCVTPS2PH, src, 0, Rm::Reg(dst), &[MXCSR_MODE]);
     }
@@ -125,8 +125,9 @@ impl Assembler {
 
     /// Convert between binary16 and another format.
     pub(super) fn convert_half(&mut self, dst_size: Fsz, dst: Simd, src_size: Fsz, src: Simd) {
-        if !self.features.f16c {
-            debug_assert_eq!(src_size, Fsz::H);
+        // The elements of vectors also need the other direction, for which a host
+        // without F16C has steps.
+        if !self.features.f16c && src_size == Fsz::H {
             self.widen_half_with_product(dst, src);
             if dst_size == Fsz::S {
                 self.fconvert(Fsz::S, dst, Fsz::D, dst);

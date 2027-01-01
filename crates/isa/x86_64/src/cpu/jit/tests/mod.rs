@@ -42,6 +42,7 @@ mod clts;
 #[cfg(target_arch = "x86_64")]
 mod cmpccxadd;
 mod components_in_use;
+mod conversions;
 #[cfg(target_arch = "x86_64")]
 mod cpuid;
 #[cfg(target_arch = "x86_64")]
@@ -89,6 +90,10 @@ mod io;
 mod leave;
 mod level_changes;
 #[cfg(target_arch = "x86_64")]
+mod linked_calls;
+#[cfg(target_arch = "x86_64")]
+mod linked_mxcsr;
+#[cfg(target_arch = "x86_64")]
 mod lmsw;
 mod masked_bytes;
 mod masked_extraction;
@@ -113,6 +118,7 @@ mod near_targets;
 mod opmask;
 #[cfg(target_arch = "x86_64")]
 mod optimized_programs;
+mod page_crossings;
 mod page_loops;
 mod page_rights;
 #[cfg(target_arch = "x86_64")]
@@ -140,6 +146,7 @@ mod refused_instructions;
 #[cfg(target_arch = "x86_64")]
 mod regions;
 mod register_pairs;
+mod repeated_comparisons;
 mod repeated_strings;
 mod replaced_functions;
 #[cfg(target_arch = "x86_64")]
@@ -159,6 +166,8 @@ mod shared_pages;
 #[cfg(target_arch = "x86_64")]
 mod smsw;
 mod source_changes;
+#[cfg(target_arch = "x86_64")]
+mod spared_registers;
 #[cfg(target_arch = "x86_64")]
 mod split_blocks;
 #[cfg(target_arch = "x86_64")]

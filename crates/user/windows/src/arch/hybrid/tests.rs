@@ -84,6 +84,113 @@ fn native_arm64_instruction_debug_survives_amd64_to_arm64_routing() {
     assert_eq!(cpu.kernel_debug_context(WinArch::Arm64).unwrap(), installed);
 }
 
+/// The time is refreshed after 1,024 instructions at the latest. A chunk between two
+/// refreshes ends in front of a pass that does not fit, and the next one has the full
+/// length again.
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[test]
+fn chunks_of_a_long_arm64ec_loop_start_in_front_of_a_pass() {
+    const CODE: u64 = 0x10000;
+    const PASS: u64 = 400;
+    let space = space();
+    let mut program = vec![0x9100_0400u32; PASS as usize - 1]; // ADD X0, X0, #1
+    program.push(0x17ff_fe71); // B CODE
+    let code: Vec<u8> = program.into_iter().flat_map(u32::to_le_bytes).collect();
+    space.write_raw(CODE, &code).unwrap();
+    let mut cpu = WinCpu::new(WinArch::X64, &space);
+    cpu.enable_arm64ec().unwrap();
+    cpu.set_pc(CODE);
+
+    let mut run = |passes: u64| {
+        let mut starts = Vec::new();
+        let stop = cpu.run_routed_ranged(
+            passes * PASS,
+            |_, active, _| match active {
+                WinArch::Arm64 => Ok(InstructionRoute::Stay),
+                _ => Ok(InstructionRoute::ResumeArm64),
+            },
+            |pc, _| {
+                starts.push(pc);
+                Some((CODE, CODE + PAGE_SIZE))
+            },
+        );
+        assert!(matches!(stop, CpuStop::Yield), "{stop:?}");
+        assert_eq!(cpu.pc(), CODE);
+        let WinCpu::Arm64Ec(pair) = &cpu else {
+            panic!("paired native CPU")
+        };
+        (starts, pair.arm64.core().get_x(0))
+    };
+    // The loop becomes hot first. Its code also survives the transfer of the registers to
+    // the state of x64 and back between two slices.
+    let (_, before) = run(200);
+    let (starts, after) = run(200);
+    assert_eq!(after - before, 200 * (PASS - 1));
+    assert_eq!(starts, [CODE; 100]);
+}
+
+/// Native code of ARM64 stays when x64 code runs in between, but not where that code has
+/// stored.
+#[test]
+fn arm64_code_that_x64_code_changes_has_its_new_effect() {
+    const CODE: u64 = 0x30000;
+    const X64_CODE: u64 = CODE + 0x800;
+    const PASSES: u64 = 100;
+    const ROUNDS: u64 = 20;
+    let space = space();
+    let all = Perms::READ | Perms::WRITE | Perms::EXEC;
+    space.map(CODE, PAGE_SIZE, Mapping::anonymous(all)).unwrap();
+    let arm64 = [
+        0x9100_0400u32, // ADD X0, X0, #1
+        0xf100_0442,    // SUBS X2, X2, #1
+        0x54ff_ffc1,    // B.NE CODE
+        0x1400_01fd,    // B X64_CODE
+    ];
+    space
+        .write_raw(CODE, &arm64.map(u32::to_le_bytes).concat())
+        .unwrap();
+    let mut x64 = vec![0x81, 0x05]; // ADD DWORD PTR [CODE], 0x400, one more in the first ADD
+    x64.extend((-0x80ai32).to_le_bytes());
+    x64.extend(0x400u32.to_le_bytes());
+    x64.extend([0x41, 0xb8]); // MOV R8D, PASSES, which is X2
+    x64.extend((PASSES as u32).to_le_bytes());
+    x64.push(0xe9); // JMP CODE
+    x64.extend((-0x815i32).to_le_bytes());
+    space.write_raw(X64_CODE, &x64).unwrap();
+
+    let mut cpu = WinCpu::new(WinArch::X64, &space);
+    cpu.enable_arm64ec().unwrap();
+    cpu.set_pc(CODE);
+    cpu.set_gpr(8, PASSES);
+    let stop = cpu.run_routed_ranged(
+        ROUNDS * (3 * PASSES + 4),
+        |pc, active, _| match active {
+            WinArch::Arm64 if pc >= X64_CODE => Ok(InstructionRoute::ResumeX64),
+            WinArch::X64 if pc < X64_CODE => Ok(InstructionRoute::ResumeArm64),
+            _ => Ok(InstructionRoute::Stay),
+        },
+        |pc, _| match pc < X64_CODE {
+            true => Some((CODE, X64_CODE)),
+            false => Some((X64_CODE, CODE + PAGE_SIZE)),
+        },
+    );
+    assert!(matches!(stop, CpuStop::Yield), "{stop:?}");
+    assert_eq!(cpu.pc(), CODE);
+    let WinCpu::Arm64Ec(pair) = &cpu else {
+        panic!("paired native CPU")
+    };
+    let sum = PASSES * ROUNDS * (ROUNDS + 1) / 2;
+    assert_eq!(pair.x64.vcpu().user_regs().rcx, sum, "X0 is RCX");
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    assert!(pair.arm64.core().bounded_native_runs() >= ROUNDS);
+}
+
 #[test]
 fn sdk_overlay_keeps_all_integer_x87_and_vector_carriers_for_every_top() {
     let space = space();

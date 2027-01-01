@@ -368,8 +368,7 @@ fn tag_accesses_reach_a_memory_with_tags() {
         assert_eq!(cpu.get_x(9), 0, "{name}: second granule of STZ2G");
         let native = native_instructions(&cpu);
         if matches!(route, None | Some(Route::Inline)) {
-            // The first load and the first store of the page fill the TLB.
-            assert_eq!(native, program.len() as u64 - 2, "{name}: native");
+            assert_eq!(native, program.len() as u64, "{name}: native");
         } else {
             assert!(native > 0, "{name}: native");
         }
@@ -431,10 +430,8 @@ fn tag_blocks_leave_their_base_register_alone() {
         assert_eq!(data[1..65], [0; 64], "{name}: data");
         assert!(data[0] != 0 && data[65] != 0, "{name}: other data");
         if matches!(route, None | Some(Route::Inline)) {
-            // The interpreter executes the first load and the first store of each
-            // of the two pages, which then are in the inline TLB.
             let native = native_instructions(&cpu);
-            assert_eq!(native, program.len() as u64 - 4, "{name}: native");
+            assert_eq!(native, program.len() as u64, "{name}: native");
         }
     }
 }
@@ -467,7 +464,6 @@ fn an_instruction_that_stores_tags_compares_none() {
         for route in Route::ALL {
             const OTHER_BLOCK: u64 = ADDRESS + 0x200;
             let name = format!("{name}, {route:?}");
-            // The first of the two stores lets native code do the second one.
             let program = [
                 ADD_X0_1,
                 word,
@@ -497,7 +493,7 @@ fn an_instruction_that_stores_tags_compares_none() {
             let zeros = data.iter().take_while(|&&byte| byte == 0).count() as u64;
             assert_eq!(zeros, zeroed, "{name}: zeroed bytes");
             if route == Route::Inline {
-                assert_eq!(native_instructions(&cpu), 3, "{name}: native");
+                assert_eq!(native_instructions(&cpu), 4, "{name}: native");
             }
         }
     }
@@ -509,7 +505,7 @@ fn dc_zva_needs_the_tags_of_its_block() {
     const DC_ZVA_X1: u32 = 0xd50b_7421;
     const BLOCK: u64 = USER_DATA + 0x100;
     const TAG: u64 = 3;
-    // A block whose granules have the right tag lets native code do the next one.
+    // The granules of the first block have the right tag.
     let program = [
         ADD_X0_1,
         DC_ZVA_X1,
@@ -540,7 +536,7 @@ fn dc_zva_needs_the_tags_of_its_block() {
         if took_exception(&cpu) {
             assert_eq!(syndrome(&cpu) & WRITE_NOT_READ, WRITE_NOT_READ, "{name}");
         } else if route == Route::Inline {
-            assert_eq!(native_instructions(&cpu), 3, "{name}: native");
+            assert_eq!(native_instructions(&cpu), 4, "{name}: native");
         }
     }
 }

@@ -106,8 +106,9 @@ impl<'a> Emitter<'a> {
         }
     }
 
+    #[track_caller]
     pub(super) fn word(&mut self, word: u32) {
-        self.code.emit_u32(word);
+        self.code.emit_a64(word);
     }
 
     pub(super) fn immediate(&mut self, dst: u32, value: u64) {

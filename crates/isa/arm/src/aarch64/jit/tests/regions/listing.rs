@@ -14,8 +14,9 @@
 //! ```
 //!
 //! X0 and X1 point to data, X3 counts the rounds and all predicates select every
-//! element. `RAX_A64_FPCR` is the value of FPCR, `RAX_A64_WITHOUT_AFP` hides the
-//! FEAT_AFP of the host, and with `RAX_A64_WIDE` the vectors have 256 bits. With
+//! element. `RAX_A64_FPCR` is the value of FPCR, `RAX_A64_WITHOUT_AFP` and
+//! `RAX_A64_WITHOUT_LSE` hide FEAT_AFP and FEAT_LSE of the host, and with
+//! `RAX_A64_WIDE` the vectors have 256 bits. With
 //! `RAX_A64_CLUSTER` the CPU has a peer, and with `RAX_A64_TAGS` its memory stores
 //! allocation tags, which accesses compare if the value is `checked` and to which
 //! native code has no pointers if it is `hidden`. With
@@ -50,6 +51,10 @@ fn runs_a_loop() {
     #[cfg(target_arch = "aarch64")]
     if is_set("RAX_A64_WITHOUT_AFP") {
         return rax_smir::lower::aarch64::without_afp_for_test(run_loop);
+    }
+    #[cfg(target_arch = "aarch64")]
+    if is_set("RAX_A64_WITHOUT_LSE") {
+        return rax_smir::lower::aarch64::without_lse_for_test(run_loop);
     }
     run_loop();
 }

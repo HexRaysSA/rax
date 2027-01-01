@@ -1,6 +1,8 @@
 //! Guest data accesses issued by direct instruction handlers.
 
 use super::*;
+#[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+use crate::linear::crossing_next;
 
 /// Quadwords of the largest component in an XSAVE area, which are ZMM16 to ZMM31.
 const MAX_QUADWORDS: usize = 128;
@@ -239,11 +241,8 @@ impl X86_64Vcpu {
                     };
                     let mut raw = [0u8; 8];
                     raw[..chunk].copy_from_slice(&old[off..off + chunk]);
-                    self.push_jit_mem_log((
-                        addr.wrapping_add(off as u64),
-                        chunk as u8,
-                        u64::from_le_bytes(raw),
-                    ));
+                    let address = crossing_next(addr, addr, off as u64, &self.sregs);
+                    self.push_jit_mem_log((address, chunk as u8, u64::from_le_bytes(raw)));
                     off += chunk;
                 }
             }

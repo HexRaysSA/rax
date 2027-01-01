@@ -8,7 +8,8 @@
 //!
 //! - Every instruction that reads or programs a counter or a timer, waits or
 //!   raises an exception has a sample of its own.
-//! - So has every entry of native code, whose length depends on the next timer.
+//! - So has every entry of native code, whose length depends on the next timer. The
+//!   end of native code needs none, because the instruction behind it has one.
 //! - A counter that follows the retired instructions is never stale.
 
 use super::*;
@@ -18,14 +19,32 @@ use crate::aarch64::system::SystemPreparation;
 const LONGEST_SHARE: u8 = 16;
 
 impl AArch64Cpu {
+    /// Whether the system counter follows the time of the host.
+    fn has_host_clock(&self) -> bool {
+        self.system_counter_state()
+            .is_some_and(|counter| !counter.mode.uses_retirement())
+    }
+
     /// Whether the next instruction may start with the last sample of the clock.
     fn jit_shares_clock_sample(&self) -> bool {
         self.jit.clock_age + 1 < LONGEST_SHARE
             && !(self.wfi || self.wfe || self.halted)
             && self.aarch32.is_none()
-            && self
-                .system_counter_state()
-                .is_some_and(|counter| !counter.mode.uses_retirement())
+            && self.has_host_clock()
+    }
+
+    /// Advance the timers at the end of native code by the `attempts` that they are
+    /// behind.
+    pub(super) fn jit_tick_behind(&mut self, attempts: u64) -> Result<(), ArmError> {
+        if self.has_host_clock() {
+            // The next instruction samples the clock.
+            self.jit.clock_age = LONGEST_SHARE;
+            return Ok(());
+        }
+        if attempts == 0 {
+            return Ok(());
+        }
+        self.tick_system(attempts * Self::TIMER_TICKS_PER_INSN)
     }
 
     /// As [`Self::prepare_system_instruction`] for an instruction that is
@@ -114,6 +133,30 @@ mod tests {
             let expected: Vec<usize> = (1..64).map(|index| index % longest).collect();
             assert_eq!(ages, expected, "{mode:?}");
         }
+    }
+
+    #[test]
+    fn the_instruction_behind_native_code_has_a_sample_of_its_own() {
+        for (mode, is_late) in [(ClockMode::Wall, true), (ClockMode::Retired, false)] {
+            let clock = Arc::new(TimingContext::with_mode(mode));
+            let mut cpu = cpu(&[ADD_X0_1; 4], &clock);
+            step(&mut cpu);
+            let sample = cpu.sysregs.cntpct_el0;
+            clock.set_resume_base(1_000_000_000);
+            cpu.jit_tick_behind(5).unwrap();
+            assert_eq!(cpu.sysregs.cntpct_el0 == sample, is_late, "{mode:?}");
+            step(&mut cpu);
+            assert!(cpu.sysregs.cntpct_el0 >= 1_000_000_000, "{mode:?}");
+        }
+
+        // Without a clock, the timers count the attempts.
+        let clock = Arc::new(TimingContext::new());
+        let mut cpu = cpu(&[ADD_X0_1; 4], &clock);
+        cpu.system_counter = None;
+        let count = cpu.sysregs.cntpct_el0;
+        cpu.jit_tick_behind(5).unwrap();
+        let ticks = 5 * AArch64Cpu::TIMER_TICKS_PER_INSN;
+        assert_eq!(cpu.sysregs.cntpct_el0, count + ticks);
     }
 
     #[test]

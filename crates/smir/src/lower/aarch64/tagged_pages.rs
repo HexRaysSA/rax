@@ -230,6 +230,7 @@ impl Aarch64Lowerer {
             branch_sites,
             shared: None,
             recent: None,
+            lookup: None,
         })
     }
 }

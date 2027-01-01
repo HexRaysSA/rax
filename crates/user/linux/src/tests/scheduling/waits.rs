@@ -419,14 +419,14 @@ fn pipes_poll_as_pipe_poll_reports() {
         h.ok(Sysno::Write, &[w, h.scratch, 2]);
         assert_eq!(poll_one(&mut h, r, IN | RDNORM), IN | RDNORM, "{abi:?}");
         // No writer: data still reads (and hangs up); then only HUP.
-        h.ok(Sysno::Close, &[w]);
+        h.hang_up(w, r);
         assert_eq!(poll_one(&mut h, r, IN), IN | HUP, "{abi:?}: data left");
         h.ok(Sysno::Read, &[r, h.scratch, 2]);
         assert_eq!(poll_one(&mut h, r, IN), HUP, "{abi:?}: drained");
         // No reader: the write end reports an error (and room).
         h.ok(Sysno::Pipe2, &[fds, 0]);
         let (r, w) = (u64_at(&h, fds) & 0xffff_ffff, u64_at(&h, fds) >> 32);
-        h.ok(Sysno::Close, &[r]);
+        h.hang_up(r, w);
         assert_eq!(poll_one(&mut h, w, OUT), OUT | ERR, "{abi:?}: widowed");
         assert_eq!(poll_one(&mut h, w, 0), ERR, "{abi:?}: always reported");
         // An O_PATH descriptor is not a pollable file (fdget).

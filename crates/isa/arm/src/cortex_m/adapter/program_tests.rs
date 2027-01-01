@@ -5,7 +5,8 @@
 //! The second program is a recursive function, and the third one adds to
 //! counters with exclusive accesses and barriers. [`kernels`], [`fibonacci`]
 //! and [`atomics`] compute the expected results. The fourth program counts its
-//! supervisor calls in their handler.
+//! supervisor calls in their handler. The last one adds to random elements of a
+//! table with four pages, and [`histogram`] has its result.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -207,6 +208,49 @@ const SUPERVISOR_CALLS: [u16; 88] = [
     0x0000, 0x0000, 0x0041, 0x0800,
 ];
 
+/// Compiled with the options of [`KERNELS`] from:
+///
+/// ```c
+/// typedef unsigned int u32;
+///
+/// void start(u32 *work, u32 rounds, u32 *result) {
+///     u32 *table = work + 0x800;
+///     u32 state = 0x12345678;
+///     u32 total = 0;
+///     while (rounds--) {
+///         state ^= state << 13;
+///         state ^= state >> 17;
+///         state ^= state << 5;
+///         u32 *entry = &table[state >> 20];
+///         total = (total << 1) + *entry;
+///         *entry += rounds;
+///     }
+///     *result = total;
+///     __asm__ volatile("wfi");
+///     __builtin_unreachable();
+/// }
+/// ```
+const HISTOGRAM: [u16; 33] = [
+    0xB1E1, 0xF245, 0x6378, 0xF500, 0x5C00, 0x3901, 0xF2C1, 0x2334, 0x2000, 0xBF00, 0xEA83, 0x3343,
+    0xEA83, 0x4353, 0xEA83, 0x1343, 0xEA4F, 0x5E13, 0xF85C, 0x402E, 0xEB04, 0x0040, 0x440C, 0x3901,
+    0x1C4D, 0xF84C, 0x402E, 0xD1ED, 0x6010, 0xBF30, 0x2000, 0x6010, 0xBF30,
+];
+
+fn histogram(rounds: u32) -> u32 {
+    let mut table = [0u32; 1 << 12];
+    let mut state = 0x1234_5678u32;
+    let mut total = 0u32;
+    for left in (0..rounds).rev() {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        let entry = &mut table[(state >> 20) as usize];
+        total = (total << 1).wrapping_add(*entry);
+        *entry = entry.wrapping_add(left);
+    }
+    total
+}
+
 /// A program that takes a number in R1 and stores a word at [`RESULT`].
 struct Program {
     name: &'static str,
@@ -214,7 +258,7 @@ struct Program {
     expected: fn(u32) -> u32,
 }
 
-const PROGRAMS: [Program; 4] = [
+const PROGRAMS: [Program; 5] = [
     Program {
         name: "kernels",
         code: &KERNELS,
@@ -234,6 +278,11 @@ const PROGRAMS: [Program; 4] = [
         name: "supervisor calls",
         code: &SUPERVISOR_CALLS,
         expected: |calls| calls,
+    },
+    Program {
+        name: "histogram",
+        code: &HISTOGRAM,
+        expected: histogram,
     },
 ];
 
@@ -279,8 +328,17 @@ fn kernels(rounds: u32) -> u32 {
     total
 }
 
-/// Runs `program` and returns the instructions it took and the time.
+/// Runs `program`, checks its result, and returns the instructions it took and the
+/// time.
 fn run(program: &Program, number: u32, native: bool) -> (u64, Duration) {
+    let (result, instructions, time) = execute(program, number, native);
+    let expected = (program.expected)(number);
+    assert_eq!(result, expected, "{}, native: {native}", program.name);
+    (instructions, time)
+}
+
+/// Runs `program` and returns its result, the instructions it took and the time.
+fn execute(program: &Program, number: u32, native: bool) -> (u32, u64, Duration) {
     let memory = Arc::new(
         GuestMemoryMmap::<()>::from_ranges(&[
             (GuestAddress(FLASH.into()), 0x1000),
@@ -312,10 +370,8 @@ fn run(program: &Program, number: u32, native: bool) -> (u64, Duration) {
     let start = Instant::now();
     assert!(matches!(vcpu.run().unwrap(), VcpuExit::Hlt));
     let time = start.elapsed();
-    let result: u32 = memory.read_obj(GuestAddress(RESULT.into())).unwrap();
-    let expected = (program.expected)(number);
-    assert_eq!(result, expected, "{}, native: {native}", program.name);
-    (vcpu.instruction_count(), time)
+    let result = memory.read_obj(GuestAddress(RESULT.into())).unwrap();
+    (result, vcpu.instruction_count(), time)
 }
 
 fn disable_native_code(_vcpu: &mut CortexMVcpu) {
@@ -330,11 +386,27 @@ fn disable_native_code(_vcpu: &mut CortexMVcpu) {
 
 #[test]
 fn compiled_programs_compute_the_expected_results() {
-    for (program, number) in PROGRAMS.iter().zip([5, 17, 1000, 1000]) {
+    for (program, number) in PROGRAMS.iter().zip([5, 17, 1000, 1000, 10_000]) {
         let (interpreted, _) = run(program, number, false);
         let (native, _) = run(program, number, true);
         assert_eq!(native, interpreted, "{}", program.name);
     }
+}
+
+/// Runs the program with the name in `RAX_CORTEX_M_PROGRAM` as native code, with the
+/// argument in `RAX_CORTEX_M_NUMBER`, so that a profiler can count what it takes.
+#[test]
+#[ignore = "runs one program for a profiler"]
+fn run_one_compiled_program() {
+    let Ok(name) = std::env::var("RAX_CORTEX_M_PROGRAM") else {
+        return;
+    };
+    let number = std::env::var("RAX_CORTEX_M_NUMBER");
+    let number = number.ok().and_then(|number| number.parse().ok());
+    let program = PROGRAMS.iter().find(|program| program.name == name);
+    let program = program.expect("a program with this name");
+    let (result, instructions, _) = execute(program, number.unwrap_or(1), true);
+    println!("[profile] result {result:#x} instructions {instructions}");
 }
 
 /// Prints the speed of the interpreter and of native code. Needs a build with
@@ -347,6 +419,7 @@ fn measure_compiled_programs() {
         [22, 30],
         [20_000, 200_000],
         [100_000, 200_000],
+        [200_000, 20_000_000],
     ];
     for (program, numbers) in PROGRAMS.iter().zip(numbers) {
         for (native, number) in [false, true].into_iter().zip(numbers) {

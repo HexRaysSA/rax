@@ -14,8 +14,8 @@
 //! comparison. At the limit it looks at the budget and at requests of others like
 //! the slow copy, so that the region stops at the same instruction.
 //!
-//! The code here runs between blocks, where NZCV is in its slot and RFLAGS is
-//! free.
+//! The code here runs between blocks, where RFLAGS is free. NZCV is in its slot if a
+//! later block needs it there.
 
 use std::sync::Arc;
 
@@ -258,11 +258,13 @@ impl Aarch64X86_64Lowerer {
         scratch
     }
 
-    /// The end of an iteration, whose instructions have been counted. `leave`
-    /// returns to the runtime. Uses `RHS`.
+    /// The end of an iteration, whose instructions have been counted. The way to the
+    /// guard stores NZCV if `stores_nzcv` is set, for which it compares again. `leave`
+    /// returns to the runtime. Uses `RHS`, and `ACC` to compare.
     pub(super) fn emit_page_edge(
         &mut self,
         edge: PageEdge,
+        stores_nzcv: bool,
         leave: impl FnOnce(&mut Self) -> Result<(), LowerError> + Send + 'static,
     ) -> Result<(), LowerError> {
         if edge.is_fast {
@@ -274,6 +276,10 @@ impl Aarch64X86_64Lowerer {
         self.emit_cold_path(vec![exceeded], |s| s.emit_raise_or_leave(None, leave));
         if !edge.is_fast {
             self.emit_limit_check(edge.head);
+        }
+        if stores_nzcv {
+            self.complete_stored_nzcv()?;
+            self.forget_host_nzcv();
         }
         self.emit_jump_to_block(edge.guard, None);
         Ok(())

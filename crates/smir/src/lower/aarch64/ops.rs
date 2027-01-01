@@ -29,7 +29,7 @@ impl Aarch64Lowerer {
             OpKind::ArmInstructionCommit { raw } => self.lower_pauth_helper(2, *raw, op.guest_pc, 0),
             OpKind::ArmPauth(operation) if operation.valid() => self.lower_pauth_helper(1, operation.raw, op.guest_pc, 0),
             OpKind::ArmPauth(..) => Err(LowerError::UnsupportedOp { op: "invalid AArch64 PAuth descriptor".into() }),
-            OpKind::ArmHost(operation) => self.lower_host_instruction(*operation),
+            OpKind::ArmHost(operation) => self.lower_host_instruction(op.guest_pc, *operation),
             OpKind::ArmHostAccess(access) => self.lower_host_access(op.guest_pc, access),
             OpKind::ArmRuntime(operation) => self.lower_runtime_operation(op.guest_pc, operation),
             OpKind::Nop => {

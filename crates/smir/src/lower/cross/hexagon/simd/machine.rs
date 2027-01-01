@@ -2,9 +2,14 @@
 #[cfg(target_arch = "x86_64")]
 use std::sync::OnceLock;
 
+#[cfg(target_arch = "x86_64")]
+use rax_core::extensions::x86_64::{self as extensions, Extensions};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in super::super) enum Machine {
     Neon,
+    /// SSE4.2 in blocks of 128 bits, for a host without AVX2 or F16C.
+    Sse,
     /// AVX2 with the conversions of F16C, in blocks of 128 bits only.
     Avx,
     /// The same with blocks of 256 bits.
@@ -17,12 +22,13 @@ pub(in super::super) enum Machine {
 /// What this host can execute, and the best choice for it.
 #[cfg(target_arch = "x86_64")]
 fn host() -> Option<[Machine; 2]> {
-    static HOST: OnceLock<Option<[Machine; 2]>> = OnceLock::new();
-    *HOST.get_or_init(|| {
+    static HOST: OnceLock<[Machine; 2]> = OnceLock::new();
+    if !extensions::host().contains(Extensions::AVX2 | Extensions::F16C) {
+        let suitable = extensions::host().contains(Extensions::SSE42);
+        return suitable.then_some([Machine::Sse; 2]);
+    }
+    Some(*HOST.get_or_init(|| {
         use std::arch::is_x86_feature_detected as has;
-        if !(has!("avx2") && has!("f16c")) {
-            return None;
-        }
         let long = has!("avx512f")
             && has!("avx512bw")
             && has!("avx512cd")
@@ -32,8 +38,8 @@ fn host() -> Option<[Machine; 2]> {
         // Rosetta keeps the high halves of YMM registers in memory. Blocks of
         // 128 bits take between 40% and 80% of the time there.
         let best = if translated() { Machine::Avx } else { greatest };
-        Some([greatest, best])
-    })
+        [greatest, best]
+    }))
 }
 
 /// Whether Rosetta translates this program, on macOS or in a Linux guest.
@@ -63,6 +69,7 @@ impl Machine {
             let [greatest, best] = host()?;
             let wanted = match blocks {
                 None => best,
+                Some(_) if greatest == Self::Sse => Self::Sse,
                 Some(..256) => Self::Avx,
                 Some(256..512) => Self::Avx2,
                 Some(512..) => Self::Avx512,
@@ -90,7 +97,7 @@ impl Machine {
     /// Frame cells of the longest block.
     pub(super) fn longest(self) -> usize {
         match self {
-            Self::Neon | Self::Avx => 2,
+            Self::Neon | Self::Sse | Self::Avx => 2,
             Self::Avx2 => 4,
             Self::Avx512 => 8,
         }

@@ -346,8 +346,14 @@ mod tests {
     use super::super::tests::{COUNT, OFFSET, RESULT, execute, machines, random};
     use super::super::{Hosts, LINE, Machine, Scalar};
     use super::*;
+    use std::collections::BTreeSet;
 
     const BLOCKS: usize = 8;
+
+    /// The block sizes of the host.
+    fn sizes() -> BTreeSet<usize> {
+        machines().into_iter().map(Machine::longest).collect()
+    }
 
     /// Check that longer blocks have the same results. Returns the number of
     /// instructions for each block size of the host.
@@ -367,13 +373,12 @@ mod tests {
                 lengths.push((2, kernel.length().expect("registers")));
             }
             let wide = kernel.widened();
-            if wide.size == 2 {
-                continue;
-            }
             let mut result = frame.clone();
             execute(&wide, Hosts::default(), &mut result);
-            assert_eq!(result, expected, "{label} in {} cells", wide.size);
-            lengths.push((wide.size, wide.length().expect("registers")));
+            assert_eq!(result, expected, "{label} on {machine:?}");
+            if wide.size > 2 {
+                lengths.push((wide.size, wide.length().expect("registers")));
+            }
         }
         lengths
     }
@@ -381,9 +386,8 @@ mod tests {
     /// All block sizes of the host occur, and longer ones need less code.
     fn all_sizes(label: &str, build: impl Fn(&mut Kernel)) {
         let lengths = lengths(label, build);
-        let sizes = lengths.iter().map(|&(size, _)| size);
-        let expected = machines().into_iter().map(Machine::longest);
-        assert!(sizes.eq(expected), "{label}: {lengths:?}");
+        let found = lengths.iter().map(|&(size, _)| size);
+        assert!(found.eq(sizes()), "{label}: {lengths:?}");
         assert!(
             lengths.is_sorted_by(|a, b| a.1 > b.1),
             "{label}: {lengths:?}"
@@ -493,7 +497,7 @@ mod tests {
                 }
             });
             // Different counts are not possible in one instruction.
-            let sizes = if equal { machines().len() } else { 1 };
+            let sizes = if equal { sizes().len() } else { 1 };
             assert_eq!(lengths.len(), sizes);
         }
     }
@@ -538,6 +542,6 @@ mod tests {
             long += lengths.len() - 1;
         }
         println!("{long} longer kernels of {:?}", machines());
-        assert!(machines().len() == 1 || long > 100, "{long}");
+        assert!(sizes().len() == 1 || long > 100, "{long}");
     }
 }

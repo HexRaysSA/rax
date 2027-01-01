@@ -78,13 +78,13 @@ sha256 = "55cb51758b79902baac0d604c2201ed24f779cf649d0b8f480df6be45c49d0c3"
 path = "bin/x86_64/events"
 source = "src/events.c"
 target = "x86_64-linux-musl"
-sha256 = "e26fb8d65d995920ebaa00df741f9e8c9e3018e03a1784259f3d544486583d2a"
+sha256 = "04bf98cbf2870229e027dfa1e1565f9b263b890c4d097031c57d137489c74401"
 
 [[fixture]]
 path = "bin/x86_64/epoll"
 source = "src/epoll.c"
 target = "x86_64-linux-musl"
-sha256 = "4a45e9176e045a81abc4240e0e39e630fe3864350025f73b6032735c7ebd4ab5"
+sha256 = "8755920d62df12a692455c0660aecc6468f07d4b3a9c747060d46ed59ea716b8"
 
 [[fixture]]
 path = "bin/x86_64/sockets"
@@ -444,13 +444,13 @@ sha256 = "040938c1e75109bd32028b2922f095903fe632b4c88f5ebb9fc4ed12a28d974a"
 path = "bin/aarch64/events"
 source = "src/events.c"
 target = "aarch64-linux-musl"
-sha256 = "9e7a9821e00fb036c8927b9e10863c824fe7818d99f0608e9f17c9fc6597beb6"
+sha256 = "632321c33373b5269f75f9c8b847c4d91dbb1d67873a750dca8ee429c43ee39b"
 
 [[fixture]]
 path = "bin/aarch64/epoll"
 source = "src/epoll.c"
 target = "aarch64-linux-musl"
-sha256 = "407d031e38a0710a305519a951cb1cecca80b7fc65a6a266138ac7c8c2b88a80"
+sha256 = "1ca76bf6c05ab251bb85e8c038f6bb9e29ce3ee9ad410d87fe3cfb6787eb8610"
 
 [[fixture]]
 path = "bin/aarch64/sockets"
@@ -810,13 +810,13 @@ sha256 = "0ac2047577267715922784fd32870d00ed3435f89e05dcff69f49518790106fa"
 path = "bin/riscv64/events"
 source = "src/events.c"
 target = "riscv64-linux-musl"
-sha256 = "5a12f3cf9881094c816f023fce2b30c04eb679e8071f27bc9186ef2010f09519"
+sha256 = "7e1f3f13e4de489adcc6e38b6d2960ba847f4a5b7fc817dc2564305a60334e9e"
 
 [[fixture]]
 path = "bin/riscv64/epoll"
 source = "src/epoll.c"
 target = "riscv64-linux-musl"
-sha256 = "931e11d83d3aa2fb844a5837e12b1a0c461f0354d1ef83ee7557935ae7f4d1e4"
+sha256 = "d97c8b10659c6f17606be96f7b70d92fb16887b4904fd24a4a12479f79bc6807"
 
 [[fixture]]
 path = "bin/riscv64/sockets"
@@ -1218,7 +1218,7 @@ sha256 = "be292d06c261b3aae312a9f7447babd546daf503a289be2f2af438e21e24e032"
 path = "bin/i386/epoll"
 source = "src/epoll.c"
 target = "x86-linux-musl"
-sha256 = "00e792167a33302210ca671d3318399f3f5cc2983eb4f0f0c40568192ee3344a"
+sha256 = "7385d0fcabff530f965abf079a942f1579bb1b04bcb42ef971bd788aeae75b64"
 
 [[fixture]]
 path = "bin/i386/sockmsg"
@@ -1506,14 +1506,14 @@ path = "bin/arm/events"
 source = "src/events.c"
 target = "arm-linux-musleabihf"
 cpu = "cortex_a9-neon-d32"
-sha256 = "f0e570799c5085c8ba07bad33e2be6e81b2f162dbfa1c6b4c4feb6ef60e99a4b"
+sha256 = "4e47091b3732398a02c275714dc98077d57f5be28d4c2fe669776348a60f87ea"
 
 [[fixture]]
 path = "bin/arm/epoll"
 source = "src/epoll.c"
 target = "arm-linux-musleabihf"
 cpu = "cortex_a9-neon-d32"
-sha256 = "3c4cbd80d80118411866347c4332cd501707b38878d621f934f6949e12c22d59"
+sha256 = "5d65a66654434f13b077863faa5ab4179338dfd4bff494b887e37d969649f565"
 
 [[fixture]]
 path = "bin/arm/sockmsg"
@@ -1898,14 +1898,14 @@ path = "bin/thumb/events"
 source = "src/events.c"
 target = "thumb-linux-musleabihf"
 cpu = "cortex_a9-neon-d32"
-sha256 = "fce7b9e7e44974781557a5518db123ef2f7cea3121fc9b9cfdfac31898a60de5"
+sha256 = "a46d332e6193fb449ad34ed8c03a80c6499d2c18b58bd63d698f4f1b4fd86e3d"
 
 [[fixture]]
 path = "bin/thumb/epoll"
 source = "src/epoll.c"
 target = "thumb-linux-musleabihf"
 cpu = "cortex_a9-neon-d32"
-sha256 = "0bf8917759c2847e6fda129942447b9da0b38d35d2084cceceeca0d0db7c0dc9"
+sha256 = "e819915d6989289a99ed481598ea26ee8c54bf631e40a988a922dcafbe6adee1"
 
 [[fixture]]
 path = "bin/thumb/sockmsg"

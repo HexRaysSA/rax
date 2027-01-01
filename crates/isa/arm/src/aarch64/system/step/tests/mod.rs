@@ -5,6 +5,28 @@ use rax_model_arm::common::cpu::ArmCpu;
 use rax_model_arm::common::memory::FlatMemory;
 
 mod fp_access;
+
+#[test]
+fn a_branch_between_instructions_is_a_pc_alignment_fault() {
+    let mut cpu = AArch64Cpu::new(
+        AArch64Config::default(),
+        Box::new(FlatMemory::new(0, 0x4000)),
+    );
+    cpu.write_memory(0x1000, &0xd61f_0000_u32.to_le_bytes()) // br x0
+        .unwrap();
+    cpu.set_pc(0x1000);
+    cpu.current_el = 1;
+    cpu.sp_sel = true;
+    cpu.sysregs.el1.vbar = 0x2000;
+    cpu.set_x(0, 0x1802);
+    for _ in 0..2 {
+        assert_eq!(cpu.step_system(), Ok(CpuExit::Continue));
+    }
+    let el1 = &cpu.sysregs.el1;
+    assert_eq!([el1.esr, el1.far, el1.elr], [0x8a00_0000, 0x1802, 0x1802]);
+    assert_eq!((cpu.pc, cpu.instruction_count()), (0x2200, 1));
+}
+
 #[test]
 fn interpreted_step_preserves_test_region_for_explicit_native_execution() {
     const ENTRY: u64 = 0x1000;

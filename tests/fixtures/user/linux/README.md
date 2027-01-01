@@ -153,6 +153,13 @@ boots.
   change, both builds produce the same loaded sections of the last four on
   every architecture. The checks print the same lines as before, so the
   recordings of real kernels were kept.
+- `epoll` and `events` followed in January 2027 with the same compiler, for
+  the same reason: they read the clock before they start a timer or a
+  thread, and measure the time left of a timer of 30 s. From the sources
+  before the change, both builds have the same loaded segments except on
+  riscv64. `events` keeps the line numbers of its checks up to
+  `timerfd-set-ticks`, because that check fails on a real kernel for ARM
+  tasks and the recording contains its line.
 - Size: 348 binaries (61 programs × 3 architectures, 54 for i386, eight
   of them i386-only, 56 for ARM, one of them ARM-only, and 55 for
   Thumb-2), about 14,000 KiB in total (`du -k`); each

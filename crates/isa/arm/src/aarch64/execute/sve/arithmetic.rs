@@ -259,6 +259,8 @@ impl AArch64Cpu {
         };
         let cont = src_sz.max(dst_sz);
         let elements = 16 / cont;
+        // FPConvertSVE() clears AHP.
+        let fpcr = self.fpcr & !FPCR_AHP;
         let pred = self.sve_p[pg];
         let operand = self.v[zn].to_le_bytes();
         let mut dst = self.v[zd].to_le_bytes(); // merging: start from Zd
@@ -269,16 +271,14 @@ impl AArch64Cpu {
             }
             let x = read_elem(&operand, off, src_sz);
             let res = if bf {
-                f32_to_bf16_with_fpcr(x as u32, self.fpcr) as u64
+                f32_to_bf16_with_fpcr(x as u32, fpcr) as u64
             } else {
-                fp_cvt_elem(x, src_sz, dst_sz, round_odd, self.fpcr)
+                fp_cvt_elem(x, src_sz, dst_sz, round_odd, fpcr)
             };
             self.fpsr |= if bf {
-                fp_status_bfcvt_with_fpcr(x as u32, res as u16, self.fpcr)
+                fp_status_bfcvt_with_fpcr(x as u32, res as u16, fpcr)
             } else {
-                fp_status_cvt_precision_with_fpcr_rounding(
-                    x, src_sz, dst_sz, res, round_odd, self.fpcr,
-                )
+                fp_status_cvt_precision_with_fpcr_rounding(x, src_sz, dst_sz, res, round_odd, fpcr)
             };
             write_elem(&mut dst, off, cont, res);
         }

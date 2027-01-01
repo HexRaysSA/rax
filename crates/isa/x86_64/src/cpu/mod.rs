@@ -596,6 +596,9 @@ pub struct X86_64Vcpu {
     /// go on.
     #[cfg(all(test, feature = "smir-jit"))]
     run_loop_steps: u64,
+    /// Loads and stores of vectors that native code has left to the runtime.
+    #[cfg(all(test, feature = "smir-jit"))]
+    pub(crate) jit_vector_calls: u64,
     /// Instructions of these that `simd::ordinary` has completed.
     #[cfg(test)]
     pub(crate) ordinary_executions: u64,
@@ -845,6 +848,10 @@ impl X86_64Vcpu {
 
     /// Enable or disable Intel APX instructions for semantic harnesses.
     pub fn set_apx_enabled(&mut self, enabled: bool) {
+        if enabled && !self.apx {
+            // Native code without APX uses the words of R16 to R31.
+            self.invalidate_all_code();
+        }
         self.apx = enabled;
     }
 

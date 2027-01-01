@@ -13,18 +13,23 @@ use super::Engine;
 use super::analysis::{Guest, guest_register};
 use super::masm::{Alu, Cc, Gpr, Masm};
 use crate::abi::riscv::registers::RiscVGuestRegs as Regs;
-use crate::ir::types::{Address, VReg};
+use crate::ir::types::Address;
 
 /// `sp`, whose accesses seldom decide a branch that is hard to guess.
 const STACK_POINTER: usize = 2;
 
-/// The register that selects the object of most accesses to `address`.
-fn object_register(address: &Address) -> Option<VReg> {
-    match *address {
-        Address::Direct(base) | Address::BaseOffset { base, .. } => Some(base),
-        Address::BaseIndexScale { base, index, .. } => Some(base.unwrap_or(index)),
-        _ => None,
-    }
+/// Number of the register that selects the object of most accesses to `address`. That of
+/// a value that no guest register holds is 0.
+pub(super) fn object_register(address: &Address) -> Option<usize> {
+    let register = match *address {
+        Address::Direct(base) | Address::BaseOffset { base, .. } => base,
+        Address::BaseIndexScale { base, index, .. } => base.unwrap_or(index),
+        _ => return None,
+    };
+    Some(match guest_register(register) {
+        Some(Guest::Int(number)) if number < 32 => number,
+        _ => 0,
+    })
 }
 
 impl<M: Masm> Engine<'_, M> {
@@ -39,10 +44,7 @@ impl<M: Masm> Engine<'_, M> {
         if !positions.any(|position| self.deciding.contains(&(block, position))) {
             return None;
         }
-        let number = match guest_register(object_register(address)?) {
-            Some(Guest::Int(number)) if number < 32 => number,
-            _ => 0,
-        };
+        let number = object_register(address)?;
         (number != STACK_POINTER).then_some(Regs::DISTANCES_OFFSET + 8 * number as i32)
     }
 

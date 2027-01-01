@@ -4,8 +4,11 @@ use super::differential::{
     Random, a32_word, check, grow_block, interpret, profiles, randomize, start, thumb_bytes,
 };
 use super::env::{CODE, RAM_BASE, READ_ONLY, TestEnv};
+use crate::aarch32::execute::fp_controls::FpAccessContext;
 use crate::aarch32::jit::{RegionJit, RunExit};
+use crate::aarch32::system::cp15::Sctlr;
 use rax_core::guest::Aarch32Isa;
+use rax_model_arm::aarch32::profile::Aarch32CoreProfile;
 use rax_smir::abi::aarch32::region::A32JumpTable;
 
 const SELF: u32 = 0xeaff_fffe; // b .
@@ -334,6 +337,65 @@ fn a_mode_or_translation_change_selects_other_code() {
     env.event = None;
     assert_eq!(jit.run(&mut env, 30), RunExit::Budget);
     assert_eq!(jit.stats().compiled, 2);
+}
+
+/// Code holds only while the CPU has the same instructions and EL2 traps the
+/// same ones, although nothing else differs.
+#[test]
+fn a_change_of_the_admitted_instructions_selects_other_code() {
+    const SCTLR_CP15BEN: u32 = 1 << 5;
+    const SCTLR_SED: u32 = 1 << 8;
+    let mut start = TestEnv::with_profile(Aarch32CoreProfile::cortex_a32_v8a32());
+    start.cpu.cp15.sctlr = Sctlr::from_bits(start.cpu.cp15.sctlr.bits() | SCTLR_CP15BEN);
+    start.cpu.fp_access_context = Some(FpAccessContext {
+        have_el2: true,
+        el2_enabled: true,
+        ..start.cpu.fp_control_context()
+    });
+    let set_sctlr = |env: &mut TestEnv, bit: u32| {
+        env.cpu.cp15.sctlr = Sctlr::from_bits(env.cpu.cp15.sctlr.bits() ^ bit);
+    };
+    let trap_thread_registers = |env: &mut TestEnv, _| {
+        let access = env.cpu.fp_access_context.as_mut().expect("a context");
+        access.hstr = 1 << 13;
+    };
+    type Change<'a> = &'a dyn Fn(&mut TestEnv, u32);
+    let cases: [(&str, u32, Change, u32); 3] = [
+        ("setend le", 0xf101_0000, &set_sctlr, SCTLR_SED),
+        (
+            "mcr p15, 0, r0, c7, c10, 5",
+            0xee07_0fba,
+            &set_sctlr,
+            SCTLR_CP15BEN,
+        ),
+        (
+            "mrc p15, 0, r1, c13, c0, 3",
+            0xee1d_1f70,
+            &trap_thread_registers,
+            0,
+        ),
+    ];
+    for (form, word, change, bit) in cases {
+        let mut env = start.clone();
+        env.load_words(CODE, &[word, 0xe280_0001, 0xeaff_fffc]);
+        let mut jit = native(1);
+        assert_eq!(jit.run(&mut env, 30), RunExit::Budget, "{form}");
+        let compiled = jit.stats().native_instructions;
+        assert!(compiled > 20, "{form}: {:?}", jit.stats());
+        let mut changed = env.clone();
+        change(&mut changed, bit);
+        let mut expected = changed.clone();
+        assert_eq!(interpret(&mut expected, 30), RunExit::Stop, "{form}");
+        assert_eq!(jit.run(&mut changed, 30), RunExit::Stop, "{form}");
+        // The environment of the tests does not tell a trap to EL2 from an
+        // undefined instruction.
+        assert!(changed.event.take().is_some() && expected.event.take().is_some());
+        assert_eq!(changed.observe(), expected.observe(), "{form}");
+        // The first code is still there.
+        let regions = jit.stats().compiled;
+        assert_eq!(jit.run(&mut env, 30), RunExit::Budget, "{form}");
+        assert_eq!(jit.stats().compiled, regions, "{form}");
+    }
 }
 
 #[test]

@@ -449,6 +449,10 @@ pub struct GuestRegs {
     pub level_change_fn: u64,
     /// Highest value that native code can give `loop_limit`. Append-only.
     pub loop_end: u64,
+    /// Zero if nothing depends on the order in which the CPU reads, because no other
+    /// one of the guest runs at the same time. A repeated comparison then reads blocks
+    /// of elements. Append-only.
+    pub reads_in_order: u64,
     /// Values of the vector sequence in progress for which a host without AVX2
     /// has no register. They have no meaning at the end of an instruction.
     /// Append-only.
@@ -482,7 +486,7 @@ pub const X86_CHAIN_SLOT_SHIFT: u32 = 20;
 
 /// Native entry of a region in [`GuestRegs::chain_table`]. It is in the slot
 /// that [`x86_chain_slot`] assigns to its guest PC or in the one behind it.
-#[repr(C)]
+#[repr(C, align(64))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct X86ChainEntry {
     /// Value that `exit_pc` has for the guest PC of the entry.
@@ -497,6 +501,8 @@ pub struct X86ChainEntry {
     /// Host address to continue at under the convention of
     /// [`chain_link`](super::chain_link), from a region that keeps its frame.
     pub linked_address: u64,
+    /// The same from a region that also leaves the guest MXCSR in the host.
+    pub mxcsr_address: u64,
 }
 
 impl X86ChainEntry {
@@ -507,6 +513,7 @@ impl X86ChainEntry {
         host_address: 0,
         region_address: 0,
         linked_address: 0,
+        mxcsr_address: 0,
     };
 }
 
@@ -669,6 +676,7 @@ impl Default for GuestRegs {
             interrupt_enable_cpl: u64::MAX,
             level_change_fn: 0,
             loop_end: 0,
+            reads_in_order: 1,
             vector_spill: X86VectorSpill([[0; 2]; X86_VECTOR_SPILL_SLOTS]),
         }
     }

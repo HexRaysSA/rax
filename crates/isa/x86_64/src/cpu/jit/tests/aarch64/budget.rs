@@ -70,6 +70,8 @@ fn a_request_of_an_instruction_ends_its_region_at_the_next_edge() {
     let writes = attach_doorbell(&mut pair.native, DEVICE);
     pair.load(CODE, &PROGRAM);
     let cpu = &mut pair.native.cpu;
+    // A verified region ends in front of the store.
+    cpu.jit_host.verify = false;
     cpu.regs.rsi = DEVICE;
     let before = cpu.insn_count;
     for passes in 1..=3 {

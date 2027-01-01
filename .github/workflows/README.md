@@ -30,11 +30,11 @@ build sweep over many more ISAs via cross-compilation.
 | [`native-kvm-lapic-phase.yml`](native-kvm-lapic-phase.yml) | dispatch | Measures the native KVM timer count just before a one-shot LAPIC timer fires. |
 | [`capi-release.yml`](capi-release.yml) | `v*` tags, PR (engine, C API and packaging paths), dispatch | Five mandatory native SDKs plus seven experimental candidates (Windows ARM64, two native musl, four GNU/Linux cross targets executed under QEMU). Publishes validated tags after mandatory lanes pass; only fully tested candidate artifacts are included. |
 
-The all-target build, core test step and sanitizer workflow use one Cargo
+The all-target build, library, core test and sanitizer jobs use one Cargo
 build job to keep library and test compilation from peaking together. The
-core, address sanitizer and toolchain suites run tests serially because
+library, core, address sanitizer and toolchain suites run tests serially because
 simultaneous full-backing checkpoint captures can exhaust runner memory.
-Core tests, sanitizers and toolchain jobs have a six-hour limit including
+Library, core test, sanitizer and toolchain jobs have a six-hour limit including
 compilation. All-target builds have 150 minutes on macOS and 75 minutes
 on Linux.
 The library runs include ignored tests, except those named `measure_...`,
@@ -128,15 +128,19 @@ runner tests address spaces and supplied filesystems in `rax-user-core`, guest a
   the processor with its features. Runners with the same label differ in them, and
   tests of an instruction set extension skip themselves on a CPU without it.
 
-## macOS library validation
+## Library validation
 
-Both CI and Full suite call [macos-library.yml](macos-library.yml). On each
-macOS architecture, one job runs the most expensive VM checkpoint groups.
+Both CI and Full suite call [library.yml](library.yml), which tests the root
+package and every engine crate on the four native platforms. On each platform,
+one job runs the groups that take the most time: the VM checkpoint groups on
+macOS, and on Linux the `jit::tests::` modules of the instruction set crates,
+which compare native code with the interpreter.
 A second job excludes those same groups with libtest `--skip`, runs the
 remaining library tests and then the `smir_components` binary. Both jobs include ignored tests and run serially.
 Each job fails if it runs no test, and the first also fails if one of its groups
 matches none.
-The split keeps each job within the six-hour runner limit. The other integration
+The split keeps each job within the six-hour runner limit, which the library run
+on ARM64 Linux and Intel macOS exceeds. The other integration
 binaries retain their full selection in the calling workflow.
 
 ## Linux process validation

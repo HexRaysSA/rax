@@ -9,6 +9,8 @@ use super::differential::{Random, check};
 use super::env::{CODE, TestEnv};
 use super::vector::{BRAIN, HALF, SINGLE, fill, start};
 use crate::aarch32::jit::{RegionEnv, Step};
+#[cfg(target_arch = "aarch64")]
+use rax_core::extensions::aarch64::{self as extensions, Extensions};
 use rax_model_arm::aarch32::profile::Aarch32CoreProfile;
 use rax_model_arm::decoder::Decoder;
 
@@ -151,13 +153,13 @@ fn half_precision_operations_of_ordinary_numbers_need_no_helper() {
     let stats = check(&env, words.len() as u32, &|| "ordinary numbers".to_string());
     assert_eq!(stats.native_instructions, words.len() as u64);
     #[cfg(target_arch = "aarch64")]
-    let is_native = std::arch::is_aarch64_feature_detected!("fp16")
-        && std::arch::is_aarch64_feature_detected!("fcma")
-        && std::arch::is_aarch64_feature_detected!("bf16");
-    #[cfg(target_arch = "x86_64")]
-    let is_native =
-        std::arch::is_x86_feature_detected!("f16c") && std::arch::is_x86_feature_detected!("fma");
-    if is_native {
-        assert_eq!(stats.helpers, 0);
+    {
+        // The conversions to Brain numbers and their products.
+        const BRAIN_FLOATS: u32 = 5;
+        let has_brain_floats = extensions::host().contains(Extensions::BF16);
+        let helpers = if has_brain_floats { 0 } else { BRAIN_FLOATS };
+        assert_eq!(stats.helpers, u64::from(helpers));
     }
+    #[cfg(target_arch = "x86_64")]
+    assert_eq!(stats.helpers, 0);
 }

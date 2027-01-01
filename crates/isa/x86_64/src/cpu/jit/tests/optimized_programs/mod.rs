@@ -13,7 +13,7 @@
 //!
 //! `RAX_PROGRAM_SEED` and `RAX_PROGRAM_COUNT` replace the defaults.
 
-mod chains;
+pub(super) mod chains;
 mod fixtures;
 
 use std::collections::HashMap;
@@ -22,6 +22,7 @@ use super::super::JitRegion;
 use super::census::differential::{Random, differences, prepare};
 use super::census::machine::{Machine, Mode};
 use super::host::{compile_region, with_optimized_regions};
+use crate::cpu::X86_64Vcpu;
 use crate::flags::bits;
 use vm_memory::{Bytes, GuestAddress};
 
@@ -53,26 +54,30 @@ fn setting(name: &str, default: u64) -> u64 {
 }
 
 #[derive(Clone, Debug)]
-enum Item {
+pub(super) enum Item {
     Instruction(Vec<u8>),
     /// A conditional branch over the next instructions.
     Skip {
         condition: u8,
         instructions: usize,
     },
+    /// CALL of the code at this distance from the first item.
+    Call(i32),
 }
 
-struct Generator {
-    random: Random,
+pub(super) struct Generator {
+    pub(super) random: Random,
+    /// Encodings of the registers with data.
+    pub(super) registers: &'static [u8],
 }
 
 impl Generator {
-    fn below(&mut self, count: usize) -> usize {
+    pub(super) fn below(&mut self, count: usize) -> usize {
         ((self.random.next() >> 8) % count as u64) as usize
     }
 
     fn register(&mut self) -> u8 {
-        DATA_REGISTERS[self.below(DATA_REGISTERS.len())]
+        self.registers[self.below(self.registers.len())]
     }
 
     /// `opcode` with a register field and a register or memory operand.
@@ -179,11 +184,12 @@ impl Generator {
     }
 }
 
-/// A loop over `items`. The counter starts with the number of iterations.
-fn counted_loop(items: &[Item]) -> Vec<u8> {
+/// The code of `items`.
+pub(super) fn assemble(items: &[Item]) -> Vec<u8> {
     let size = |item: &Item| match item {
         Item::Instruction(bytes) => bytes.len(),
         Item::Skip { .. } => 2,
+        Item::Call(_) => 5,
     };
     let mut code = Vec::new();
     for (index, item) in items.iter().enumerate() {
@@ -195,10 +201,22 @@ fn counted_loop(items: &[Item]) -> Vec<u8> {
             } => {
                 let skipped = items[index + 1..].iter().take(*instructions);
                 let distance: usize = skipped.map(size).sum();
+                assert!(distance < 0x80, "the branch has a short form");
                 code.extend([0x70 | condition, distance as u8]);
+            }
+            Item::Call(target) => {
+                let distance = target - (code.len() as i32 + 5);
+                code.push(0xE8);
+                code.extend(distance.to_le_bytes());
             }
         }
     }
+    code
+}
+
+/// A loop over `items`. The counter starts with the number of iterations.
+pub(super) fn counted_loop(items: &[Item]) -> Vec<u8> {
+    let mut code = assemble(items);
     // DEC R15 and JNZ to the start.
     code.extend([0x49, 0xFF, 0xC8 | COUNTER & 7, 0x0F, 0x85]);
     let back = -(code.len() as i32 + 4);
@@ -217,25 +235,38 @@ fn compare(
     undefined: u64,
     random: &mut Random,
 ) -> Result<u64, String> {
-    let data = [(Mode::Long.data(), 0xA00)];
     let mut regions: HashMap<u64, Option<JitRegion>> = HashMap::new();
-    let mut in_regions = 0;
-    let mut executed = 0;
-    while native.cpu.regs.rip != end && executed < LIMIT {
-        let pc = native.cpu.regs.rip;
-        let before = native.cpu.insn_count;
+    let run = |cpu: &mut X86_64Vcpu| {
+        let pc = cpu.regs.rip;
         if !regions.contains_key(&pc) {
-            let cpu = &mut native.cpu;
             let region =
                 with_optimized_regions(|| cpu.jit_compile_region_with_options(true, true, None));
             regions.insert(pc, region.map_err(|error| format!("{error:?}"))?);
         }
         if let Some(Some(region)) = regions.get(&pc) {
             let iterations = 1 + random.next() % 4;
-            native
-                .cpu
-                .jit_run_region_native_with_budget(region, iterations);
+            cpu.jit_run_region_native_with_budget(region, iterations);
         }
+        Ok(())
+    };
+    compare_runs(native, direct, end, undefined, run)
+}
+
+/// The same where `run` executes native code from RIP on, if it can.
+pub(super) fn compare_runs(
+    native: &mut Machine,
+    direct: &mut Machine,
+    end: u64,
+    undefined: u64,
+    mut run: impl FnMut(&mut X86_64Vcpu) -> Result<(), String>,
+) -> Result<u64, String> {
+    let data = [(Mode::Long.data(), 0xA00)];
+    let mut in_regions = 0;
+    let mut executed = 0;
+    while native.cpu.regs.rip != end && executed < LIMIT {
+        let pc = native.cpu.regs.rip;
+        let before = native.cpu.insn_count;
+        run(&mut native.cpu)?;
         let retired = native.cpu.insn_count - before;
         in_regions += retired;
         executed += retired.max(1);
@@ -601,7 +632,8 @@ impl Program {
 }
 
 /// Run the loops that `generate` returns in native code and in the interpreter.
-fn compare_loops(name: &str, generate: fn(&mut Generator) -> Vec<Item>) {
+/// `registers` have the data.
+fn compare_loops(name: &str, registers: &'static [u8], generate: fn(&mut Generator) -> Vec<Item>) {
     let seed = setting("RAX_PROGRAM_SEED", SEED);
     let count = setting("RAX_PROGRAM_COUNT", PROGRAMS);
     let mut in_regions = 0;
@@ -609,6 +641,7 @@ fn compare_loops(name: &str, generate: fn(&mut Generator) -> Vec<Item>) {
     for index in 0..count {
         let mut generator = Generator {
             random: Random(seed.wrapping_add(index).wrapping_mul(0x9E37_79B9)),
+            registers,
         };
         let slot = index % PROGRAMS_PER_MACHINE;
         if slot == 0 {
@@ -644,7 +677,7 @@ fn compare_loops(name: &str, generate: fn(&mut Generator) -> Vec<Item>) {
 
 #[test]
 fn optimized_loops_match_the_interpreter() {
-    compare_loops("optimized loops", Generator::items);
+    compare_loops("optimized loops", &DATA_REGISTERS, Generator::items);
 }
 
 /// The lowerer recognizes the operations that the lifter makes of one instruction.

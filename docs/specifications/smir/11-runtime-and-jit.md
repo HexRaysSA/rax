@@ -95,6 +95,7 @@ page_change_pc
 page_loop
 retirement_limit
 distances
+pass_on_monitor_fn
 ```
 
 The vector array stores V0-V31 as two `u64` words each. New fields are appended
@@ -122,10 +123,15 @@ and `user_write_tlb_ptr` are the TLBs of `LDTR` and `STTR`.
 other instruction, in the middle of a block of AArch64 guest code with the
 semantics of the interpreter. Both take the guest PC and the number of
 instructions of the block before it, work on the complete register file in
-`state`, and return 0 if native code has to leave at `pc`. `jump_table_ptr`
-points to the entries of other regions that a linked region branches to, and
-`typed_link` records the last such branch that set PSTATE.BTYPE; see
-[linked regions](12-cross-target-lowering.md#61-linked-regions).
+`state`, and return 0 if native code has to leave at `pc` and 1 if it continues
+behind the instruction. `access_callout_fn` takes
+`(state, guest_pc, completed, addr, bytes, access)`, where `access` has the
+`ACCESS_*` flags. With `ACCESS_RETRIES` or `ACCESS_REPEATABLE`, it can also return
+`ACCESS_REPEATS`. It has then only [provided the page](12-cross-target-lowering.md#5-aarch64-guest-to-x86-64-host)
+or the monitor of the host, and native code executes the instruction again.
+`jump_table_ptr` points to the entries of other regions that a linked region
+branches to, and `typed_link` records the last such branch that set PSTATE.BTYPE;
+see [linked regions](12-cross-target-lowering.md#61-linked-regions).
 
 The runtime of AArch64 guests uses the fields from `pauth_results_ptr` to
 `exclusive_monitor_ptr`, and a null pointer turns
@@ -135,7 +141,11 @@ authentication. Native code uses those that were recorded with the number in
 `exclusive_monitor_ptr` points to the `A64ExclusiveMonitor` of the CPU, with the
 address and the size of the last inline load-exclusive. It has its value too in a
 CPU without peers. Code for other CPUs uses the monitor of an AArch64 host and
-counts the store-exclusives that failed in a row. `vectors_live` is not 0 while the host registers hold the V
+counts the store-exclusives that failed in a row. Code for an x86-64 host has an
+`A64FrameMonitor` in its frame instead. `pass_on_monitor_fn` takes `(ctx, monitor)`, arms the
+monitor of the memory system in its place, and returns 0 if the location has changed since
+the load-exclusive. A runtime without this function gets a call of `load_excl_fn`.
+`vectors_live` is not 0 while the host registers hold the V
 registers, FPCR and FPSR of the guest, so that callbacks transfer them too.
 
 `page_loop` has the translations of a [loop with two copies](09-optimization.md#14-loops-with-translations-from-in-front-of-them)
@@ -196,12 +206,12 @@ Guest RSP is not loaded into host RSP. The block runs on the host stack.
 
 A region that ends at a branch, a call or a return can leave through `rax_smir_chain` (`crates/smir/src/runtime/x86_64/chain.rs`) instead of returning. That routine looks for `exit_pc` in the table at `GuestRegs::chain_table`. If the table has an entry, it jumps to the host code of the region that starts there, and the guest registers and flags stay in their host registers. It returns to the trampoline if there is no entry, if `retired_count` has reached `chain_limit`, or if the word at `chain_stop` is not zero.
 
-- An entry holds the guest PC, the host address, the address of the region for the registers that belong to it, and the address for a region that keeps the frame of the trampoline. A guest PC has two slots, `x86_chain_slot(pc)` and the next one. The table of an x86 CPU has 4097 entries.
+- An entry (`X86ChainEntry`, 64 bytes) holds the guest PC, the host address, the address of the region for the registers that belong to it, and two addresses for a region that keeps the frame of the trampoline: `linked_address`, and `mxcsr_address` for one that also leaves the guest MXCSR in the host. A guest PC has two slots, `x86_chain_slot(pc)` and the next one. The table of an x86 CPU has 4097 entries.
 - An exit that resumes at an instruction the native code has refused returns to the trampoline. The region at that address would refuse it again.
 - A region with a [vector frame](10-lowering-and-codegen.md#11-memory-helper-mode) loads and stores its vector registers itself and has an ordinary entry. The entry of another region with vector registers points to the routine for its registers: `rax_smir_chain_xmm16`, `rax_smir_chain_ymm16`, or `rax_smir_chain_zmm_k16` and `rax_smir_chain_zmm_k64` for ZMM0 to ZMM31 and 16 or 64 bits of each opmask. They load the registers and MXCSR, call the region and store them. x87 code works on `GuestRegs`, so its regions have ordinary entries, and the owner of the table loads the x87 state before a chain that can reach one.
 - The owner of the table has to clear it when a translation, the mode or the code of a page changes. The x86 CPU keeps eight tables for different address spaces, modes and privilege levels, with the source pages of all entries. It translates the pages again after a flush of the TLB, and compares the code after a serializing instruction. A store to a page with compiled code sets the word at `chain_stop`.
 
-A region that counts its instructions, and whose vector registers are in `GuestRegs` at its exits, looks for the next region itself. The lowerer calls this a link ([`jit/chain.rs`](../../../crates/smir/x86_64/src/lower/jit/chain.rs)). The region contains one sequence for each kind of link that it uses, and all of its exits, near `JMP` instructions, direct `CALL` instructions and `RET` instructions of that kind jump to it. A direct `CALL` and a `RET` need 64-bit or flat 32-bit operands for this. The sequence accesses the guest stack through the inline TLB or the memory helper, changes the guest RSP, counts the completed instructions and jumps to the `linked_address` of the entry. In a region that lends four registers, a `CALL`, a `RET` and a `JMP` through memory access their word themselves if its page is in the inline TLB, and the sequence only does the rest. A refused access and a target that raises #GP leave the region at the instruction, with the state in front of it.
+A region that counts its instructions, and whose vector registers are in `GuestRegs` at its exits, looks for the next region itself. The lowerer calls this a link ([`jit/chain.rs`](../../../crates/smir/x86_64/src/lower/jit/chain.rs)). The region contains one sequence for each kind of link that it uses, and all of its exits, near `JMP`, `CALL` and `RET` instructions of that kind jump to it. A `CALL` and a `RET` need 64-bit or flat 32-bit operands for this. The target of a `CALL` can be a constant, a register or a word in memory. The sequence accesses the guest stack through the inline TLB or the memory helper, changes the guest RSP, counts the completed instructions and jumps to the `linked_address` of the entry. In a region that lends four registers, a `CALL`, a `RET` and a `JMP` through memory access their word themselves if its page is in the inline TLB, and the sequence only does the rest. A refused access and a target that raises #GP leave the region at the instruction, with the state in front of it.
 
 A loop goes on while `retired_count` is below `loop_limit`. [`GuestRegs::permit_loops`](../../../crates/smir/src/abi/x86_64/registers.rs) sets the end of all loops of a run, `loop_end`, and a first limit that is at most `X86_LOOP_SLICE` = 4096 instructions ahead of the count. An edge that reaches the limit looks at the word at `exit_request_ptr` and moves the limit on, up to `loop_end`, or leaves the region ([section 20 of the optimizations](09-optimization.md#20-one-subtraction-for-a-loop-edge-of-x86-64-regions-on-x86-64-hosts)). The runtime MUST call `permit_loops` before it enters a region with loops. The x86 CPU permits 65536 instructions up to the last transfer of a chain and 262144 up to the last iteration of a loop, or the exact number that the caller has asked for.
 
@@ -210,6 +220,8 @@ A loop goes on while `retired_count` is below `loop_limit`. [`GuestRegs::permit_
 - The word can have a recipe instead: the kind and the width of the instruction that has set the flags, with its operands at `[RBP+104]` and `[RBP+112]`. The bit that is always set in the result of LAHF is clear in a recipe. Code that reads the word calls `rax_smir_chain_settle` first, whose address is at `[RBP+120]` ([`settle.rs`](../../../crates/smir/src/runtime/x86_64/settle.rs)). The routine replaces a recipe with the flags and changes no register.
 - Each entry of such a region has a second one 20 bytes behind it, which `linked_address` points to. The bytes in between create the frame and store the flags for the trampoline.
 - The `linked_address` of all other entries is `rax_smir_chain_unlink`. It restores the flags, removes the frame and jumps to `host_address`.
+- The host has its own MXCSR at `linked_address`. A region that has loaded the guest MXCSR for its vector instructions leaves it in the host and jumps to `mxcsr_address` instead. If the next region uses MXCSR as well, this is an entry that does not load it. Otherwise it is `rax_smir_chain_release_mxcsr`, which stores the guest value in `GuestRegs`, restores that of the host and continues at `linked_address`. The runtime, a helper and a return to the trampoline therefore always find the MXCSR of the host.
+- A region can [keep some of R8 to R15 in `GuestRegs`](10-lowering-and-codegen.md#11-memory-helper-mode). Its entries store them there, and its exits and links load them, so this is no part of the convention.
 - A `CALL` of the first instruction of its own region stays in the region if the page of the stack has an entry in the inline TLB ([`jit/local_call.rs`](../../../crates/smir/x86_64/src/lower/jit/local_call.rs)). It stores the return address, counts and checks `chain_limit` and `chain_stop` like a link, and jumps to the block. A `RET` of this region compares its target with up to four addresses behind such calls first. Everything else goes to the link behind this code. The region needs four host registers that it does not use for the guest.
 
 The word at `source_checks` is not zero if the CPU has to compare the code of its regions with the memory behind the next serializing instruction. A region that contains such an instruction ends there then.
@@ -242,7 +254,7 @@ Guest SP/X18/X28/X30 restrictions are part of the identity-map contract and must
 
 - non-AArch64 Unix: RW `mmap`, copy, `mprotect` RX;
 - Linux/AArch64: RW `mmap`, copy, `mprotect` RX, `__clear_cache`;
-- macOS/AArch64: `MAP_JIT`, `pthread_jit_write_protect_np`, copy, write-protect, `sys_icache_invalidate`.
+- macOS/AArch64: `MAP_JIT`, `pthread_jit_write_protect_np`, copy, write-protect, `sys_icache_invalidate`. A thread MUST give up its processor once between the first `MAP_JIT` mapping of a process and the first change of the write protection ([`map_jit.rs`](../../../crates/smir/src/runtime/executable_memory/map_jit.rs)).
 
 This is the W^X / MAP_JIT boundary.
 

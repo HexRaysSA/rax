@@ -51,16 +51,16 @@ const ABOVE: u64 = 0x5A5A_0005_5A5A_0000;
 
 /// How an instruction forms its addresses.
 #[derive(Clone, Copy, Debug)]
-struct Addressing {
-    name: &'static str,
-    mode: Mode,
+pub(super) struct Addressing {
+    pub name: &'static str,
+    pub mode: Mode,
     /// 32-bit code of a 64-bit kernel.
     is_compatible: bool,
-    prefixes: &'static [u8],
+    pub prefixes: &'static [u8],
     /// Width of the index registers and the count.
-    bits: u32,
+    pub bits: u32,
     /// Bases of DS or FS, and of ES, without those of an operand that wraps.
-    bases: [u64; 2],
+    pub bases: [u64; 2],
 }
 
 const fn addressing(
@@ -81,7 +81,7 @@ const fn addressing(
     }
 }
 
-const ADDRESSINGS: [Addressing; 9] = {
+pub(super) const ADDRESSINGS: [Addressing; 9] = {
     use Mode::{Long, Protected32, Real16};
     const FLAT: [u64; 2] = [0; 2];
     const PAGED_BASES: [u64; 2] = [PAGED - 0x340, PAGED - 0x100];
@@ -123,20 +123,29 @@ const ADDRESSINGS: [Addressing; 9] = {
 };
 
 impl Addressing {
-    fn is_64_bit(self) -> bool {
+    pub fn is_64_bit(self) -> bool {
         self.mode == Mode::Long && !self.is_compatible
     }
 
-    fn has_paging(self) -> bool {
+    pub fn has_paging(self) -> bool {
         self.mode == Mode::Long
     }
 
     /// Linear address of the pages with the operands.
-    fn operands(self) -> u64 {
+    pub fn operands(self) -> u64 {
         if self.has_paging() { PAGED } else { UNPAGED }
     }
 
-    fn window(self) -> (u64, usize) {
+    /// Physical address of the byte at `offset` from [`Addressing::operands`] on.
+    pub fn physical(self, offset: u64) -> u64 {
+        if self.has_paging() {
+            PAGES[(offset >> 12) as usize] & !0xFFF | offset & 0xFFF
+        } else {
+            UNPAGED.wrapping_add(offset)
+        }
+    }
+
+    pub fn window(self) -> (u64, usize) {
         if self.has_paging() {
             PAGED_WINDOW
         } else {
@@ -144,17 +153,17 @@ impl Addressing {
         }
     }
 
-    fn mask(self) -> u64 {
+    pub fn mask(self) -> u64 {
         u64::MAX >> (64 - self.bits)
     }
 
     /// Value of an index register or a count whose upper bits do not matter.
-    fn register(self, value: u64) -> u64 {
+    pub fn register(self, value: u64) -> u64 {
         value & self.mask() | ABOVE & !self.mask() & self.register_mask()
     }
 
     /// Bits that the instructions in front of the string can move.
-    fn register_mask(self) -> u64 {
+    pub fn register_mask(self) -> u64 {
         if self.is_64_bit() {
             u64::MAX
         } else {
@@ -187,13 +196,21 @@ impl Addressing {
         code
     }
 
-    /// A machine in front of the program that has already run often enough.
-    fn machine(self, string: Move) -> Machine {
-        let code = self.program(string);
+    /// First address of a program.
+    pub fn program_start(self) -> u64 {
+        match self.mode {
+            Mode::Real16 => 0x4000,
+            _ if self.has_paging() => PROGRAM,
+            _ => 0x10_0000,
+        }
+    }
+
+    /// A machine in front of the program `code`.
+    pub fn machine(self, code: &[u8]) -> Machine {
         let mut machine;
         if self.has_paging() {
             machine = kernel_machine();
-            write(&machine, PROGRAM, &code);
+            write(&machine, PROGRAM, code);
             write(&machine, KERNEL, &[0xF4]);
             let directory = PAGE_DIRECTORY + 8 * (PAGED >> 21);
             write(&machine, directory, &(PAGE_TABLE | USER).to_le_bytes());
@@ -220,13 +237,13 @@ impl Addressing {
             cpu.regs.rip = PROGRAM;
         } else {
             machine = Machine::new(self.mode);
-            machine.load(&code);
+            machine.load(code);
         }
         self.set_bases(&mut machine, self.bases);
         machine
     }
 
-    fn set_bases(self, machine: &mut Machine, [source, destination]: [u64; 2]) {
+    pub fn set_bases(self, machine: &mut Machine, [source, destination]: [u64; 2]) {
         let sregs = &mut machine.cpu.sregs;
         let place = |segment: &mut rax_state::x86_64::Segment, base| {
             segment.base = base;
@@ -300,14 +317,9 @@ fn place(
         let linear = addressing.operands() + lowest + first;
         addressing.register(linear.wrapping_sub(base))
     };
-    let code = machine.mode.is_16_bit().then_some(0x4000);
     let cpu = &mut machine.cpu;
     let regs = &mut cpu.regs;
-    regs.rip = code.unwrap_or(if addressing.has_paging() {
-        PROGRAM
-    } else {
-        0x10_0000
-    });
+    regs.rip = addressing.program_start();
     regs.rax = passes;
     regs.rbx = index(operands.source, operands.bases[0]);
     regs.rdx = index(operands.destination, operands.bases[1]);
@@ -324,7 +336,7 @@ fn place(
 }
 
 /// Restore what the last run and a fault at its end have changed.
-fn leave_kernel(machine: &mut Machine, program: &Machine) {
+pub(super) fn leave_kernel(machine: &mut Machine, program: &Machine) {
     machine.cpu.sregs = program.cpu.sregs.clone();
     machine.cpu.regs = program.cpu.regs.clone();
     machine.cpu.lazy_flags = Default::default();
@@ -351,7 +363,8 @@ struct Comparison {
 impl Comparison {
     fn new(addressing: Addressing, string: Move, bases: [u64; 2]) -> Self {
         const WARM_UP: u64 = 1000;
-        let [program, mut native, direct] = [(); 3].map(|()| addressing.machine(string));
+        let code = addressing.program(string);
+        let [program, mut native, direct] = [(); 3].map(|()| addressing.machine(&code));
         // An empty string, because one with elements can be anywhere with other
         // bases than those of the addressing.
         let operands = Operands {
@@ -477,7 +490,7 @@ fn repeated_strings_have_the_results_of_their_elements() {
 
 /// Instructions that the interpreter has completed for native code. On x86-64
 /// hosts, native code ends in front of them and the run loop counts them.
-fn interpreter_calls(machine: &Machine) -> u64 {
+pub(super) fn interpreter_calls(machine: &Machine) -> u64 {
     #[cfg(target_arch = "aarch64")]
     return machine.cpu.jit_host.interpreter_calls;
     #[cfg(target_arch = "x86_64")]
@@ -668,7 +681,7 @@ fn measure_repeated_strings() {
                         is_down,
                         bases: addressing.bases,
                     };
-                    let mut machine = addressing.machine(string);
+                    let mut machine = addressing.machine(&addressing.program(string));
                     let mut run = |passes| {
                         place(&mut machine, addressing, string, operands, passes);
                         let start = std::time::Instant::now();

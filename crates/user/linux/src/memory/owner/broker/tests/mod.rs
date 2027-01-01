@@ -17,6 +17,7 @@ use rax_user_core::mm::{
     AddressSpace, Backing, BytesSource, EXTENT, Mapping, MmError, PAGE_SIZE, Perms, SharedObject,
     SpaceConfig,
 };
+use rax_user_core::test_support::fork::isolated;
 
 const BASE: u64 = 0x1_0000;
 const SOURCE: u64 = BASE + 0x4_0000;
@@ -370,6 +371,10 @@ fn native_owned_access_checks_windows_threads_and_weak_endpoint_lifetime() {
         );
         spawn(peer, lease, NAME, "peer").wait();
     });
+    // The order in which the workers leave shows only without copies of their sockets.
+    if isolated(NAME) {
+        return;
+    }
     let lease = Arc::new(ProcessLease::new().unwrap());
     let (mut broker, client, root) = Broker::new(
         lease.clone(),
@@ -487,6 +492,9 @@ fn native_client_operations_keep_faults_bounds_sources_and_owner_lifetimes() {
             Ok(())
         }).unwrap();
     });
+    if isolated(NAME) {
+        return;
+    }
     let lease = Arc::new(ProcessLease::new().unwrap());
     let initial = space();
     let (mut broker, client, root) = Broker::new(

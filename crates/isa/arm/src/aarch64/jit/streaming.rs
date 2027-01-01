@@ -21,6 +21,7 @@ use super::sve_vectors::{Cleared, cleared_registers, tile_operation};
 use super::system::{NATIVE_FPSR, aarch32_flags_field, byte_field, load, logic, store};
 use super::*;
 use crate::aarch64::cpu::AArch64Cpu;
+use crate::aarch64::execute::math::FPCR_NEP;
 use crate::aarch64::execute::sme::STREAMING_CHANGE_FPSR;
 use rax_model_arm::common::fp_access::is_streaming_instruction;
 use rax_smir::abi::aarch64::Aarch64GuestRegs;
@@ -154,6 +155,10 @@ fn mode_change(
     let was_streaming = cpu.is_streaming();
     let is_streaming = streaming.unwrap_or(was_streaming);
     let changes = is_streaming != was_streaming;
+    if changes && cpu.fpcr & FPCR_NEP != 0 {
+        // Native code computes with NEP in one of the modes only.
+        return None;
+    }
     let bit = if is_streaming { STREAMING } else { 0 };
 
     let mut operations = Vec::new();
@@ -267,10 +272,14 @@ impl AArch64Cpu {
             // The region continues here if it ends with the instruction.
             registers.pc = pc.wrapping_add(4);
             let value = registers.x.get((word & 31) as usize);
+            let fpcr = self.guest_fpcr(registers.fpcr);
             if self.write_streaming_control(word, value.copied().unwrap_or(0)) {
                 if with_fp {
                     registers.v.fill(0);
                     registers.fpsr = u64::from(self.fpsr);
+                    // Only one of the modes hides NEP.
+                    self.fpcr = fpcr;
+                    registers.fpcr = self.native_fpcr();
                 } else {
                     self.v.fill(0);
                 }

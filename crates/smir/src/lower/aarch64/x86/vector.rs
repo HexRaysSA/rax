@@ -232,6 +232,11 @@ impl RegionEmitter<'_> {
         let start = self.state;
         let id = self.insn.record as u64;
         let pin = self.page_pin(block.id);
+        let recent = if pin.is_none() && forwarded.is_none() {
+            self.recent_page_of(block)
+        } else {
+            None
+        };
         let registers = &mut self.vectors.registers;
         let site = X86VectorSite {
             live_flags: FlagSet(live_out),
@@ -240,6 +245,7 @@ impl RegionEmitter<'_> {
             // is known any more.
             kept: std::mem::take(&mut registers.kept),
             pin,
+            recent,
             id,
         };
         let code = self.asm.lowerer.lower_x86_vector_instruction(ops, site)?;

@@ -1,23 +1,31 @@
-//! Copies of extension registers in V16-V31.
+//! Copies of extension registers in V8-V31.
 //!
-//! The register file in memory is always current, since [`Emitter::result`]
-//! stores a result at once. A copy saves the load that would follow. The
-//! [`CopyState`] tracks which copies are valid.
+//! [`Emitter::result`] keeps a result in such a register alone. The
+//! [`CopyState`] tracks which copies are valid and which of them the register
+//! file in memory does not have yet. Everything that leaves the main path, calls
+//! the runtime or uses the register file itself stores those first.
 //!
 //! An operation reads its operands from the registers that
-//! [`Emitter::operand`] names and leaves its result in one of V0-V7, or in
-//! the register that [`Emitter::update`] names if it also reads the old
-//! value.
+//! [`Emitter::operand`] names. It leaves its result in one of V0-V7, in the
+//! register that [`Emitter::destination`] names, or in the one that
+//! [`Emitter::update`] names if it also reads the old value.
 
-use super::asm::{Reg, Transfer};
-use super::{Emitter, VECTOR};
-use crate::lower::cross::arm::aarch32::region::copies::{Access, View};
-use crate::lower::cross::arm::aarch32::region::copy_state::{CopyState, Fill, ServiceFills};
+use super::asm::{Pair, Reg, Transfer};
+use super::{Emitter, Stub, VECTOR};
+use crate::lower::cross::arm::aarch32::region::copies::{Access, HostCopies, View};
+use crate::lower::cross::arm::aarch32::region::copy_state::{
+    Arrival, CopyState, Fill, ServiceFills, Store, Transition,
+};
 use crate::lower::cross::arm::aarch32::region::emit::Label;
 
 /// The first host register for copies, and their number.
-const FIRST: Reg = 16;
-pub(super) const COUNT: usize = 16;
+const FIRST: Reg = 8;
+const COUNT: usize = 24;
+
+pub(super) const HOST: HostCopies = HostCopies {
+    slots: COUNT,
+    delays_stores: true,
+};
 
 pub(super) type Copies = CopyState<COUNT>;
 
@@ -29,6 +37,12 @@ fn register(slot: usize) -> Reg {
     FIRST + slot as Reg
 }
 
+/// The slot of a host register for copies.
+fn slot_of(register: Reg) -> Option<usize> {
+    let slot = usize::from(register.wrapping_sub(FIRST));
+    (slot < COUNT).then_some(slot)
+}
+
 /// The load and the store of a register.
 fn transfers(view: View) -> (Transfer, Transfer) {
     match view.words {
@@ -38,9 +52,26 @@ fn transfers(view: View) -> (Transfer, Transfer) {
     }
 }
 
+/// The load and the store of two registers like `view`.
+pub(super) fn pairs_of(view: View) -> (Pair, Pair) {
+    match view.words {
+        1 => (Pair::LdpS, Pair::StpS),
+        2 => (Pair::LdpD, Pair::StpD),
+        _ => (Pair::LdpQ, Pair::StpQ),
+    }
+}
+
 /// The field that selects an element of `1 << size` bytes.
 fn element(size: u8, index: u8) -> u32 {
     (u32::from(index) << 1 | 1) << size << 16
+}
+
+/// ZIP1 of the lower halves of two registers with `words` words together.
+fn join_halves(words: u8, vd: Reg, vn: Reg, vm: Reg) -> u32 {
+    const ZIP1_2S: u32 = 0x0e80_3800;
+    const ZIP1_2D: u32 = 0x4ec0_3800;
+    let base = if words == 2 { ZIP1_2S } else { ZIP1_2D };
+    base | u32::from(vm) << 16 | u32::from(vn) << 5 | u32::from(vd)
 }
 
 impl Emitter {
@@ -60,12 +91,7 @@ impl Emitter {
         self.copies.note_read(view);
         let slot = match self.copies.holding(view) {
             Some(slot) => slot,
-            None => {
-                let slot = self.copies.allocate(view);
-                self.fetch(register(slot), view);
-                self.copies.loaded(slot, view);
-                slot
-            }
+            None => self.load_copy(view),
         };
         self.copies.hold(slot);
         register(slot)
@@ -111,7 +137,10 @@ impl Emitter {
                 slot
             }
             None => {
-                let slot = self.copies.allocate(view);
+                if let Some(larger) = self.copies.holding(view) {
+                    self.copies.hold(larger);
+                }
+                let slot = self.allocate(view);
                 self.load_operand(register(slot), view);
                 self.copies.loaded(slot, view);
                 slot
@@ -121,48 +150,84 @@ impl Emitter {
         register(slot)
     }
 
-    /// Stores the result of an instruction, whose upper bits are zero.
+    /// The host register for the result of an instruction that is a single host
+    /// instruction, so that an operand can be in the same register.
+    /// [`Self::result`] has to follow.
+    pub(super) fn destination(&mut self, view: View) -> Reg {
+        let stores = self.copies.make_room(view);
+        self.store_copies(&stores);
+        let (slot, store) = self.copies.place_result(view, None);
+        self.store_copies(store.as_slice());
+        register(slot)
+    }
+
+    /// The host registers for the results of a load of two registers. Nothing
+    /// has to follow, because no code comes between this and the load.
+    pub(super) fn loaded_pair(&mut self, first: View, second: View) -> (Reg, Reg) {
+        let vt = self.destination(first);
+        self.result(vt, first);
+        let (slot, store) = self
+            .copies
+            .place_second_result(second, usize::from(vt - FIRST));
+        self.store_copies(store.as_slice());
+        self.result(register(slot), second);
+        (vt, register(slot))
+    }
+
+    /// Keeps the result of an instruction, whose upper bits are zero.
     pub(super) fn result(&mut self, vt: Reg, view: View) {
         self.finish_result(vt, view, true);
     }
 
-    /// Stores a result whose bits above the view are undefined.
+    /// Keeps a result whose bits above the view are undefined.
     pub(super) fn result_with_garbage(&mut self, vt: Reg, view: View) {
         self.finish_result(vt, view, false);
     }
 
     fn finish_result(&mut self, vt: Reg, view: View, is_extended: bool) {
-        let (_, store) = transfers(view);
-        self.store_view(store, vt, view);
-        let updated = usize::from(vt.wrapping_sub(FIRST));
-        let updated = (updated < COUNT).then_some(updated);
-        let slot = self.copies.place_result(view, updated);
+        let stores = self.copies.make_room(view);
+        self.store_copies(&stores);
+        let (slot, store) = self.copies.place_result(view, slot_of(vt));
+        self.store_copies(store.as_slice());
         if register(slot) != vt {
             self.move_register(MOVE_Q, register(slot), vt);
         }
-        self.copies.finish_result(slot, view, is_extended);
+        self.copies.finish_result(slot, view, is_extended, true);
     }
 
-    /// Stores one or two words from a core register.
+    /// Writes one or two words from a core register.
     pub(super) fn result_from_core(&mut self, rt: Reg, view: View) {
         const FMOV_S: u32 = 0x1e27_0000;
         const FMOV_D: u32 = 0x9e67_0000;
-        let (store, copy) = if view.words == 1 {
-            (Transfer::Str, FMOV_S)
-        } else {
-            (Transfer::StrX, FMOV_D)
-        };
-        self.store_view(store, rt, view);
-        let slot = self.copies.place_result(view, None);
-        self.asm
-            .word(copy | u32::from(rt) << 5 | u32::from(register(slot)));
-        self.copies.finish_result(slot, view, true);
+        let copy = if view.words == 1 { FMOV_S } else { FMOV_D };
+        let vd = self.destination(view);
+        self.asm.word(copy | u32::from(rt) << 5 | u32::from(vd));
+        self.result(vd, view);
+    }
+
+    /// Prepares a write of `view` in memory only. [`Self::written`] has to
+    /// follow.
+    pub(super) fn begin_write(&mut self, view: View) {
+        let stores = self.copies.make_room(view);
+        self.store_copies(&stores);
     }
 
     /// Ends the copies that share a word with `view`, which the code has
     /// written in memory only.
     pub(super) fn written(&mut self, view: View) {
         self.copies.written(view);
+    }
+
+    /// Has the register file in memory show `view`, which the code reads there.
+    pub(super) fn settle(&mut self, view: View) {
+        let stores = self.copies.settle(view);
+        self.store_copies(&stores);
+    }
+
+    /// Has the register file in memory show the values of all registers.
+    pub(super) fn settle_all(&mut self) {
+        let stores = self.copies.settle_all();
+        self.store_copies(&stores);
     }
 
     /// Copies `1 << size` bytes at a byte offset of the register file to a
@@ -193,34 +258,36 @@ impl Emitter {
 
     /// Copies two words to a 64-bit core register.
     pub(super) fn doubleword_to_core(&mut self, rt: Reg, view: View) {
-        const FMOV_X: u32 = 0x9e66_0000;
+        const UMOV_X: u32 = 0x4e00_3c00;
         self.copies.note_read(view);
-        if let Some(slot) = self.copies.holding(view) {
+        if let Some((slot, larger)) = self.copies.containing(view) {
             self.copies.touch(slot);
-            self.asm
-                .word(FMOV_X | u32::from(register(slot)) << 5 | u32::from(rt));
+            let position = (view.first - larger.first) / view.words;
+            self.asm.word(
+                UMOV_X | element(3, position) | u32::from(register(slot)) << 5 | u32::from(rt),
+            );
             return;
         }
-        self.store_view(Transfer::LdrX, rt, view);
+        self.settle(view);
+        self.transfer_view(Transfer::LdrX, rt, view);
     }
 
     /// Writes `1 << size` bytes at a byte offset of the register file from a
-    /// core register, and into the copies of the register that has them.
+    /// core register: into the copies of the register that has them, or into
+    /// memory.
     pub(super) fn element_from_core(&mut self, rt: Reg, byte: u8, size: u8) {
         const INS: u32 = 0x4e00_1c00;
-        let store = match size {
-            0 => Transfer::Strb,
-            1 => Transfer::Strh,
-            _ => Transfer::Str,
-        };
-        self.asm.transfer(store, rt, VECTOR, u32::from(byte));
-        let word = View::word_at(byte);
-        for slot in 0..COUNT {
-            let Some(copy) = self
-                .copies
-                .get(slot)
-                .filter(|copy| copy.view.contains(word))
-            else {
+        let slots = self.copies.update(View::word_at(byte));
+        if slots.is_empty() {
+            let store = match size {
+                0 => Transfer::Strb,
+                1 => Transfer::Strh,
+                _ => Transfer::Str,
+            };
+            self.asm.transfer(store, rt, VECTOR, u32::from(byte));
+        }
+        for slot in slots {
+            let Some(copy) = self.copies.get(slot) else {
                 continue;
             };
             let position = (byte - copy.view.first * 4) >> size;
@@ -228,6 +295,20 @@ impl Emitter {
                 INS | element(size, position) | u32::from(rt) << 5 | u32::from(register(slot)),
             );
         }
+    }
+
+    /// Makes a copy of a register that has none.
+    fn load_copy(&mut self, view: View) -> usize {
+        let slot = self.allocate(view);
+        self.fetch(register(slot), view);
+        self.copies.loaded(slot, view);
+        slot
+    }
+
+    fn allocate(&mut self, view: View) -> usize {
+        let (slot, store) = self.copies.allocate(view);
+        self.store_copies(store.as_slice());
+        slot
     }
 
     /// Loads a register that has no copy of its own.
@@ -241,12 +322,23 @@ impl Emitter {
             self.duplicate_scalar(vt, register(slot), size, position);
             return;
         }
+        if let Some((lower, upper)) = view.halves()
+            && let Some(lower) = self.copies.holding(lower)
+            && let Some(upper) = self.copies.holding(upper)
+        {
+            self.copies.touch(lower);
+            self.copies.touch(upper);
+            let word = join_halves(view.words, vt, register(lower), register(upper));
+            self.asm.word(word);
+            return;
+        }
+        self.settle(view);
         let (load, _) = transfers(view);
-        self.store_view(load, vt, view);
+        self.transfer_view(load, vt, view);
     }
 
     /// A transfer between a register and the place of `view` in memory.
-    fn store_view(&mut self, op: Transfer, rt: Reg, view: View) {
+    fn transfer_view(&mut self, op: Transfer, rt: Reg, view: View) {
         self.asm
             .transfer_near(op, rt, VECTOR, u32::from(view.first) * 4);
     }
@@ -263,21 +355,119 @@ impl Emitter {
             .word(DUP | element(size, index) | u32::from(vn) << 5 | u32::from(vd));
     }
 
-    /// Ends all copies, because the code has called the runtime.
+    /// Ends all copies, because the code has called the runtime. Everything has
+    /// been [settled](Self::settle_all) before.
     pub(super) fn lose_copies(&mut self) {
         self.copies.lose_all();
     }
 
-    /// Emits the loads that a jump to `label` needs before it.
-    pub(super) fn provide_copies(&mut self, label: Label) {
-        let fills = self.copies.provide(label);
-        self.fill(&fills);
+    /// The label for a jump to `label` from here. The code that it needs comes
+    /// before it.
+    pub(super) fn provide_copies(&mut self, label: Label) -> Label {
+        if self.copies.is_undecided(label) {
+            let jump = self.asm.new_label();
+            self.copies.note_jump(label, jump);
+            return jump;
+        }
+        self.provide_copies_for_all(label);
+        label
+    }
+
+    /// Like [`Self::provide_copies`] for a jump that depends on a condition.
+    /// Unless it is likely, the code that it needs is on its own way.
+    pub(super) fn provide_copies_aside(&mut self, label: Label) -> Label {
+        if self.copies.is_undecided(label) || self.copies.is_likely(label) {
+            return self.provide_copies(label);
+        }
+        let transition = self.copies.provide_aside(label);
+        if transition.is_empty() {
+            return label;
+        }
+        self.detour(label, transition)
+    }
+
+    /// Emits what jumps from here to `label` need before them. They go straight
+    /// to the label.
+    pub(super) fn provide_copies_for_all(&mut self, label: Label) {
+        let transition = self.copies.provide(label);
+        self.change_copies(&transition);
+    }
+
+    /// The label for jumps from here to `label`, the code of which has no
+    /// copies.
+    pub(super) fn provide_no_copies(&mut self, label: Label) -> Label {
+        self.copies.provide_nothing(label);
+        let stores = self.copies.ahead();
+        if stores.is_empty() {
+            return label;
+        }
+        self.detour(label, stores.into())
+    }
+
+    /// A label for out-of-line code that changes the copies and goes on at
+    /// `target`.
+    pub(super) fn detour(&mut self, target: Label, transition: Transition) -> Label {
+        let entry = self.asm.new_label();
+        self.push_stub(Stub::Jump {
+            entry,
+            target,
+            transition,
+        });
+        entry
     }
 
     /// Starts the code at `label`, which has not been bound yet.
     pub(super) fn arrive_at_label(&mut self, label: Label, falls_through: bool) {
-        let fills = self.copies.arrive(label, falls_through);
-        self.fill(&fills);
+        let Arrival {
+            transition,
+            here,
+            detours,
+        } = self.copies.arrive(label, falls_through);
+        self.change_copies(&transition);
+        for jump in here {
+            self.asm.bind(jump);
+        }
+        for (entry, stores) in detours {
+            self.push_stub(Stub::Jump {
+                entry,
+                target: label,
+                transition: stores.into(),
+            });
+        }
+    }
+
+    pub(super) fn change_copies(&mut self, transition: &Transition) {
+        self.store_copies(&transition.stores);
+        self.fill(&transition.fills);
+    }
+
+    /// Stores copies in the register file, neighbors as a pair. Changes no
+    /// other register.
+    pub(super) fn store_copies(&mut self, stores: &[Store]) {
+        let mut stores = stores.to_vec();
+        stores.sort_by_key(|store| store.view.first);
+        let mut rest = &stores[..];
+        while let [first, following @ ..] = rest {
+            rest = following;
+            let view = first.view;
+            let offset = u32::from(view.first) * 4;
+            let is_neighbor = |second: &Store| {
+                second.view.words == view.words && second.view.first == view.first + view.words
+            };
+            // The offset of a pair is a multiple of the size.
+            if view.first % view.words == 0
+                && let [second, others @ ..] = following
+                && is_neighbor(second)
+            {
+                rest = others;
+                let (_, store) = pairs_of(view);
+                let (first, second) = (register(first.slot), register(second.slot));
+                self.asm.pair(store, first, second, VECTOR, offset as i32);
+                continue;
+            }
+            let (_, store) = transfers(view);
+            self.transfer_view(store, register(first.slot), view);
+        }
     }
 
     fn fill(&mut self, fills: &[Fill]) {
@@ -286,7 +476,7 @@ impl Emitter {
                 Some(source) => self.move_register(MOVE_Q, register(fill.slot), register(source)),
                 None => {
                     let (load, _) = transfers(fill.view);
-                    self.store_view(load, register(fill.slot), fill.view);
+                    self.transfer_view(load, register(fill.slot), fill.view);
                 }
             }
         }
@@ -329,10 +519,16 @@ mod tests {
             (0x5e00_0400 | element(3, 1) | 20 << 5 | 1, 0x5e18_0681),
             // umov w5, v31.b[9]
             (0x0e00_3c00 | element(0, 9) | 31 << 5 | 5, 0x0e13_3fe5),
+            // umov x5, v31.d[1]
+            (0x4e00_3c00 | element(3, 1) | 31 << 5 | 5, 0x4e18_3fe5),
             // smov w5, v31.h[2]
             (0x0e00_2c00 | element(1, 2) | 31 << 5 | 5, 0x0e0a_2fe5),
             // mov v17.s[1], w9
             (0x4e00_1c00 | element(2, 1) | 9 << 5 | 17, 0x4e0c_1d31),
+            // zip1 v1.2s, v20.2s, v31.2s
+            (join_halves(2, 1, 20, 31), 0x0e9f_3a81),
+            // zip1 v1.2d, v20.2d, v31.2d
+            (join_halves(4, 1, 20, 31), 0x4edf_3a81),
         ] {
             assert_eq!(word, expected, "{word:#010x}");
         }

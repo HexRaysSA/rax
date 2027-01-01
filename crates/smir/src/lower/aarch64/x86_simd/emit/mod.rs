@@ -650,8 +650,16 @@ impl Emitter<'_> {
                 .get(index)
                 .map_or(0, |register| u32::from(*register) << shift)
         };
-        self.lowerer
-            .emit(word | u32::from(d) | field(0, 5) | field(1, 16) | field(2, 10));
+        let word = word | u32::from(d) | field(0, 5) | field(1, 16) | field(2, 10);
+        let replacements = self.lowerer.x86_simd.settings.features.replacements;
+        let Some(code) = replacements.code(word) else {
+            self.lowerer.emit(word);
+            return;
+        };
+        // Some of them are constants.
+        for word in code {
+            self.lowerer.code.emit_u32(word);
+        }
     }
 
     fn move_register(&mut self, file: File, d: u8, n: u8) -> Result<(), LowerError> {

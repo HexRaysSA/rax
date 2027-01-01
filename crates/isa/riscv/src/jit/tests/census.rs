@@ -144,24 +144,14 @@ pub(super) fn host_has_form(raw: u32) -> bool {
     matches!(raw & 0x7f, 0x43 | 0x47 | 0x4b | 0x4f | 0x53) || host_has_all_extensions()
 }
 
-/// Whether generated code can use every extension it has a form for. Without them,
-/// or with `RAX_JIT_HOST_BASELINE` set, it calls helpers for vector and AES
-/// instructions.
+/// Whether generated code has a form for every instruction. An x86-64 host without
+/// SSE4.2 calls helpers for vector and AES instructions. Other extensions of it, and
+/// all those of an AArch64 host, have replacements.
 pub(super) fn host_has_all_extensions() -> bool {
-    if std::env::var_os("RAX_JIT_HOST_BASELINE").is_some() {
-        return false;
-    }
     #[cfg(target_arch = "x86_64")]
     {
-        std::arch::is_x86_feature_detected!("avx2")
-            && std::arch::is_x86_feature_detected!("fma")
-            && std::arch::is_x86_feature_detected!("bmi1")
-            && std::arch::is_x86_feature_detected!("bmi2")
-            && std::arch::is_x86_feature_detected!("lzcnt")
-            && std::arch::is_x86_feature_detected!("popcnt")
-            && std::arch::is_x86_feature_detected!("aes")
-            && std::arch::is_x86_feature_detected!("pclmulqdq")
-            && std::arch::is_x86_feature_detected!("f16c")
+        use rax_core::extensions::x86_64::{Extensions, host};
+        host().contains(Extensions::SSSE3 | Extensions::SSE41 | Extensions::SSE42)
     }
     #[cfg(not(target_arch = "x86_64"))]
     {

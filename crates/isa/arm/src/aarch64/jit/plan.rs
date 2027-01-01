@@ -7,15 +7,16 @@
 
 use std::sync::OnceLock;
 
-use super::levels::{changes_level, level_change};
+use super::levels::{changes_level, is_breakpoint, level_change};
 use super::streaming::{changes_streaming_mode, streaming_code};
 use super::sve_vectors::{has_wide_form, wide_operations};
 use super::words::{
-    is_branch, is_interpreted_system, is_scalable, is_synchronization_barrier,
-    is_unprivileged_pair, leaves_stream, lifted_word, sets_branch_type,
+    converts_scalable_halves, is_branch, is_interpreted_system, is_scalable,
+    is_synchronization_barrier, is_unprivileged_pair, leaves_stream, lifted_word, sets_branch_type,
 };
 use super::*;
-use rax_model_arm::common::fp_access::is_streaming_instruction;
+use crate::aarch64::execute::math::FPCR_AHP;
+use rax_model_arm::common::fp_access::{FpAccessRequirements, is_streaming_instruction};
 use rax_smir::ir::ops::{ArmRuntimeOp, OpKind, SmirOp};
 use rax_smir::ir::types::{Address, ArchReg, ArmReg, OpId, OpWidth, SourceArch, SrcOperand, VReg};
 use rax_smir::lift::arm::aarch64::Aarch64Lifter;
@@ -204,6 +205,8 @@ pub(super) struct Planner<'a> {
     /// Whether accesses through SP check its alignment.
     sp_checked: bool,
     allow_memory: bool,
+    /// The registers for floating point and vectors that instructions may access.
+    mode: JitModeTag,
 }
 
 impl<'a> Planner<'a> {
@@ -217,7 +220,8 @@ impl<'a> Planner<'a> {
             context: LiftContext::new(SourceArch::Aarch64),
             branch_types: cpu.config.features.contains(ArmFeatures::BTI),
             sp_checked: cpu.sp_alignment_enabled(),
-            allow_memory: cpu.execution.mem || std::env::var_os("RAX_JIT_NO_MEM").is_none(),
+            allow_memory: cpu.jit_regions_access_memory(),
+            mode: cpu.jit_mode_tag(),
         }
     }
 
@@ -259,8 +263,11 @@ impl<'a> Planner<'a> {
         let is_undefined = is_streaming_instruction(raw)
             && (is_wide || !features.contains(ArmFeatures::SME))
             || is_wide && is_scalable(raw) && !has_wide_form(raw, features);
+        let mut fp_access = FpAccessRequirements::default();
+        fp_access.observe(raw);
         if leaves_stream(word)
             || is_undefined
+            || !self.mode.permits(fp_access)
             || self.cpu.forbids_while_streaming(raw)
             || self.cpu.check_instruction_entry(raw).is_err()
         {
@@ -322,6 +329,9 @@ impl<'a> Planner<'a> {
 
     /// Native code for `raw`. `word` is the word to lift in its place.
     fn plan_native(&mut self, pc: u64, raw: u32, word: u32) -> Option<PlannedInstruction> {
+        if self.cpu.follows_half_controls(raw) {
+            return self.plan_execution(pc, raw);
+        }
         let mut planned = self.plan_operations(pc, raw, word)?;
         let is_exact = !self.cpu.follows_alternate_controls(raw)
             || self.cpu.has_exact_alternates(raw, &planned.ops);
@@ -338,7 +348,7 @@ impl<'a> Planner<'a> {
     /// [`Self::plan_native`], without a regard to FIZ, AH and NEP in FPCR where
     /// the operations of `raw` do not follow them.
     fn plan_operations(&mut self, pc: u64, raw: u32, word: u32) -> Option<PlannedInstruction> {
-        use super::host::{general_access, host_instruction};
+        use super::host::{general_access, host_instruction, signed_ordered_load};
         use super::ordered::ordered_transfer;
         use super::pairs::compare_and_swap_pair;
         use super::pauth_results::authenticated_load;
@@ -367,6 +377,11 @@ impl<'a> Planner<'a> {
         };
         // The other CPUs of a cluster have to complete its TLBI and IC operations.
         if self.cpu.is_smp() && is_synchronization_barrier(raw) {
+            return self.plan_execution(pc, raw);
+        }
+        // Native code follows FPCR.AHP. On AArch64, it looks at it itself.
+        let has_other_halves = cfg!(target_arch = "x86_64") && self.cpu.fpcr & FPCR_AHP != 0;
+        if has_other_halves && converts_scalable_halves(raw) {
             return self.plan_execution(pc, raw);
         }
         let accesses = |kind: &OpKind| kind.reads_memory() || kind.writes_memory();
@@ -471,8 +486,10 @@ impl<'a> Planner<'a> {
             })
             .or_else(|| {
                 let has_transfers = features.contains(ArmFeatures::RCPC3);
-                has_transfers.then(|| ordered_transfer(raw, || self.context.alloc_vreg()))?
-            });
+                has_transfers
+                    .then(|| ordered_transfer(raw, features, || self.context.alloc_vreg()))?
+            })
+            .or_else(|| signed_ordered_load(raw));
         if let Some(kinds) = operations {
             return if self.allow_memory || !kinds.iter().any(accesses) {
                 Some(native(kinds))
@@ -608,7 +625,8 @@ impl<'a> Planner<'a> {
     }
 
     /// Whether a branch that sets PSTATE.BTYPE to `branch_type` may lead to
-    /// `target`. If not, the interpreter takes the Branch Target Exception.
+    /// `target` inside the region, which clears the type. If not, the CPU takes the
+    /// Branch Target Exception or executes an instruction that needs the type.
     pub(super) fn may_land(&self, target: u64, branch_type: u8) -> bool {
         const BRANCH_TYPE: u64 = 0b11 << 10;
         if branch_type == 0 {
@@ -617,11 +635,13 @@ impl<'a> Planner<'a> {
         let Some((_, guarded)) = self.cpu.jit_code_page(target & !0xfff) else {
             return false;
         };
+        let Some(word) = self.cpu.jit_peek_word(target) else {
+            return false;
+        };
         let pstate = self.cpu.pstate_bits() & !BRANCH_TYPE | u64::from(branch_type) << 10;
         let environment = self.cpu.pauth_environment();
-        let word = self.cpu.jit_peek_word(target);
-        !guarded
-            || word.is_some_and(|word| environment.check_entry(word, pstate, Some(true)).is_ok())
+        !is_breakpoint(word)
+            && (!guarded || environment.check_entry(word, pstate, Some(true)).is_ok())
     }
 
     pub(super) fn store_branch_type(&self, branch_type: u8) -> OpKind {

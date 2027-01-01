@@ -1,6 +1,6 @@
 //! Translation of guest code into native regions.
 
-use rax_memory::ordering::HostOrdering;
+use rax_memory::ordering::{HostOrdering, host_supports_lrcpc};
 use rax_smir::abi::aarch64::x86_guest::mxcsr_all_masked;
 #[cfg(test)]
 use rax_smir::ir::{SmirFunction, ops::OpKind, types::BlockId};
@@ -8,7 +8,9 @@ use rax_smir::lift::x86_64::X86LiftMode;
 use rax_smir::lower::aarch64::{ResolvedTsoStrategy, X86A64RegionOptions, lower_x86_region};
 #[cfg(test)]
 use rax_smir::lower::aarch64::{X86A64InstructionClass, X86A64RegionCode};
+use rax_smir::optimize::moving_objects::accesses_through;
 use rax_smir::runtime::ExecMem;
+use rax_smir::runtime::page_changes::ComparedPages;
 
 use super::super::JitRegion;
 use super::super::compile::JIT_LIFT_WINDOW;
@@ -113,6 +115,9 @@ impl X86_64Vcpu {
         else {
             return Ok(None);
         };
+        let moving = self.jit_take_moving_registers(entry);
+        let to_moving_objects = accesses_through(&graph.function, &moving);
+        self.jit_host.scattered.add(to_moving_objects);
         let options = X86A64RegionOptions {
             exits: graph.exits,
             callouts: graph.callouts,
@@ -128,6 +133,8 @@ impl X86_64Vcpu {
             jump_cache: true,
             exact_fp: !mxcsr_all_masked(self.mxcsr),
             expects_distances: self.jit_host.distances.are_used(),
+            recent_pages: true,
+            scattered: self.jit_host.scattered.known(),
         };
         let decoder = Decoder::new(self, window.entry, window.bytes);
         let decode = |guest_pc| decoder.address(guest_pc);
@@ -177,6 +184,7 @@ impl X86_64Vcpu {
             }),
             #[cfg(test)]
             profile: profile(&graph.function, options.exits.into_values(), &code),
+            compared_pages: ComparedPages::new(code.compared_pages, code.instructions.len() as u64),
             _helper_ops: code.helper_ops,
             _decoded_calls: decoded_calls,
         }))
@@ -186,11 +194,13 @@ impl X86_64Vcpu {
     /// contains, and the extensions and registers of the CPU. CR3 uses the bits
     /// in between.
     pub(in crate::cpu) fn jit_policy_tag(&self) -> u64 {
-        // The hardware orders accesses of the thread without different code.
+        // If the hardware orders the accesses of the thread, only the comparisons of
+        // strings have different code.
         let ordering = match self.mmu.host_ordering() {
-            HostOrdering::Relaxed | HostOrdering::HardwareTso => 0,
+            HostOrdering::Relaxed => 0,
             HostOrdering::AcquireRelease => 1,
             HostOrdering::Barriers => 2,
+            HostOrdering::HardwareTso => 3,
         };
         (u64::from(self.jit_mem) << 2)
             | (u64::from(self.jit_call) << 3)
@@ -203,8 +213,12 @@ impl X86_64Vcpu {
         match self.mmu.host_ordering() {
             HostOrdering::Relaxed => ResolvedTsoStrategy::Relaxed,
             HostOrdering::HardwareTso => ResolvedTsoStrategy::HardwareAppleTso,
-            HostOrdering::AcquireRelease => ResolvedTsoStrategy::SoftwareLrcpc,
-            HostOrdering::Barriers => ResolvedTsoStrategy::SoftwareDmb,
+            HostOrdering::AcquireRelease if host_supports_lrcpc() => {
+                ResolvedTsoStrategy::SoftwareLrcpc
+            }
+            HostOrdering::AcquireRelease | HostOrdering::Barriers => {
+                ResolvedTsoStrategy::SoftwareDmb
+            }
         }
     }
 

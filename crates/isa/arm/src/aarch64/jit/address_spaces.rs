@@ -300,8 +300,18 @@ impl Aarch64JitState {
         self.spaces.half(Half::of(va)).code.insert(va);
     }
 
+    /// What selects the lower half of the address space: `TTBR0` and the ASID.
+    pub(super) fn current_address_space(&self) -> (u64, u16) {
+        let AddressSpaceId { ttbr0, asid } = self.spaces.current;
+        (ttbr0, asid)
+    }
+
     /// Forget every translation of every address space.
     pub(in crate::aarch64) fn forget_translations(&mut self) {
+        self.compat_notes.end_translations();
+        if self.has_unreported_stores {
+            self.compat_notes.note_changed_code();
+        }
         self.forget_tlb_entries();
         self.forget_code_checks();
         let spaces = &mut self.spaces;
@@ -318,6 +328,7 @@ impl Aarch64JitState {
 
     /// Forget the pointers to pages, but not which mappings the code has.
     pub(super) fn forget_tlb_entries(&mut self) {
+        self.compat_notes.note_stale_pointers();
         self.fast_tlb.invalidate_all();
         for space in self.spaces.all_set_aside() {
             space.tlb.clear();
@@ -356,6 +367,7 @@ impl Aarch64JitState {
     /// Send the stores to every page through the slow path once more. It finds
     /// those to compiled code and to reserved addresses.
     pub(crate) fn forget_stores(&mut self) {
+        self.compat_notes.note_stale_stores();
         self.fast_tlb.invalidate_writes();
         for space in self.spaces.all_set_aside() {
             space.tlb.clear_writes();
@@ -471,6 +483,7 @@ impl Aarch64JitState {
 
     /// Forget the translations of `asid` that are not global.
     fn forget_address_space(&mut self, asid: u16) {
+        self.compat_notes.end_address_space(asid);
         if self.spaces.current.asid == asid {
             self.forget_half(Half::Lower);
             let upper = self.spaces.half(Half::Upper);
@@ -488,6 +501,7 @@ impl Aarch64JitState {
 
     /// Forget the translation of `address` for `asid`, or for all of them.
     fn forget_page(&mut self, address: u64, asid: Option<u16>) {
+        self.compat_notes.end_page(address);
         self.forget_monitored_address();
         let half = Half::of(address);
         let current = self.spaces.current.asid;
@@ -571,6 +585,13 @@ impl AArch64Cpu {
     pub fn invalidate_jit_fast_tlb(&mut self) {
         self.jit_count(|stats| stats.tlb_flushes += 1);
         self.jit.forget_translations();
+        self.jit.spaces.current = self.address_space_id(self.mmu.config());
+    }
+
+    /// Start again with the translation controls of the CPU, whatever they were before.
+    pub(in crate::aarch64) fn jit_restart_address_spaces(&mut self) {
+        self.jit.forget_translations();
+        self.jit.spaces.regime = self.translation_regime();
         self.jit.spaces.current = self.address_space_id(self.mmu.config());
     }
 

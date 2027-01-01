@@ -329,6 +329,10 @@ impl X86_64Vcpu {
         if reused.is_none() && (hot == 1 || hot >= threshold) {
             reused = self.jit_match_translation(key, allow_call);
         }
+        #[cfg(target_arch = "aarch64")]
+        if reused.is_none() {
+            self.jit_note_arrival();
+        }
         if hot < threshold && reused.is_none() {
             return;
         }

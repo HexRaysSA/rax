@@ -160,6 +160,7 @@ impl AArch64Cpu {
         self.pc_ring[self.pc_ring_idx] = self.pc;
         self.pc_ring_idx = (self.pc_ring_idx + 1) % self.pc_ring.len();
 
+        let (address, branch_type) = (self.pc, self.btype);
         match self.execute_instruction(true) {
             Ok(CpuExit::Undefined(instruction)) => {
                 let error = ArmError::UndefinedInstruction(instruction);
@@ -169,7 +170,7 @@ impl AArch64Cpu {
                     self.deliver_fault(error)
                 }
             }
-            Ok(exit) => self.enter_called_level(exit),
+            Ok(exit) => self.enter_called_level(exit, address, branch_type),
             Err(err) if fault_exit => Err(err),
             Err(err) => self.deliver_fault(err),
         }
@@ -275,11 +276,14 @@ impl AArch64Cpu {
 
         match err {
             ArmError::ArchitecturalException { ec, iss, target_el } => {
+                // IL has no meaning for an illegal state and for a breakpoint and is
+                // 1 for them.
+                let is_long = self.aarch32.is_none()
+                    || self.last_instruction_size == 4
+                    || matches!(ec, 0x0e | 0x30);
                 let syndrome = SyndromeRegister {
                     value: (u64::from(ec) << 26)
-                        | (u64::from(
-                            self.aarch32.is_none() || ec == 0x0e || self.last_instruction_size == 4,
-                        ) << 25)
+                        | (u64::from(is_long) << 25)
                         | u64::from(iss & 0x1ffffff),
                 };
                 if let Some(el) = target_el {
@@ -313,7 +317,12 @@ impl AArch64Cpu {
                 let fsc = fsc_for_fault(info.fault_type, level);
                 let target = self.abort_target_el(&info);
                 let from_lower = self.current_el < target;
-                let syndrome = if info.access == AccessType::InstructionFetch {
+                let enters_aarch32 = self.record_aarch32_abort(target, &info, level)?;
+                let is_fetch = info.access == AccessType::InstructionFetch;
+                let is_misaligned = info.fault_type == MemoryFaultType::Alignment;
+                let syndrome = if is_fetch && is_misaligned && !enters_aarch32 {
+                    SyndromeRegister::pc_alignment()
+                } else if is_fetch {
                     SyndromeRegister::instruction_abort(from_lower, fsc, false)
                 } else {
                     SyndromeRegister::data_abort(
@@ -334,29 +343,23 @@ impl AArch64Cpu {
                         0,     // set
                     )
                 };
-                if !self.record_aarch32_abort(target, &info, level)? {
+                if !enters_aarch32 {
                     self.sysregs.bank_mut(target).far = info.address;
                 }
                 self.take_exception(target, ExceptionType::Synchronous, syndrome)?;
                 Ok(CpuExit::Continue)
             }
+            // IL is 1 for EC 0x00, also after a 16-bit instruction
+            // (`AArch64.ExceptionClass`).
             ArmError::UndefinedInstruction(_) | ArmError::InvalidExceptionLevel(_) => {
-                let mut syndrome = SyndromeRegister::unknown();
-                if self.aarch32.is_some() && self.last_instruction_size == 2 {
-                    syndrome.value &= !(1 << 25);
-                }
-                self.enter_sync_exception(syndrome, None)?;
+                self.enter_sync_exception(SyndromeRegister::unknown(), None)?;
                 Ok(CpuExit::Continue)
             }
             ArmError::Unimplemented(what) => {
                 // Trap-on-unknown: report it once at debug level, then let
                 // the guest's undef handler decide.
                 tracing::debug!(what, pc = format!("{:#x}", self.pc), "UNDEF injection");
-                let mut syndrome = SyndromeRegister::unknown();
-                if self.aarch32.is_some() && self.last_instruction_size == 2 {
-                    syndrome.value &= !(1 << 25);
-                }
-                self.enter_sync_exception(syndrome, None)?;
+                self.enter_sync_exception(SyndromeRegister::unknown(), None)?;
                 Ok(CpuExit::Continue)
             }
             other => Err(other),

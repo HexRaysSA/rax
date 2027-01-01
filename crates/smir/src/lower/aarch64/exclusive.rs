@@ -76,15 +76,20 @@ impl Aarch64Lowerer {
             .flat_map(|field| field.registers(access.host))
             .collect();
         let start = self.code.position();
-        let (table, interpreted) = if self.host_monitor && !access.stores() {
-            let table = Aarch64GuestRegs::WRITE_TLB_PTR_OFFSET;
-            (table, interpreted.repeatable_at(start))
+        let table = if self.host_monitor {
+            Aarch64GuestRegs::WRITE_TLB_PTR_OFFSET
         } else {
-            (Self::host_access_table(access), interpreted)
+            Self::host_access_table(access)
         };
         let address = &access.address;
         let mut probe =
             self.emit_fast_tlb_probe_in(guest_pc, table, address, &operands, bytes, true)?;
+        let interpreted = match (self.host_monitor, access.stores()) {
+            (false, _) => interpreted.retried_at(start, &probe),
+            (true, false) => interpreted.repeatable_at(start),
+            // The runtime loses the monitor of the host.
+            (true, true) => interpreted,
+        };
         if !access.stores() {
             self.emit_exclusive_load(access.host, base, bytes, &mut probe)?;
         } else {
@@ -342,7 +347,10 @@ impl Aarch64Lowerer {
         let (sources, extra) = self.emit_exclusive_sources(host, bytes, avoid, probe)?;
         let size = bytes.trailing_zeros();
         let release = u32::from(is_ordered(host));
-        self.emit_cas(value, sources[0], probe.host_addr(), size, 0, release);
+        const CAS: u32 = 0x08a0_7c00;
+        let registers =
+            u32::from(value) << 16 | u32::from(probe.host_addr()) << 5 | u32::from(sources[0]);
+        self.emit_atomic_word(CAS | size << 30 | release << 15 | registers)?;
         self.release_scratches(&extra);
         self.emit_logic_reg_n(value, value, expected, 0b10, false, OpWidth::W64)
     }

@@ -868,6 +868,6 @@ fn mode32_instructions_behind_random_prefixes_match_the_interpreter_without_avx(
 
 #[cfg(target_arch = "aarch64")]
 #[test]
-fn mode64_random_operands_match_the_interpreter_without_afp() {
+fn mode64_random_operands_match_the_interpreter_on_armv8() {
     sweep(Mode::Long, Change::Registers, Some(REDUCED));
 }

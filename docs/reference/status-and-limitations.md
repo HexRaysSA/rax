@@ -113,7 +113,7 @@ TOML has profile selectors for AArch64, AArch32, Cortex-M, and Cortex-R. Only `a
 
 ### Required Arm qualifications
 
-- AArch64 Linux success does not imply AArch32 Linux success. The 32-bit shell result applies to the checked-in Armv6 image under `guests/linux/armv6/`.
+- AArch64 Linux success does not imply AArch32 Linux success. The 32-bit shell result applies to the checked-in Armv6 image under `guests/linux/armv6/`. The 32-bit programs of its root file system also run below the bundled AArch64 kernel, at EL0 in AArch32 state.
 - A selector such as `v9_4` is a configuration value, not proof of complete Armv9.4-A/SME2 system conformance.
 - QEMU or native EL0 user-mode comparisons do not exercise all privileged state, exception levels, MMU behavior, interrupts, or devices.
 - SVE/SVE2 implementation breadth must be stated with the tested vector lengths, operations, predicates, exception behavior, and reference.

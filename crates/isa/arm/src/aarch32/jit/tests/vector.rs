@@ -8,6 +8,8 @@
 use super::differential::{Random, check, interpret, randomize};
 use super::env::{CODE, TestEnv};
 use crate::aarch32::jit::{RegionEnv, Step};
+#[cfg(target_arch = "aarch64")]
+use rax_core::extensions::aarch64::{self as extensions, Extensions};
 use rax_core::guest::Aarch32Isa;
 use rax_model_arm::aarch32::profile::Aarch32CoreProfile;
 use rax_model_arm::decoder::{Decoder, Mnemonic};
@@ -261,9 +263,7 @@ fn composed_integer_operations_match_the_interpreter() {
                 format!("case {case}: {word:#010x} {mnemonic:?}")
             });
             assert!(stats.native_instructions > 0, "{word:#010x} {mnemonic:?}");
-            if host_has_extensions() {
-                assert_eq!(stats.helpers, 0, "{word:#010x} {mnemonic:?}");
-            }
+            assert_eq!(stats.helpers, 0, "{word:#010x} {mnemonic:?}");
         }
     }
 }
@@ -292,27 +292,13 @@ fn cryptographic_operations_match_the_interpreter() {
         (Mnemonic::VMULL_P64, 0xf2a0_4e02),
     ];
     let is_native = |mnemonic| match mnemonic {
-        Mnemonic::AESE | Mnemonic::AESD | Mnemonic::AESMC | Mnemonic::AESIMC => {
-            #[cfg(target_arch = "aarch64")]
-            let has_aes = std::arch::is_aarch64_feature_detected!("aes");
-            #[cfg(not(target_arch = "aarch64"))]
-            let has_aes = std::arch::is_x86_feature_detected!("aes");
-            has_aes
-        }
-        Mnemonic::VMULL_P64 => {
-            #[cfg(target_arch = "aarch64")]
-            let has_product = std::arch::is_aarch64_feature_detected!("pmull");
-            #[cfg(not(target_arch = "aarch64"))]
-            let has_product = std::arch::is_x86_feature_detected!("pclmulqdq");
-            has_product
-        }
-        _ => {
-            #[cfg(target_arch = "aarch64")]
-            let has_hashes = std::arch::is_aarch64_feature_detected!("sha2");
-            #[cfg(not(target_arch = "aarch64"))]
-            let has_hashes = true;
-            has_hashes
-        }
+        #[cfg(target_arch = "aarch64")]
+        Mnemonic::SHA1C
+        | Mnemonic::SHA1P
+        | Mnemonic::SHA1M
+        | Mnemonic::SHA256H
+        | Mnemonic::SHA256H2 => extensions::host().contains(Extensions::SHA2),
+        _ => true,
     };
     let profile = Aarch32CoreProfile::cortex_a32_v8a32();
     for (mnemonic, word) in words {
@@ -431,21 +417,13 @@ fn check_words(seed: u64, words: &[(Mnemonic, u32)], is_native: bool) {
 
 #[test]
 fn integer_products_match_the_interpreter() {
-    #[cfg(target_arch = "aarch64")]
-    let is_native = std::arch::is_aarch64_feature_detected!("rdm")
-        && std::arch::is_aarch64_feature_detected!("dotprod")
-        && std::arch::is_aarch64_feature_detected!("i8mm");
-    #[cfg(not(target_arch = "aarch64"))]
-    let is_native = true;
-    check_words(0x0d07_95ed, &integer_products(), is_native);
+    check_words(0x0d07_95ed, &integer_products(), true);
 }
 
 #[test]
 fn floating_products_match_the_interpreter() {
     #[cfg(target_arch = "aarch64")]
-    let is_native = std::arch::is_aarch64_feature_detected!("fp16")
-        && std::arch::is_aarch64_feature_detected!("fcma")
-        && std::arch::is_aarch64_feature_detected!("bf16");
+    let is_native = extensions::host().contains(Extensions::FP16 | Extensions::BF16);
     // On an x86-64 host, the runtime takes the special numbers and the other
     // rounding modes.
     #[cfg(not(target_arch = "aarch64"))]
@@ -525,14 +503,7 @@ fn estimates_and_unusual_conversions_of_ordinary_numbers_need_no_helper() {
     env.load_words(CODE, &words);
     let stats = check(&env, words.len() as u32, &|| "ordinary numbers".to_string());
     assert_eq!(stats.native_instructions, words.len() as u64);
-    #[cfg(target_arch = "aarch64")]
-    let is_native = std::arch::is_aarch64_feature_detected!("fhm")
-        && std::arch::is_aarch64_feature_detected!("fcma");
-    #[cfg(target_arch = "x86_64")]
-    let is_native = std::arch::is_x86_feature_detected!("f16c") && host_has_extensions();
-    if is_native {
-        assert_eq!(stats.helpers, 0);
-    }
+    assert_eq!(stats.helpers, 0);
 }
 
 #[test]
@@ -588,15 +559,6 @@ fn a_conversion_by_the_runtime_ends_the_advanced_simd_mode() {
         assert_eq!(env.cpu.vfp.dregs[2], 2 * SUBNORMAL_DOUBLE);
         assert_eq!(env.cpu.vfp.dregs[9] as u32, 6);
     }
-}
-
-/// Whether the host has the optional instructions that region code uses.
-fn host_has_extensions() -> bool {
-    #[cfg(target_arch = "x86_64")]
-    return std::arch::is_x86_feature_detected!("avx2")
-        && std::arch::is_x86_feature_detected!("fma");
-    #[cfg(not(target_arch = "x86_64"))]
-    true
 }
 
 /// FPSCR.FZ.
@@ -750,9 +712,7 @@ fn check_ordinary_numbers(profile: Aarch32CoreProfile, modes: u32) {
     env.load_words(CODE, &words);
     let stats = check(&env, words.len() as u32, &|| "ordinary numbers".to_string());
     assert_eq!(stats.native_instructions, words.len() as u64);
-    if host_has_extensions() {
-        assert_eq!(stats.helpers, 0);
-    }
+    assert_eq!(stats.helpers, 0);
 }
 
 #[test]

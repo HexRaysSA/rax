@@ -2,7 +2,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use rax_memory::ordering::HostOrdering;
+use rax_memory::ordering::{HostOrdering, host_supports_lrcpc};
 use rax_state::x86_64::Registers;
 use vm_memory::{Bytes, GuestAddress};
 
@@ -52,16 +52,24 @@ fn native_code_orders_accesses_only_if_software_has_to() {
             "{ordering:?}"
         );
     }
-    let code = host_code(&LOAD_AND_STORE, HostOrdering::AcquireRelease);
-    assert!(code.iter().any(|word| is_ldapr_w(*word)));
-    assert!(code.iter().any(|word| is_stlr_w(*word)));
-    let code = host_code(&LOAD_AND_STORE, HostOrdering::Barriers);
-    assert!(code.iter().filter(|word| is_dmb(**word)).count() >= 2);
-    assert!(
-        !code
-            .iter()
-            .any(|word| is_ldapr_w(*word) || is_stlr_w(*word))
-    );
+    if host_supports_lrcpc() {
+        let code = host_code(&LOAD_AND_STORE, HostOrdering::AcquireRelease);
+        assert!(code.iter().any(|word| is_ldapr_w(*word)));
+        assert!(code.iter().any(|word| is_stlr_w(*word)));
+    }
+    // A host without FEAT_LRCPC has barriers for both.
+    for ordering in [HostOrdering::AcquireRelease, HostOrdering::Barriers] {
+        let has_barriers = ordering == HostOrdering::Barriers || !host_supports_lrcpc();
+        if has_barriers {
+            let code = host_code(&LOAD_AND_STORE, ordering);
+            assert!(code.iter().filter(|word| is_dmb(**word)).count() >= 2);
+            assert!(
+                !code
+                    .iter()
+                    .any(|word| is_ldapr_w(*word) || is_stlr_w(*word))
+            );
+        }
+    }
 }
 
 #[test]
@@ -74,14 +82,13 @@ fn regions_of_different_orderings_do_not_replace_each_other() {
         HostOrdering::Relaxed,
         HostOrdering::AcquireRelease,
         HostOrdering::Barriers,
+        HostOrdering::HardwareTso,
     ] {
         cpu.mmu.set_host_ordering(ordering);
-        keys.push(cpu.jit_cache_key(cpu.regs.rip));
+        let key = cpu.jit_cache_key(cpu.regs.rip);
+        assert!(!keys.contains(&key), "{ordering:?}");
+        keys.push(key);
     }
-    assert!(keys[0] != keys[1] && keys[1] != keys[2] && keys[0] != keys[2]);
-    // Code for hardware with total store order needs nothing special.
-    cpu.mmu.set_host_ordering(HostOrdering::HardwareTso);
-    assert_eq!(cpu.jit_cache_key(cpu.regs.rip), keys[0]);
 }
 
 #[test]

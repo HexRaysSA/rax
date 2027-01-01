@@ -10,6 +10,8 @@ use crate::ir::types::{DispSize, OpWidth, VecWidth};
 use crate::lower::LowerError;
 use crate::lower::regalloc::PhysReg;
 use crate::lower::x86_64::X86Emitter;
+use crate::lower::x86_64::older_hosts::steps::Insn;
+use crate::lower::x86_64::older_hosts::{Source, VexInstruction, replace, replace_cipher};
 
 use super::Aarch64X86_64Lowerer;
 
@@ -68,6 +70,26 @@ impl Sse {
             X86SsePrefix::OpSize => Some(0x66),
             X86SsePrefix::Rep => Some(0xF3),
             X86SsePrefix::Repne => Some(0xF2),
+        }
+    }
+}
+
+impl From<Sse> for Insn {
+    fn from(op: Sse) -> Self {
+        Self {
+            map: match op.map {
+                X86VecMap::Map0F38 => 2,
+                X86VecMap::Map0F3A => 3,
+                _ => 1,
+            },
+            prefix: match op.prefix {
+                X86SsePrefix::None => 0,
+                X86SsePrefix::OpSize => 1,
+                X86SsePrefix::Rep => 2,
+                X86SsePrefix::Repne => 3,
+            },
+            opcode: op.opcode,
+            wide: false,
         }
     }
 }
@@ -202,8 +224,8 @@ const fn sha(map: X86VecMap, opcode: u8) -> Sse {
     Sse::new(X86SsePrefix::None, map, opcode)
 }
 
-// Instructions of the cryptographic extensions, which only [`Aarch64X86_64Lowerer::sse`]
-// encodes.
+// Instructions of the cryptographic extensions. [`Aarch64X86_64Lowerer::emit_cipher`]
+// encodes the first five, and [`Aarch64X86_64Lowerer::sse`] the others.
 pub(super) const AESIMC: Sse = int38(0xDB);
 pub(super) const AESENC: Sse = int38(0xDC);
 pub(super) const AESENCLAST: Sse = int38(0xDD);
@@ -426,6 +448,78 @@ impl Aarch64X86_64Lowerer {
         self.copy_vector(dst, work);
     }
 
+    /// A VEX instruction without a legacy form. Unless `is_supported`, emit
+    /// instructions of SSE4.2 with the same effect, which the host must have then.
+    pub(super) fn emit_modern(
+        &mut self,
+        is_supported: bool,
+        insn: Insn,
+        [register, first, source]: [PhysReg; 3],
+        immediate: Option<u8>,
+    ) {
+        let instruction = VexInstruction {
+            insn,
+            register: register.encoding(),
+            first: first.encoding(),
+            source: Source::Register(source.encoding()),
+            immediate,
+        };
+        if !is_supported && let Some(replacement) = replace(instruction) {
+            self.code.emit_bytes(&replacement.before);
+            self.code.emit_bytes(&replacement.after);
+            return;
+        }
+        let map = match insn.map {
+            2 => X86VecMap::Map0F38,
+            _ => X86VecMap::Map0F3A,
+        };
+        self.asm().emit_vex_rrr(
+            map,
+            X86SsePrefix::OpSize,
+            VecWidth::V128,
+            insn.wide,
+            insn.opcode,
+            register,
+            first,
+            source,
+        );
+        if let Some(immediate) = immediate {
+            self.code.emit_u8(immediate);
+        }
+    }
+
+    /// The legacy form of an instruction of AES-NI or PCLMULQDQ, or instructions of
+    /// SSE4.2 with the same effect on a host without it.
+    pub(super) fn emit_cipher(
+        &mut self,
+        op: Sse,
+        register: PhysReg,
+        operand: PhysReg,
+        immediate: Option<u8>,
+    ) {
+        let is_supported = if op == PCLMULQDQ {
+            self.host.pclmulqdq
+        } else {
+            self.host.aes
+        };
+        let instruction = VexInstruction {
+            insn: op.into(),
+            register: register.encoding(),
+            first: register.encoding(),
+            source: Source::Register(operand.encoding()),
+            immediate,
+        };
+        if !is_supported && let Some(replacement) = replace_cipher(instruction) {
+            self.code.emit_bytes(&replacement.before);
+            self.code.emit_bytes(&replacement.after);
+            return;
+        }
+        match immediate {
+            Some(immediate) => self.sse_imm(op, register, operand, immediate),
+            None => self.sse(op, register, operand),
+        }
+    }
+
     /// Shift the elements of `register` by `amount` bits, or for `PSLLDQ` and
     /// `PSRLDQ` by bytes.
     pub(super) fn vector_shift_imm(&mut self, shift: ShiftImm, register: PhysReg, amount: u8) {
@@ -519,6 +613,16 @@ impl Aarch64X86_64Lowerer {
     /// Store 16 unaligned bytes.
     pub(super) fn store_vector128(&mut self, mem: Mem, register: PhysReg) {
         self.vector_memory_op(Some(0xF3), 0x7F, register, mem);
+    }
+
+    /// Load 16 bytes at a multiple of 16 with `MOVDQA`.
+    pub(super) fn load_aligned_vector128(&mut self, register: PhysReg, mem: Mem) {
+        self.vector_memory_op(Some(0x66), 0x6F, register, mem);
+    }
+
+    /// Store 16 bytes at a multiple of 16 with `MOVDQA`.
+    pub(super) fn store_aligned_vector128(&mut self, mem: Mem, register: PhysReg) {
+        self.vector_memory_op(Some(0x66), 0x7F, register, mem);
     }
 
     /// Load 8 bytes and clear the upper half.

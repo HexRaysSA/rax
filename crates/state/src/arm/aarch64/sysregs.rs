@@ -577,7 +577,8 @@ impl SystemRegisters {
         ids
     }
 
-    pub fn aarch32_id_isar5(&self) -> u32 {
+    /// `ID_ISAR5_EL1` of a CPU with the registers of [`Self::aarch32_fp_ids`].
+    pub fn aarch32_id_isar5(&self, [mvfr0, mvfr1, _]: [u32; 3]) -> u32 {
         let encoding = Aarch64SysRegEncoding::new(3, 0, 0, 2, 5).encode();
         let other_fields = self.impl_defined.get(&encoding).copied().unwrap_or(0) as u32;
         let rdm = (((self.id_aa64isar0_el1 >> 28) & 15) as u32) << 24;
@@ -597,7 +598,6 @@ impl SystemRegisters {
                 crypto |= selected & ID_ISAR5_SHA2;
             }
         }
-        let [mvfr0, mvfr1, _] = self.aarch32_fp_ids();
         effective_id_isar5(
             (other_fields & !(ID_ISAR5_VCMA | ID_ISAR5_RDM | ID_ISAR5_CRYPTO))
                 | rdm
@@ -608,6 +608,7 @@ impl SystemRegisters {
         )
     }
 
+    /// `ID_ISAR6_EL1` of a CPU with the registers of [`Self::aarch32_fp_ids`].
     pub fn aarch32_id_isar6(&self, [mvfr0, mvfr1, _]: [u32; 3]) -> u32 {
         let fhm = (((self.id_aa64isar0_el1 >> 48) & 15) as u32) << 8;
         let dp = (((self.id_aa64isar0_el1 >> 44) & 15) as u32) << 4;
@@ -652,7 +653,7 @@ impl SystemRegisters {
 
             // Project the selected A64 capabilities into the A32 profile.
             // Keep it here so CPU execution and saved-state/SMIR readers agree.
-            (3, 0, 0, 2, 5) => Some(self.aarch32_id_isar5().into()),
+            (3, 0, 0, 2, 5) => Some(self.aarch32_id_isar5(self.aarch32_fp_ids()).into()),
             (3, 0, 0, 2, 7) => Some(self.aarch32_id_isar6(self.aarch32_fp_ids()).into()),
 
             // ID_AA64PFR0_EL1

@@ -13,7 +13,7 @@ use super::super::{ModeCode, STATUS_I};
 use super::asm::{Arith, Assembler, Cond, R13, R14, RAX, RCX, RDI, RDX, RSI, RSP, Reg, Rm, mem};
 use super::jumps::{jump_far, jump_near};
 use super::system::{read_status, write_flags};
-use super::{Emitter, STATE, ShiftOp, guest, state};
+use super::{Emitter, STATE, ShiftOp, state};
 use crate::abi::aarch32::links::{
     A32_CHANGED_EVENT, A32_CHANGED_MODE, A32_CHANGED_TRANSLATION, A32_LINK_FACTOR, A32_LINK_SETS,
     A32_LINK_SHIFT, A32_LINKED_STATUS, A32_NATIVE_STATUS, A32Bank, A32Change, A32StateLink,
@@ -85,7 +85,8 @@ impl Emitter {
         site: u32,
     ) {
         let done = self.asm.new_label();
-        self.asm.mov(RCX, guest(rt));
+        debug_assert!(self.places.exchanges.is_empty());
+        self.asm.mov(RCX, self.guest(rt));
         if mask != u32::MAX {
             self.asm.arith_imm(Arith::And, Rm::Reg(RCX), mask);
         }
@@ -108,6 +109,7 @@ impl Emitter {
     }
 
     fn jump_to_shared(&mut self, entry: u32) {
+        debug_assert!(self.places.exchanges.is_empty());
         self.asm.jmp_indirect(state(entry));
         self.falls_through = false;
     }

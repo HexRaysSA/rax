@@ -1,14 +1,16 @@
 //! Copies of extension registers in host registers.
 //!
-//! The extension registers are in memory, and every result is stored there
-//! at once. A load that follows the store waits several cycles for it. So the
-//! host also keeps copies of the registers that the code uses in vector
-//! registers of its own, and reads the copies.
+//! The extension registers are in memory. A load that follows a store there
+//! waits several cycles for it. So the host also keeps copies of the registers
+//! that the code uses in vector registers of its own, and reads the copies.
+//! A copy can be ahead of the memory, until the runtime or other code needs the
+//! register there.
 //!
 //! A copy lasts until the register is written or the runtime is called.
 //! Where paths join, those remain that all paths have. That would leave a
 //! loop without any, so [`plan`] finds the registers that a loop reads
-//! before it writes them. Every jump to the loop provides their copies.
+//! before it writes them, and those that it writes. Every jump to the loop
+//! provides their copies.
 
 use super::scalar::Precision;
 
@@ -29,6 +31,18 @@ impl View {
 
     pub fn overlaps(self, other: View) -> bool {
         self.first < other.first + other.words && other.first < self.first + self.words
+    }
+
+    /// The words of the view, one bit for each.
+    fn mask(self) -> u64 {
+        (((1u128 << self.words) - 1) << self.first) as u64
+    }
+
+    /// The lower and the upper half of a register with several words.
+    pub fn halves(self) -> Option<(View, View)> {
+        let words = self.words / 2;
+        let half = |first| View { first, words };
+        matches!(self.words, 2 | 4).then(|| (half(self.first), half(self.first + words)))
     }
 
     /// The word that has a byte of the register file.
@@ -62,6 +76,8 @@ pub(super) fn registers(d: u8, quad: bool) -> View {
 pub(super) enum Access {
     Read(View),
     Write(View),
+    /// Writes a part of a word, also in every copy with it.
+    Update(View),
     /// Calls the runtime, after which no copy is valid.
     Runtime,
 }
@@ -137,6 +153,22 @@ pub(super) struct BlockCopies {
     /// Where the loops around the block have their copies, the innermost
     /// loop first.
     pub homes: Assignment,
+    /// The words that the loops around the block write, one bit for each. Their
+    /// copies can be ahead of the memory where a loop starts.
+    pub written: u64,
+    /// The number of the block.
+    pub index: usize,
+    /// The number of the last block of the loop that starts with this one, if
+    /// that block is in no other loop within it. Its jump here is likely.
+    pub repeated_by: Option<usize>,
+}
+
+impl BlockCopies {
+    /// Whether a copy of `view` can be ahead of the memory at the start of the
+    /// block.
+    pub fn can_be_ahead(&self, view: View) -> bool {
+        self.written & view.mask() != 0
+    }
 }
 
 /// The effect of a block on copies that exist before it.
@@ -160,7 +192,7 @@ impl Summary {
         {
             match access {
                 Access::Read(view) if !summary.lost.contains(view) => summary.reads.insert(view),
-                Access::Read(_) => {}
+                Access::Read(_) | Access::Update(_) => {}
                 // The copy is replaced, or the old one remains.
                 Access::Write(_) if is_conditional => {}
                 Access::Write(view) => {
@@ -199,18 +231,33 @@ fn live_views(
     }
 }
 
-/// Consecutive blocks from the target of a backward jump to its last source.
+/// A loop from the target of a backward jump to its last source, and the blocks
+/// between them.
 struct Loop {
     blocks: std::ops::RangeInclusive<usize>,
     entry: Assignment,
+    /// The words that the loop writes.
+    written: u64,
 }
 
-/// Plans the copies of a region for a host with `slots` registers for them.
-/// `successors` are the blocks that can follow each block.
+/// What a host does with copies.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct HostCopies {
+    /// The number of host registers for them.
+    pub slots: usize,
+    /// A copy can be ahead of the memory.
+    pub delays_stores: bool,
+}
+
+/// Plans the copies of a region. `successors` are the blocks that can follow
+/// each block.
 pub(super) fn plan(
     accesses: &[Vec<BlockAccess>],
     successors: &[Vec<usize>],
-    slots: usize,
+    HostCopies {
+        slots,
+        delays_stores,
+    }: HostCopies,
 ) -> Vec<BlockCopies> {
     if accesses.is_empty() {
         return Vec::new();
@@ -218,21 +265,40 @@ pub(super) fn plan(
     let summaries: Vec<_> = accesses.iter().map(|block| Summary::new(block)).collect();
     let mut loops: Vec<Loop> = Vec::new();
     for first in 0..accesses.len() {
-        let jumps_back = |&index: &usize| successors[index].contains(&first);
-        let Some(last) = (first..accesses.len()).rev().find(jumps_back) else {
+        let members = blocks_of_loop(successors, first);
+        let jumps_back = |&&index: &&usize| successors[index].contains(&first);
+        let Some(&last) = members.iter().rev().find(jumps_back) else {
             continue;
         };
         let live = live_views(&summaries, successors, first..=last)[first];
+        let body: Vec<BlockAccess> = members
+            .iter()
+            .flat_map(|&index| accesses[index].iter().copied())
+            .collect();
+        let body = &body[..];
+        let count = registers_of(body).len();
         // Some registers remain for the values in between.
-        let demand = demanded_views(&accesses[first..=last], live, slots * 3 / 4);
+        let limit = if count <= slots { slots } else { slots * 3 / 4 };
+        let mut demand = demanded_views(body, live, limit);
         let around: Vec<_> = loops
             .iter()
             .filter(|outer| outer.blocks.contains(&first))
             .flat_map(|outer| outer.entry.iter().copied())
             .collect();
+        let mut written = 0;
+        if delays_stores {
+            written = written_words(body);
+            add_written_views(&mut demand, body, limit);
+            let others = count.saturating_sub(demand.len());
+            let limit = slots.saturating_sub(others).max(slots / 2);
+            add_unused_views(&mut demand, &around, body, limit);
+        }
         let entry = assign(&demand, &around, slots);
-        let blocks = first..=last;
-        loops.push(Loop { blocks, entry });
+        loops.push(Loop {
+            blocks: first..=last,
+            entry,
+            written,
+        });
     }
 
     let live = live_views(&summaries, successors, 0..=accesses.len() - 1);
@@ -240,33 +306,134 @@ pub(super) fn plan(
         .enumerate()
         .map(|(index, live)| {
             let mut homes = Assignment::new();
+            let mut written = 0;
             for around in loops.iter().rev() {
                 if !around.blocks.contains(&index) {
                     continue;
                 }
+                written |= around.written;
                 for &(slot, view) in &around.entry {
                     if homes.iter().all(|&(_, known)| known != view) {
                         homes.push((slot, view));
                     }
                 }
             }
-            BlockCopies {
-                entry: loops
+            let own_loop = loops
+                .iter()
+                .find(|candidate| *candidate.blocks.start() == index);
+            let last = own_loop.map(|own| *own.blocks.end());
+            let is_in_inner_loop = |last: &usize| {
+                loops
                     .iter()
-                    .find(|candidate| *candidate.blocks.start() == index)
-                    .map(|candidate| candidate.entry.clone()),
+                    .any(|inner| inner.blocks.contains(last) && !inner.blocks.contains(&index))
+            };
+            BlockCopies {
+                entry: own_loop.map(|own| own.entry.clone()),
                 live: Some(live),
                 homes,
+                written,
+                index,
+                repeated_by: last.filter(|last| !is_in_inner_loop(last)),
             }
         })
         .collect()
 }
 
+/// The blocks from `first` on that a loop from there runs, in their order. Code
+/// that jumps back to `first` is not in a loop if nothing leads from there to
+/// the jump.
+pub(super) fn blocks_of_loop(successors: &[Vec<usize>], first: usize) -> Vec<usize> {
+    let mut is_reached = vec![false; successors.len()];
+    let mut pending = vec![first];
+    while let Some(index) = pending.pop() {
+        if !std::mem::replace(&mut is_reached[index], true) {
+            pending.extend(successors[index].iter().filter(|&&next| next > first));
+        }
+    }
+    let mut returns = vec![false; successors.len()];
+    loop {
+        let mut changed = false;
+        for index in (first..successors.len()).rev() {
+            let leads_back = |&next: &usize| next == first || next > first && returns[next];
+            if is_reached[index] && !returns[index] && successors[index].iter().any(leads_back) {
+                returns[index] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            return (first..successors.len())
+                .filter(|&index| returns[index])
+                .collect();
+        }
+    }
+}
+
+/// The registers that a loop uses.
+fn registers_of(body: &[BlockAccess]) -> Vec<View> {
+    let mut registers = Vec::new();
+    for access in body {
+        if let Access::Read(view) | Access::Write(view) = access.access
+            && matches!(view.words, 1 | 2 | 4)
+            && !registers.contains(&view)
+        {
+            registers.push(view);
+        }
+    }
+    registers
+}
+
+/// The words that a loop writes.
+fn written_words(body: &[BlockAccess]) -> u64 {
+    let written = |access: &BlockAccess| match access.access {
+        Access::Write(view) | Access::Update(view) => view.mask(),
+        Access::Read(_) | Access::Runtime => 0,
+    };
+    body.iter().fold(0, |set, access| set | written(access))
+}
+
+/// Adds the registers with the values that an iteration of a loop leaves
+/// behind. Their copies can stay ahead of the memory until the loop ends.
+fn add_written_views(demand: &mut Vec<View>, body: &[BlockAccess], limit: usize) {
+    for access in body.iter().rev() {
+        match access.access {
+            Access::Runtime => return,
+            Access::Write(view) => {
+                let is_register = matches!(view.words, 1 | 2 | 4);
+                let is_known = demand.iter().any(|known| known.overlaps(view));
+                if is_register && !is_known && demand.len() < limit {
+                    demand.push(view);
+                }
+            }
+            Access::Read(_) | Access::Update(_) => {}
+        }
+    }
+}
+
+/// Adds the registers of the loops around a loop that it leaves alone.
+fn add_unused_views(
+    demand: &mut Vec<View>,
+    around: &Assignment,
+    body: &[BlockAccess],
+    limit: usize,
+) {
+    let calls_runtime = |access: &BlockAccess| access.access == Access::Runtime;
+    if body.iter().any(calls_runtime) {
+        return;
+    }
+    let written = written_words(body);
+    for &(_, view) in around {
+        let is_known = demand.iter().any(|known| known.overlaps(view));
+        if written & view.mask() == 0 && !is_known && demand.len() < limit {
+            demand.push(view);
+        }
+    }
+}
+
 /// The first `limit` views of `live` in the order in which the code reads
 /// them.
-fn demanded_views(blocks: &[Vec<BlockAccess>], live: ViewSet, limit: usize) -> Vec<View> {
+fn demanded_views(body: &[BlockAccess], live: ViewSet, limit: usize) -> Vec<View> {
     let mut demand = Vec::new();
-    for access in blocks.iter().flatten() {
+    for access in body {
         if demand.len() == limit {
             break;
         }
@@ -326,6 +493,14 @@ mod tests {
     const Q0: View = View { first: 0, words: 4 };
     const Q1: View = View { first: 4, words: 4 };
 
+    /// A host with `slots` registers that stores every result at once.
+    fn host(slots: usize) -> HostCopies {
+        HostCopies {
+            slots,
+            delays_stores: false,
+        }
+    }
+
     fn accesses(list: &[Access]) -> Vec<BlockAccess> {
         list.iter()
             .map(|&access| BlockAccess {
@@ -360,7 +535,7 @@ mod tests {
             accesses(&[Write(Q1), Read(D1), Read(Q1), Read(D0), Write(D0)]),
             accesses(&[Read(D0)]),
         ];
-        let plan = plan(&blocks, &[vec![1], vec![2, 1], vec![]], 16);
+        let plan = plan(&blocks, &[vec![1], vec![2, 1], vec![]], host(16));
         assert!(plan[0].entry.is_none() && plan[2].entry.is_none());
         let entry = plan[1].entry.as_ref().unwrap();
         assert_eq!(entry[..], [(0, D1), (1, D0)]);
@@ -375,7 +550,7 @@ mod tests {
     fn a_call_of_the_runtime_ends_the_copies() {
         use Access::{Read, Runtime, Write};
         let blocks = [accesses(&[Read(D0), Runtime, Read(D1), Write(D1)])];
-        let plan = plan(&blocks, &[vec![0]], 16);
+        let plan = plan(&blocks, &[vec![0]], host(16));
         assert_eq!(plan[0].entry.as_ref().unwrap()[..], [(0, D0)]);
     }
 
@@ -388,7 +563,8 @@ mod tests {
         };
         let mut blocks = [vec![conditional]];
         blocks[0].extend(accesses(&[Read(D0)]));
-        let entry = |blocks: &[Vec<BlockAccess>]| plan(blocks, &[vec![0]], 16)[0].entry.clone();
+        let entry =
+            |blocks: &[Vec<BlockAccess>]| plan(blocks, &[vec![0]], host(16))[0].entry.clone();
         assert_eq!(entry(&blocks).unwrap()[..], [(0, D0)]);
         blocks[0][0].is_conditional = false;
         assert!(entry(&blocks).unwrap().is_empty());
@@ -402,7 +578,7 @@ mod tests {
             accesses(&[Read(Q1), Read(Q0), Write(D31)]),
             accesses(&[]),
         ];
-        let plan = plan(&blocks, &[vec![1], vec![2, 1], vec![0]], 4);
+        let plan = plan(&blocks, &[vec![1], vec![2, 1], vec![0]], host(4));
         let outer = plan[0].entry.as_ref().unwrap();
         let inner = plan[1].entry.as_ref().unwrap();
         assert_eq!(outer[..], [(0, D31), (1, Q0), (2, Q1)]);
@@ -413,13 +589,91 @@ mod tests {
 
     #[test]
     fn some_registers_remain_free() {
-        let blocks = [(0..32)
-            .map(|first| BlockAccess {
-                access: Access::Read(View { first, words: 1 }),
-                is_conditional: false,
-            })
-            .collect()];
-        let plan = plan(&blocks, &[vec![0]], 16);
-        assert_eq!(plan[0].entry.as_ref().unwrap().len(), 12);
+        let entry_length = |registers| {
+            let blocks = [(0..registers)
+                .map(|first| BlockAccess {
+                    access: Access::Read(View { first, words: 1 }),
+                    is_conditional: false,
+                })
+                .collect()];
+            let plan = plan(&blocks, &[vec![0]], host(16));
+            plan[0].entry.as_ref().unwrap().len()
+        };
+        assert_eq!(entry_length(32), 12);
+        assert_eq!(entry_length(17), 12);
+        // No other values need a place.
+        assert_eq!(entry_length(16), 16);
+    }
+
+    #[test]
+    fn code_that_only_shares_its_end_is_no_loop() {
+        use Access::Read;
+        // The first block goes on at the third one, which returns to the
+        // second one. That one leaves.
+        let blocks = [
+            accesses(&[]),
+            accesses(&[Read(D0)]),
+            accesses(&[Read(D1)]),
+            accesses(&[Read(Q1)]),
+        ];
+        let successors = [vec![1, 2], vec![], vec![1, 3], vec![2]];
+        assert!(blocks_of_loop(&successors, 1).is_empty());
+        assert_eq!(blocks_of_loop(&successors, 2), [2, 3]);
+        let plan = plan(&blocks, &successors, host(4));
+        assert!(plan[1].entry.is_none());
+        assert_eq!(plan[2].entry.as_ref().unwrap()[..], [(0, D1), (1, Q1)]);
+        assert_eq!(plan[2].repeated_by, Some(3));
+
+        // A block within a loop that does not lead back is not a part of it.
+        let successors = [vec![1, 2], vec![], vec![0]];
+        assert_eq!(blocks_of_loop(&successors, 0), [0, 2]);
+    }
+
+    #[test]
+    fn the_end_of_an_inner_loop_does_not_repeat_the_outer_one() {
+        let blocks = [accesses(&[]), accesses(&[]), accesses(&[])];
+        let repeated_by = |successors: &[Vec<usize>]| -> Vec<Option<usize>> {
+            let plan = plan(&blocks, successors, host(4));
+            plan.iter().map(|block| block.repeated_by).collect()
+        };
+        let inner_first = [vec![1], vec![1, 2], vec![0]];
+        assert_eq!(repeated_by(&inner_first), [Some(2), Some(1), None]);
+        // The loop of the last two blocks also contains the jump to the first.
+        let inner_last = [vec![1], vec![2, 0], vec![1]];
+        assert_eq!(repeated_by(&inner_last), [None, Some(2), None]);
+    }
+
+    #[test]
+    fn a_loop_keeps_what_it_writes_and_what_it_leaves_alone() {
+        use Access::{Read, Runtime, Update, Write};
+        const D2: View = View { first: 4, words: 2 };
+        let delays = |slots| HostCopies {
+            slots,
+            delays_stores: true,
+        };
+        let successors = [vec![1], vec![2, 1], vec![0]];
+        let blocks = [
+            accesses(&[Read(D31)]),
+            // Only the last write of a word leaves its value behind.
+            accesses(&[Write(Q0), Read(Q0), Write(D1), Write(D2), Read(D2)]),
+            accesses(&[Update(S0)]),
+        ];
+        let plan = plan(&blocks, &successors, delays(16));
+        let views = |block: usize| -> Vec<View> {
+            let entry = plan[block].entry.as_ref().unwrap();
+            entry.iter().map(|&(_, view)| view).collect()
+        };
+        assert_eq!(views(1), [D2, D1, D31]);
+        assert_eq!(views(0), [D31, D2, D1]);
+        let ahead = |block: usize, view| plan[block].can_be_ahead(view);
+        assert!(ahead(1, D1) && ahead(1, D2) && ahead(1, S0) && !ahead(1, D31));
+
+        // The runtime ends the copies of an iteration.
+        let blocks = [accesses(&[Write(D1), Runtime, Write(D0)])];
+        let plan = super::plan(&blocks, &[vec![0]], delays(16));
+        assert_eq!(plan[0].entry.as_ref().unwrap()[..], [(0, D0)]);
+        // A host without delayed stores only keeps what it reads.
+        let plan = super::plan(&blocks, &[vec![0]], host(16));
+        assert_eq!(plan[0].entry.as_ref().unwrap()[..], []);
     }
 }

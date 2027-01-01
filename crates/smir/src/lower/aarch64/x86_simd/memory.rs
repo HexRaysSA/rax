@@ -1,18 +1,22 @@
 //! Guest memory accesses of 1 to 64 bytes.
 //!
-//! An access probes the fast TLB once for all of its bytes. If the probe fails,
-//! a deferred path calls the byte helper of the extension state, which moves the
-//! data through `X86A64ExtState::transfer`. A failed helper call leaves the
-//! instruction before it has changed any state.
+//! An access probes the fast TLB once for all of its bytes, or the
+//! [recent page](RecentPage) of its base register, whose failure leads to a probe of
+//! the fast TLB in a deferred path. If that fails too, the path of a large access
+//! looks for a second page, and then calls the byte
+//! helper of the extension state, which moves the data through
+//! `X86A64ExtState::transfer`. A failed helper call leaves the instruction before it
+//! has changed any state.
 
-use crate::abi::aarch64::A64_FAST_TLB_BITS;
 use crate::abi::aarch64::x86_guest::X86A64ExtState;
+use crate::abi::aarch64::{A64_FAST_TLB_BITS, Aarch64GuestRegs};
 use crate::ir::types::OpWidth;
 use crate::lower::LowerError;
 
 use super::super::Aarch64Lowerer;
+use super::super::split_vectors::SplitVectors;
 use super::helper::Thunk;
-use super::{EXT, READ_TLB, TMP, TMP2, WRITE_TLB};
+use super::{EXT, READ_TLB, RecentPage, TMP, TMP2, WRITE_TLB};
 
 /// What to do with an operand that the fast TLB does not cover.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,10 +64,14 @@ pub(super) enum Data {
     Scalar(u8),
 }
 
-/// The part of an access that follows a failed fast-TLB probe.
+/// The part of an access that follows a failed probe.
 pub(super) struct DeferredAccess {
-    /// Compare-and-branch site that leads here.
+    /// Compare-and-branch site that leads here, in front of the code that uses the
+    /// translation.
     branch: usize,
+    /// The recent page that the probe has compared. Without it, it was a probe of the
+    /// fast TLB.
+    recent: Option<RecentPage>,
     resume: usize,
     /// [`X86VectorExit::id`](super::X86VectorExit::id) of the instruction.
     id: u64,
@@ -79,8 +87,34 @@ pub(super) struct DeferredAccess {
     pub(super) helper: Option<usize>,
 }
 
+impl DeferredAccess {
+    /// Whether the access looks for a second page. An aligned one has none, and one of
+    /// less than 16 bytes rarely does.
+    fn can_cross(&self) -> bool {
+        !self.aligned && self.bytes >= 16
+    }
+
+    /// The form of the access if its pages are apart in the host.
+    fn split_vectors(&self) -> Option<SplitVectors> {
+        let (first, second) = match (self.data, self.bytes) {
+            (Data::Vector([Some(first), ..]), 16) => (first, None),
+            (Data::Vector([Some(first), Some(second), ..]), 32) => (first, Some(second)),
+            _ => return None,
+        };
+        Some(SplitVectors {
+            first,
+            second,
+            is_load: self.load,
+        })
+    }
+}
+
 /// The bits of a linear address that select its page.
 const PAGE: i64 = !0xfff;
+
+fn tlb_register(load: bool) -> u8 {
+    if load { READ_TLB } else { WRITE_TLB }
+}
 
 impl Aarch64Lowerer {
     /// Translate the operand of `bytes` bytes at `[address]`. X30 plus `address`
@@ -94,13 +128,25 @@ impl Aarch64Lowerer {
         load: bool,
         aligned: bool,
     ) -> Result<Option<usize>, LowerError> {
-        if self.load_pin() {
+        if self.load_pin()? {
             return Ok(None);
         }
-        let tlb = if load { READ_TLB } else { WRITE_TLB };
+        self.probe_table(address, bytes, load, aligned).map(Some)
+    }
+
+    /// [`Self::probe_fast_tlb`] for an operand without a pin. X16 has the address of
+    /// the page if the probe succeeds.
+    fn probe_table(
+        &mut self,
+        address: u8,
+        bytes: u32,
+        load: bool,
+        aligned: bool,
+    ) -> Result<usize, LowerError> {
         // Index of the entry, whose size is 16 bytes.
         let last_index_bit = 12 + A64_FAST_TLB_BITS as u32 - 1;
         self.emit_bitfield(TMP, address, 0b10, 12, last_index_bit, OpWidth::W64)?;
+        let tlb = tlb_register(load);
         self.emit_addsub_shifted(TMP2, tlb, TMP, false, false, 0, 4, OpWidth::W64)?;
         // Tag and distance from guest to host address.
         self.x_ldst_pair(TMP, TMP2, TMP2, 0, true);
@@ -120,18 +166,96 @@ impl Aarch64Lowerer {
             self.emit_logic_imm_mask(EXT, last, 0b00, PAGE, OpWidth::W64)?;
         }
         self.emit_logic_reg_n(TMP, TMP, EXT, 0b10, false, OpWidth::W64)?;
+        Ok(self.branch_if_nonzero(TMP))
+    }
+
+    /// `CBNZ` with an empty offset field. Returns its position.
+    fn branch_if_nonzero(&mut self, register: u8) -> usize {
         let branch = self.code.position();
-        self.emit(0xb500_0000 | u32::from(TMP)); // cbnz
-        Ok(Some(branch))
+        self.emit(0xb500_0000 | u32::from(register));
+        branch
+    }
+
+    /// [`Self::probe_fast_tlb`] for an operand whose deferred path can probe it again.
+    /// It compares the recent page of the instruction instead, if there is one. The
+    /// first result is the register that takes the place of X30. It has to keep its
+    /// value.
+    fn probe_operand(
+        &mut self,
+        address: u8,
+        bytes: u32,
+        load: bool,
+        aligned: bool,
+    ) -> Result<(u8, Option<usize>), LowerError> {
+        if let Some(pin) = self.x86_simd.insn.pin {
+            return Ok((self.load_x86_pin(pin.slot), None));
+        }
+        let Some(recent) = self.x86_simd.insn.recent else {
+            let branch = self.probe_table(address, bytes, load, aligned)?;
+            return Ok((TMP2, Some(branch)));
+        };
+        self.x_ldst_pair(TMP, TMP2, tlb_register(load), recent.offset, true);
+        let distance = i64::from(bytes) - 1;
+        // Most operands of up to 8 bytes are aligned. The others wait for the next
+        // probe. The alignment of longer ones is not known.
+        if aligned || bytes <= 8 && bytes.is_power_of_two() {
+            self.emit_logic_imm_mask(EXT, address, 0b00, PAGE | distance, OpWidth::W64)?;
+            self.emit_logic_reg_n(TMP, TMP, EXT, 0b10, false, OpWidth::W64)?;
+        } else {
+            // The offset in the page, with other bits above it if the page is another
+            // one. An unused entry has them in its distance.
+            self.emit_logic_reg_n(TMP, TMP, address, 0b10, false, OpWidth::W64)?;
+            const UNUSED: u32 = 64 - 12;
+            self.emit_logic_shifted(TMP, TMP, TMP2, 0b01, false, 0, UNUSED, OpWidth::W64)?;
+            // The sum does not have these bits if it wraps around.
+            self.emit_addsub_imm(EXT, TMP, distance, false, false, OpWidth::W64)?;
+            self.emit_logic_reg_n(TMP, TMP, EXT, 0b01, false, OpWidth::W64)?;
+            self.emit_bitfield(TMP, TMP, 0b10, 12, 63, OpWidth::W64)?;
+        }
+        Ok((TMP2, Some(self.branch_if_nonzero(TMP))))
+    }
+
+    /// Probe the fast TLB for an operand that is not in its recent page. That becomes
+    /// its page if the probe succeeds, and the access goes on. Returns the site of
+    /// the branch otherwise.
+    fn probe_other_page(
+        &mut self,
+        access: &DeferredAccess,
+        recent: RecentPage,
+    ) -> Result<usize, LowerError> {
+        const LEFT: u32 = Aarch64GuestRegs::PAGE_CHANGES_LEFT_OFFSET as u32;
+        const LAST: u32 = Aarch64GuestRegs::PAGE_CHANGE_PC_OFFSET as u32;
+        let &DeferredAccess {
+            branch,
+            address,
+            bytes,
+            load,
+            aligned,
+            ..
+        } = access;
+        let miss = self.probe_table(address, bytes, load, aligned)?;
+        self.x_ldst_pair(EXT, TMP2, tlb_register(load), recent.offset, false);
+        self.emit_state_access(TMP, LEFT, true);
+        self.emit_addsub_imm(TMP, TMP, 1, true, false, OpWidth::W64)?;
+        self.emit_state_access(TMP, LEFT, false);
+        let go_on = self.branch_if_nonzero(TMP);
+        self.emit_mov_imm(TMP, recent.guest_pc as i64, OpWidth::W64)?;
+        self.emit_state_access(TMP, LAST, false);
+        self.patch_imm19_to_current(go_on)?;
+        self.emit_branch_to_offset(branch + 4)?;
+        Ok(miss)
     }
 
     /// Put the pin of the instruction into X30, if it has one.
-    fn load_pin(&mut self) -> bool {
-        let pin = self.x86_simd.insn.pin;
-        if let Some(pin) = pin {
-            self.emit_state_access(TMP2, pin.slot as u32, true);
+    fn load_pin(&mut self) -> Result<bool, LowerError> {
+        let Some(pin) = self.x86_simd.insn.pin else {
+            return Ok(false);
+        };
+        let register = self.load_x86_pin(pin.slot);
+        if register != TMP2 {
+            self.emit_mov_reg(TMP2, register, OpWidth::W64)?;
         }
-        pin.is_some()
+        Ok(true)
     }
 
     pub(super) fn x86_guest_load(
@@ -149,8 +273,8 @@ impl Aarch64Lowerer {
                 return Ok(());
             }
         };
-        let branch = self.probe_fast_tlb(address, bytes, true, miss == Miss::Aligned)?;
-        self.host_access(address, data, bytes, true)?;
+        let (base, branch) = self.probe_operand(address, bytes, true, miss == Miss::Aligned)?;
+        self.host_access([base, address], data, bytes, true)?;
         self.emit_tso_after_load();
         self.defer_access(branch, address, data, bytes, true, miss);
         Ok(())
@@ -171,9 +295,9 @@ impl Aarch64Lowerer {
                 return Ok(());
             }
         };
-        let branch = self.probe_fast_tlb(address, bytes, false, miss == Miss::Aligned)?;
+        let (base, branch) = self.probe_operand(address, bytes, false, miss == Miss::Aligned)?;
         self.emit_tso_before_store();
-        self.host_access(address, data, bytes, false)?;
+        self.host_access([base, address], data, bytes, false)?;
         self.defer_access(branch, address, data, bytes, false, miss);
         Ok(())
     }
@@ -255,7 +379,7 @@ impl Aarch64Lowerer {
         index: u32,
         lane: u32,
     ) -> Result<(), LowerError> {
-        if !self.load_pin() {
+        if !self.load_pin()? {
             let last_index_bit = 12 + A64_FAST_TLB_BITS as u32 - 1;
             self.emit_bitfield(TMP, address, 0b10, 12, last_index_bit, OpWidth::W64)?;
             self.emit_addsub_shifted(TMP2, WRITE_TLB, TMP, false, false, 0, 4, OpWidth::W64)?;
@@ -292,11 +416,11 @@ impl Aarch64Lowerer {
         );
     }
 
-    /// Move `bytes` bytes between the host address X30 plus `address` and
-    /// registers.
+    /// Move `bytes` bytes between registers and the host address that is the sum of
+    /// `base` and `address`. Clobbers X30.
     fn host_access(
         &mut self,
-        address: u8,
+        [base, address]: [u8; 2],
         data: Data,
         bytes: u32,
         load: bool,
@@ -305,7 +429,7 @@ impl Aarch64Lowerer {
             Data::Scalar(register) => {
                 let size = bytes.trailing_zeros();
                 let word = 0x3820_6800 | (size << 30) | (u32::from(load) << 22);
-                self.v3(word, register, TMP2, address);
+                self.v3(word, register, base, address);
             }
             Data::Vector([register, ..]) if bytes <= 16 => {
                 let Some(register) = register else {
@@ -316,10 +440,10 @@ impl Aarch64Lowerer {
                 } else {
                     0x3c20_6800 | (bytes.trailing_zeros() << 30)
                 };
-                self.v3(word | (u32::from(load) << 22), register, TMP2, address);
+                self.v3(word | (u32::from(load) << 22), register, base, address);
             }
             Data::Vector(registers) => {
-                self.emit_addsub_reg(TMP2, TMP2, address, false, false, OpWidth::W64)?;
+                self.emit_addsub_reg(TMP2, base, address, false, false, OpWidth::W64)?;
                 self.vector_block(TMP2, 0, registers, bytes, load);
             }
         }
@@ -328,19 +452,20 @@ impl Aarch64Lowerer {
 
     /// Move `bytes` bytes between registers and a [`Place::Constant`].
     fn pinned_access(&mut self, distance: u32, data: Data, bytes: u32, load: bool) {
-        self.load_pin();
+        let pin = self.x86_simd.insn.pin;
+        let base = pin.map_or(TMP2, |pin| self.load_x86_pin(pin.slot));
         match data {
             Data::Scalar(register) => {
                 let size = bytes.trailing_zeros();
                 let unit = distance >> size;
-                self.emit_ldst_unsigned(register, TMP2, size, u32::from(load), unit);
+                self.emit_ldst_unsigned(register, base, size, u32::from(load), unit);
             }
             Data::Vector([register, ..]) if bytes <= 16 => {
                 if let Some(register) = register {
-                    self.v_ldst(register, TMP2, distance, bytes, load);
+                    self.v_ldst(register, base, distance, bytes, load);
                 }
             }
-            Data::Vector(registers) => self.vector_block(TMP2, distance, registers, bytes, load),
+            Data::Vector(registers) => self.vector_block(base, distance, registers, bytes, load),
         }
     }
 
@@ -389,6 +514,7 @@ impl Aarch64Lowerer {
         }
         let access = DeferredAccess {
             branch,
+            recent: self.x86_simd.insn.recent,
             resume: self.code.position(),
             id: self.x86_simd.insn.id,
             address,
@@ -406,6 +532,13 @@ impl Aarch64Lowerer {
     pub(super) fn emit_deferred_accesses(&mut self) -> Result<(), LowerError> {
         for access in std::mem::take(&mut self.x86_simd.deferred_accesses) {
             self.patch_imm19_to_current(access.branch)?;
+            if let Some(recent) = access.recent {
+                let miss = self.probe_other_page(&access, recent)?;
+                self.patch_imm19_to_current(miss)?;
+            }
+            if access.can_cross() {
+                self.access_two_pages(&access)?;
+            }
             if access.aligned {
                 let low = i64::from(access.bytes) - 1;
                 self.emit_logic_imm_mask(TMP, access.address, 0b00, low, OpWidth::W64)?;
@@ -431,6 +564,48 @@ impl Aarch64Lowerer {
                 self.transfer_access(TMP, &access);
             }
             self.emit_branch_to_offset(access.resume)?;
+        }
+        Ok(())
+    }
+
+    /// Perform an access whose first and last byte are in two pages that have entries,
+    /// see `page_crossings`. The code continues behind this one for every other access.
+    fn access_two_pages(&mut self, access: &DeferredAccess) -> Result<(), LowerError> {
+        let scratches @ [last, first, second] = [EXT, TMP2, TMP];
+        let table = tlb_register(access.load);
+        let mut misses = Vec::new();
+        if self.x86_simd.settings.mode32 {
+            // The access continues at address 0 behind 4 GiB - 1. 64-bit code can have
+            // given the table the page at 4 GiB.
+            let beyond = i64::from(access.bytes - 1);
+            self.emit_addsub_imm(last, access.address, beyond, false, false, OpWidth::W64)?;
+            self.emit_bitfield(last, last, 0b10, 32, 63, OpWidth::W64)?; // lsr #32
+            misses.push(self.code.position());
+            self.emit(0xb500_0000 | u32::from(last)); // cbnz last, <miss>
+        }
+        let sites = self.emit_two_entries(scratches, table, access.address, access.bytes)?;
+        let [first_missing, second_missing, apart] = sites;
+        // The host address is X30 plus the guest address.
+        self.emit_branch_to_offset(access.branch + 4)?;
+
+        misses.extend([first_missing, second_missing]);
+        if let Some(vectors) = access.split_vectors() {
+            self.patch_imm19_to_current(apart)?;
+            self.emit_logic_reg_n(second, second, first, 0b10, false, OpWidth::W64)?; // eor
+            misses.push(self.emit_branch_without_page(first));
+            if !access.load {
+                self.emit_tso_before_store();
+            }
+            self.emit_split_vectors(vectors, scratches)?;
+            if access.load {
+                self.emit_tso_after_load();
+            }
+            self.emit_branch_to_offset(access.resume)?;
+        } else {
+            misses.push(apart);
+        }
+        for miss in misses {
+            self.patch_imm19_to_current(miss)?;
         }
         Ok(())
     }

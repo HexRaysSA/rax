@@ -363,7 +363,7 @@ Top-level PC firmware fields (`bios`, `vga_bios`, `cdrom`, `boot_order`, `no_reb
 | `vcpus` | integer | 1 | `--vcpus` |
 | `threading_mode` | enum | `auto`, also accepts `parallel` and `deterministic` | `--threading-mode` |
 | `clock_mode` | enum | `wall` by default. See [scheduling restrictions](command-line.md#scheduling-and-time) for `retired` and `retired_with_idle`. | `--clock-mode` |
-| `quantum` | integer | 32,768 instructions or packets for software vCPUs with their own host threads. A value of 1,000 also selects 32,768. The [round-robin scheduler](command-line.md#scheduling-and-time) ignores this value. | `--quantum` |
+| `quantum` | integer | At most 32,768 instructions or packets in a slice of software vCPUs with their own host threads. A value of 1,000 also selects 32,768. The [round-robin scheduler](command-line.md#scheduling-and-time) ignores this value. | `--quantum` |
 | `hvf_parallel_vcpus` | boolean | false | `--hvf-parallel-vcpus` |
 | `io_threads` | integer | 2 workers for the NVMe and AHCI controllers. I/O runs inline with zero, with `deterministic` threading or with a retirement clock. | `--io-threads` |
 | `tso_policy` | enum | `auto`, also accepts `strict` and `relaxed`. See [memory ordering](command-line.md#scheduling-and-time) of x86-64 guests on AArch64 hosts. | `--tso-policy` |

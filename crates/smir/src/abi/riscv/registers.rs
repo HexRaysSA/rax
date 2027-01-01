@@ -131,7 +131,9 @@ pub struct RiscVGuestRegs {
     pub write_tlb_ptr: u64,
     /// Guest instructions retired so far during this multi-block native run.
     pub retired_count: u64,
-    /// Maximum instructions allowed to retire before exiting with `EXIT_BUDGET`.
+    /// Maximum instructions allowed to retire before exiting with `EXIT_BUDGET`. With
+    /// exact budgets, a region takes over a lower value after each callback of a load
+    /// or a store.
     pub retirement_budget: u64,
     /// Remaining backward-edge loop iterations before exiting with `EXIT_BUDGET`.
     pub loop_budget: u64,
@@ -141,8 +143,9 @@ pub struct RiscVGuestRegs {
     /// `RV_CALLOUT_*` values in [`super`].
     pub insn_fallback_fn: u64,
     /// Pointer to this vCPU's `VcpuKick` atomic bits (`*const AtomicU32`, or 0
-    /// when standalone). Checked on budgeted backedges for sub-microsecond
-    /// asynchronous preemption without waiting for `loop_budget` exhaustion.
+    /// when standalone). A region with exact budgets looks at it after 16,384
+    /// instructions, another one at every backward edge, and both before they go on in
+    /// another region.
     pub exit_request_ptr: u64,
     /// Pointer to the `[RvChainEntry; RV_CHAIN_ENTRIES]` table a chained exit
     /// searches for its target, or 0 to return to the runtime instead.
@@ -254,6 +257,11 @@ pub struct RiscVGuestRegs {
     /// must be looked up again, and otherwise 0. The field is 0 while only the
     /// runtime executes fences.
     pub fence_fn: u64,
+    /// Counts down the accesses to another page than the last one through the same
+    /// base register, see [`crate::abi::recent_pages`].
+    pub page_changes_left: u64,
+    /// Guest PC of the access that has counted down to 0.
+    pub page_change_pc: u64,
 }
 
 impl Default for RiscVGuestRegs {
@@ -322,6 +330,8 @@ impl Default for RiscVGuestRegs {
             distances: [0; 32],
             distance_mistakes: 0,
             fence_fn: 0,
+            page_changes_left: 0,
+            page_change_pc: 0,
         }
     }
 }
@@ -390,6 +400,8 @@ impl RiscVGuestRegs {
     pub const DISTANCES_OFFSET: i32 = offset_of!(Self, distances) as i32;
     pub const DISTANCE_MISTAKES_OFFSET: i32 = offset_of!(Self, distance_mistakes) as i32;
     pub const FENCE_FN_OFFSET: i32 = offset_of!(Self, fence_fn) as i32;
+    pub const PAGE_CHANGES_LEFT_OFFSET: i32 = offset_of!(Self, page_changes_left) as i32;
+    pub const PAGE_CHANGE_PC_OFFSET: i32 = offset_of!(Self, page_change_pc) as i32;
 
     /// Members of the last argument of [`Self::fence_fn`].
     pub const FENCE_ADDRESS: u64 = 1 << 0;
@@ -428,7 +440,7 @@ mod tests {
 
     #[test]
     fn native_register_layout_preserves_the_original_offsets() {
-        assert_eq!(size_of::<RiscVGuestRegs>(), 1800);
+        assert_eq!(size_of::<RiscVGuestRegs>(), 1816);
         assert_eq!(RiscVGuestRegs::X_OFFSET, 0);
         assert_eq!(RiscVGuestRegs::F_OFFSET, 256);
         assert_eq!(RiscVGuestRegs::PC_OFFSET, 512);
@@ -467,5 +479,7 @@ mod tests {
         assert_eq!(RiscVGuestRegs::DISTANCES_OFFSET, 1528);
         assert_eq!(RiscVGuestRegs::DISTANCE_MISTAKES_OFFSET, 1784);
         assert_eq!(RiscVGuestRegs::FENCE_FN_OFFSET, 1792);
+        assert_eq!(RiscVGuestRegs::PAGE_CHANGES_LEFT_OFFSET, 1800);
+        assert_eq!(RiscVGuestRegs::PAGE_CHANGE_PC_OFFSET, 1808);
     }
 }

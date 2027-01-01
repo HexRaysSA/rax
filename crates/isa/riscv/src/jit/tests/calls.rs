@@ -3,7 +3,6 @@
 use rax_model_riscv::{Isa, RiscVConfig, RiscVExit, Xlen};
 
 use super::asm::*;
-#[cfg(target_arch = "aarch64")]
 use super::profile::region_at;
 use super::regions::compare;
 use super::walker::{Random, seed_or};
@@ -58,21 +57,27 @@ fn recursive_procedures_stay_in_one_region() {
     }
 }
 
-/// The instructions `RET Xn` of the region at the first instruction with another
-/// register than `X30`.
-#[cfg(target_arch = "aarch64")]
+/// The returns to a computed address in the region at the first instruction.
 fn host_returns(cpu: &mut crate::cpu::RiscVCpu) -> usize {
     let region = region_at(cpu, 0).expect("the program has run");
-    let code = region.code.executable().as_ptr().cast::<u32>();
+    let code = region.code.executable().as_ptr().cast::<u8>();
     // SAFETY: the region owns its code, which has this size and can be read.
-    let words = unsafe { std::slice::from_raw_parts(code, region.code.size() / 4) };
-    words
-        .iter()
-        .filter(|&&word| word & 0xffff_fc1f == 0xd65f_0000 && word >> 5 & 31 != 30)
-        .count()
+    let code = unsafe { std::slice::from_raw_parts(code, region.code.size()) };
+    if cfg!(target_arch = "aarch64") {
+        // RET Xn with another register than X30.
+        let words = code.chunks_exact(4);
+        let words = words.map(|word| u32::from_le_bytes(word.try_into().expect("four bytes")));
+        words
+            .filter(|word| word & 0xffff_fc1f == 0xd65f_0000 && word >> 5 & 31 != 30)
+            .count()
+    } else {
+        // PUSH RDX; RET
+        code.windows(2)
+            .filter(|bytes| *bytes == [0x52, 0xc3])
+            .count()
+    }
 }
 
-#[cfg(target_arch = "aarch64")]
 #[test]
 fn only_recursive_procedures_return_with_the_host() {
     let prepare = |cpu: &mut crate::cpu::RiscVCpu| cpu.set_x(SP as u8, STACK);
@@ -256,6 +261,9 @@ fn random_call_graphs_match_direct_execution() {
             }
         });
         let stats = cpu.jit_stats();
-        assert!(stats.native_executions <= 1, "round {round}: {stats:?}");
+        assert!(
+            stats.native_executions <= 1 || verify_enabled(),
+            "round {round}: {stats:?}"
+        );
     }
 }

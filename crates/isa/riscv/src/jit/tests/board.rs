@@ -14,7 +14,7 @@ const DEVICE_LEN: u64 = 0x1000;
 pub const COUNTER: u64 = DEVICE + 0x800;
 /// Stores change the level of the machine external interrupt to bit 0.
 pub const INTERRUPT: u64 = DEVICE + 0x808;
-/// Stores need the embedder.
+/// Accesses need the embedder.
 pub const REQUEST: u64 = DEVICE + 0x810;
 const MEIP: u64 = 1 << cause::INT_M_EXTERNAL;
 
@@ -34,7 +34,7 @@ pub struct Controls {
     /// Value of [`COUNTER`]. An embedder sets it before each step.
     pub instret: AtomicU64,
     pub interrupt: AtomicBool,
-    /// Number of stores to [`REQUEST`] that the embedder has not seen.
+    /// Number of accesses of [`REQUEST`] that the embedder has not seen.
     pub requests: AtomicU64,
 }
 
@@ -110,6 +110,9 @@ impl Memory for Board {
             return Err(refused(address, buffer.len()));
         }
         let reads = self.controls.device_reads.fetch_add(1, Ordering::Relaxed);
+        if address == REQUEST {
+            self.controls.requests.fetch_add(1, Ordering::Relaxed);
+        }
         let value = if address == COUNTER {
             self.controls.instret.load(Ordering::Relaxed)
         } else {

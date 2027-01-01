@@ -431,6 +431,25 @@ fn t32_halfword_products_accumulate_into_a_register_pair() {
     }
 }
 
+/// The target of BLX (immediate) is a word address. Its encoding is UNDEFINED
+/// with the H bit (`aarch32_BL_i_T2_A` in
+/// `docs/architecture/arm/asl/arm_instrs.asl`).
+#[test]
+fn t32_blx_exists_only_for_word_addresses() {
+    let run = |raw: u32| {
+        let mut cpu = thumb_cpu(0x1002);
+        let mut mem = make_mem();
+        let result = Executor::new(&mut cpu, &mut mem).execute(&t32(raw));
+        (result, cpu.regs[14], cpu.cpsr.t)
+    };
+    let (result, link, is_thumb) = run(0xf000_e802);
+    assert!(matches!(result, ExecResult::Branch(0x1008)), "{result:?}");
+    assert_eq!((link, is_thumb), (0x1007, false));
+    let (result, link, is_thumb) = run(0xf000_e803);
+    assert!(matches!(result, ExecResult::Undefined), "{result:?}");
+    assert_eq!((link, is_thumb), (0, true));
+}
+
 #[test]
 fn thumb_cps_masks_only_above_user_mode_and_bxj_is_bx() {
     let t16 = |hw| rax_model_arm::decoder::ThumbDecoder::decode_16bit(hw).unwrap();
@@ -501,4 +520,55 @@ fn neon_alignment_qualifiers_fault_before_any_access() {
         result,
         ExecResult::MemoryFault(MemoryError::Unaligned(0x2004))
     ));
+}
+
+/// The elements of an access without an alignment qualifier are read and
+/// written with MemU, which checks the alignment when SCTLR.A is set. VLD1.64
+/// and VST1.64 check the one of 8 bytes (`aarch32_VLD1_m_A` in
+/// `docs/architecture/arm/asl/arm_instrs.asl`).
+#[test]
+fn neon_elements_have_to_be_aligned_with_alignment_checks() {
+    let run = |raw: u32, addr: u32, is_strict: bool| {
+        let mut cpu = make_cpu();
+        cpu.vfp.fpexc = 0x4000_0000;
+        cpu.regs[0] = addr;
+        cpu.cp15.sctlr.set_a(is_strict);
+        let mut mem = make_mem();
+        Executor::new(&mut cpu, &mut mem).execute(&a32(raw))
+    };
+    for (raw, size, form) in [
+        (0xf420_070f, 1, "vld1.8 {d0}, [r0]"),
+        (0xf420_074f, 2, "vld1.16 {d0}, [r0]"),
+        (0xf420_078f, 4, "vld1.32 {d0}, [r0]"),
+        (0xf420_07cf, 8, "vld1.64 {d0}, [r0]"),
+        (0xf400_07cf, 8, "vst1.64 {d0}, [r0]"),
+        (0xf400_088f, 4, "vst2.32 {d0, d1}, [r0]"),
+        (0xf420_044f, 2, "vld3.16 {d0-d2}, [r0]"),
+        (0xf4a0_080f, 4, "vld1.32 {d0[0]}, [r0]"),
+        (0xf480_050f, 2, "vst2.16 {d0[0], d1[0]}, [r0]"),
+        (0xf4a0_0e8f, 4, "vld3.32 {d0[]-d2[]}, [r0]"),
+    ] {
+        completes(run(raw, 0x2000 + size, true));
+        completes(run(raw, 0x2000 + size / 2, false));
+        let bad = 0x2001;
+        match run(raw, bad, true) {
+            ExecResult::MemoryFault(MemoryError::Unaligned(address)) => {
+                assert!(size > 1 && address == bad, "{form}: {address:#x}");
+            }
+            result => {
+                assert_eq!(size, 1, "{form}: {result:?}");
+                completes(result);
+            }
+        }
+        if size == 8 {
+            let result = run(raw, 0x2004, true);
+            assert!(
+                matches!(
+                    result,
+                    ExecResult::MemoryFault(MemoryError::Unaligned(0x2004))
+                ),
+                "{form}: {result:?}"
+            );
+        }
+    }
 }

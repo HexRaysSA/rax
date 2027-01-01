@@ -1,5 +1,8 @@
 //! Loads that decide a branch and expect the host address of their operand.
 //!
+//! Only accesses do that which seldom are in the page of the last access through the
+//! same register. The tests tell the CPU so, for one half of the random programs.
+//!
 //! The programs compare values from memory while their pointers move between pages
 //! with different distances to the host memory. They run like those of
 //! `page_loops.rs`, so that pages also change their frame between two slices.
@@ -10,12 +13,13 @@
 use rax_smir::abi::aarch64::Aarch64GuestRegs;
 
 use super::super::super::JitRegion;
+use super::super::host::scatter_accesses;
 use super::super::page_loops::{
     BASES, COUNT, Choices, INDEX, Operand, RAX, RDX, RSI, Totals, VALUES, access, compare,
     counted_loop, displacement, insn, move_register, registers, set_register,
 };
 use super::shared_lookups::{CODE, DATA, machines, start};
-use super::{host_code, region_at_rip, setting};
+use super::{Pair, host_code, region_at_rip, setting};
 
 const SEED: u64 = 0x6469_7374;
 const PROGRAMS: u64 = 250;
@@ -117,7 +121,7 @@ fn searches_in_several_pages_match_the_interpreter() {
     );
     assert!(complete > count / 16, "{complete} programs ended");
     assert!(
-        with_form > count * 3 / 4,
+        with_form > count * 3 / 8,
         "{with_form} programs with the form"
     );
     assert!(retired > 50 * count, "{retired} instructions");
@@ -138,6 +142,16 @@ fn alternate(other: u32, passes: u32) -> Vec<u8> {
     counted_loop(&body, passes)
 }
 
+/// Start [`alternate`] with accesses that native code does not expect in the last page.
+fn load_alternate(pair: &mut Pair, other: u32, passes: u32) {
+    let code = alternate(other, passes);
+    pair.native.cpu.jit_host.verify = false;
+    scatter_accesses(&mut pair.native.cpu, CODE..CODE + code.len() as u64);
+    pair.load(CODE, &code);
+    pair.both(|machine| start(machine, CODE, DATA, 0));
+    pair.both(|machine| machine.cpu.regs.rsi = DATA);
+}
+
 /// Native code counts the loads that expected another distance, and only them.
 #[test]
 fn wrong_distances_are_counted() {
@@ -149,10 +163,7 @@ fn wrong_distances_are_counted() {
     ];
     for (name, other, expected) in programs {
         let mut pair = machines();
-        pair.native.cpu.jit_host.verify = false;
-        pair.load(CODE, &alternate(other, PASSES));
-        pair.both(|machine| start(machine, CODE, DATA, 0));
-        pair.both(|machine| machine.cpu.regs.rsi = DATA);
+        load_alternate(&mut pair, other, PASSES);
         let region = region_at_rip(&mut pair.native.cpu).expect("the program has a region");
         assert!(expects_distances(&region), "{name}");
         let stop = pair.assert_agrees(1000, name);
@@ -169,10 +180,7 @@ fn a_cpu_with_many_mistakes_stops_expecting_distances() {
     const PASSES: u32 = 20_000;
     for (name, other, expected) in [("two frames", 0x1000, false), ("one frame", 0x2000, true)] {
         let mut pair = machines();
-        pair.native.cpu.jit_host.verify = false;
-        pair.load(CODE, &alternate(other, PASSES));
-        pair.both(|machine| start(machine, CODE, DATA, 0));
-        pair.both(|machine| machine.cpu.regs.rsi = DATA);
+        load_alternate(&mut pair, other, PASSES);
         let stop = pair.assert_agrees(10 * u64::from(PASSES), name);
         assert_eq!(stop.reason, "end", "{name}");
         pair.native.cpu.regs.rip = CODE;

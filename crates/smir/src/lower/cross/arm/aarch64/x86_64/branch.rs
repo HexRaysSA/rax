@@ -8,6 +8,8 @@ use crate::lower::LowerError;
 use crate::lower::regalloc::PhysReg;
 use crate::lower::x86_64::X86Cond;
 
+use super::conditional_compare::Skips;
+use super::flag_plan::EdgeStore;
 use super::flags::{HostCondition, HostNzcv};
 use super::homes::StateWord;
 use super::{A64_PC_OFFSET, ACC, Aarch64X86_64Lowerer, HI, RHS, STATE};
@@ -22,9 +24,8 @@ const CMP_OPCODE: u8 = 0x38;
 /// Where an edge leads.
 #[derive(Clone, Copy, Debug)]
 enum Destination {
-    /// To another block, after NZCV is stored if `stores_nzcv` is set. NZCV is
-    /// where the block expects it otherwise.
-    Block { target: BlockId, stores_nzcv: bool },
+    /// To another block, after a store that lets the block find NZCV.
+    Block { target: BlockId, store: EdgeStore },
     /// To another block as long as the budgets last, otherwise to the caller at
     /// the given guest PC.
     Budgeted(BlockId, u64),
@@ -53,7 +54,7 @@ impl Edge {
     /// with code that rarely runs.
     fn is_direct(self) -> bool {
         match self.destination {
-            Destination::Block { stores_nzcv, .. } => !stores_nzcv && self.count == 0,
+            Destination::Block { store, .. } => store == EdgeStore::Nothing && self.count == 0,
             Destination::Budgeted(..) => false,
             Destination::Exit(_) => true,
         }
@@ -69,13 +70,21 @@ impl Aarch64X86_64Lowerer {
             Some(&pc) => Destination::Exit(pc),
             None => Destination::Block {
                 target,
-                stores_nzcv: self.nzcv_only_in_host_flags()
-                    && self.region.needs_nzcv_on_entry(target),
+                store: self.edge_store(target),
             },
         };
         Edge {
             destination,
             count: self.count_on_edge(target, pending),
+        }
+    }
+
+    /// What the ordinary code of an edge from the current block to `target` stores.
+    fn edge_store(&self, target: BlockId) -> EdgeStore {
+        if self.lacks_stored_nzcv() {
+            self.region.flags.edge_store(self.block, target)
+        } else {
+            EdgeStore::Nothing
         }
     }
 
@@ -91,13 +100,8 @@ impl Aarch64X86_64Lowerer {
     fn emit_edge(&mut self, edge: Edge, next: Option<BlockId>) -> Result<(), LowerError> {
         let Edge { destination, count } = edge;
         match destination {
-            Destination::Block {
-                target,
-                stores_nzcv,
-            } => {
-                if stores_nzcv {
-                    self.store_host_nzcv();
-                }
+            Destination::Block { target, store } => {
+                self.emit_edge_store(store)?;
                 self.forget_host_nzcv();
                 self.emit_count_instructions(count);
                 self.emit_jump_to_block(target, next);
@@ -106,7 +110,7 @@ impl Aarch64X86_64Lowerer {
                 self.emit_budgeted_edge(target, pc, count, next)?;
             }
             Destination::Exit(pc) => {
-                self.store_host_nzcv();
+                self.complete_stored_nzcv()?;
                 self.forget_host_nzcv();
                 self.emit_count_instructions(count);
                 self.emit_exit_to_guest_addr(pc);
@@ -135,14 +139,18 @@ impl Aarch64X86_64Lowerer {
         Ok(())
     }
 
+    /// Follow `when_true` if `condition` holds and `when_false` if not. The jumps of
+    /// `skips`, which are in front of the test of `condition`, follow one of them too.
     fn lower_conditional_branch(
         &mut self,
         condition: HostCondition,
+        skips: Skips,
         when_true: Edge,
         when_false: Edge,
         next: Option<BlockId>,
     ) -> Result<(), LowerError> {
         if condition == HostCondition::Always {
+            debug_assert!(skips.jumps.is_empty());
             return self.emit_edge(when_true, next);
         }
         let flags = self.host_nzcv;
@@ -162,7 +170,13 @@ impl Aarch64X86_64Lowerer {
         } else {
             (condition, when_true, when_false)
         };
-        let jumps = self.emit_jump_if(condition)?;
+        let mut jumps = self.emit_jump_if(condition)?;
+        if skips.condition_holds == jumps_if_false {
+            // The code of the other edge starts here.
+            self.patch_all_to_current(&skips.jumps)?;
+        } else {
+            jumps.extend(skips.jumps);
+        }
         if taken.is_direct() {
             self.connect_jumps(jumps, taken, flags)?;
             return self.emit_edge(inline, next);
@@ -183,21 +197,28 @@ impl Aarch64X86_64Lowerer {
         count: u64,
         next: Option<BlockId>,
     ) -> Result<(), LowerError> {
-        if self.region.needs_nzcv_on_entry(target) {
-            self.store_host_nzcv();
-        }
-        let postponed = self.postpone_nzcv_store();
+        let store = self.edge_store(target);
+        self.emit_edge_store(store)?;
+        let compares_again = store != EdgeStore::Nzcv && self.can_compare_again();
+        let postponed = if compares_again {
+            None
+        } else {
+            self.postpone_nzcv_store()
+        };
         self.forget_host_nzcv();
         self.emit_count_instructions(count);
         let leave = move |s: &mut Self| {
-            if let Some(form) = postponed {
+            if compares_again {
+                s.complete_stored_nzcv()?;
+            } else if let Some(form) = postponed {
                 s.emit_store_captured_flags(form);
             }
             s.emit_exit_to_guest_addr_with_reason(resume_pc, Aarch64GuestRegs::EXIT_REASON_BUDGET);
             Ok(())
         };
         if let Some(edge) = self.page_edge(target) {
-            return self.emit_page_edge(edge, leave);
+            let guard_needs_nzcv = self.region.flags.stored_on_entry.contains(&edge.guard);
+            return self.emit_page_edge(edge, compares_again && guard_needs_nzcv, leave);
         }
         if self.linked.is_some() {
             let covered = self.emit_limit_comparison();
@@ -323,10 +344,14 @@ impl Aarch64X86_64Lowerer {
                 true_target,
                 false_target,
             } => {
-                let condition = self.emit_branch_condition(*cond)?;
+                let (condition, skips) = match self.waiting_compare.take() {
+                    Some(waiting) => self.emit_waiting_compare(&waiting, *cond)?,
+                    None => (self.emit_branch_condition(*cond)?, Skips::default()),
+                };
                 let when_true = self.edge(block.id, *true_target, pending);
                 let when_false = self.edge(block.id, *false_target, pending);
-                return self.lower_conditional_branch(condition, when_true, when_false, next);
+                return self
+                    .lower_conditional_branch(condition, skips, when_true, when_false, next);
             }
             Terminator::Switch {
                 index,
@@ -368,8 +393,7 @@ impl Aarch64X86_64Lowerer {
             Terminator::Trap { .. } | Terminator::Unreachable => {
                 // The interpreter raises the exception at the instruction.
                 let pc = block.ops.last().map_or(block.guest_pc, |op| op.guest_pc);
-                self.emit_fault_bail(pc);
-                Ok(())
+                self.emit_fault_bail(pc)
             }
             other => Err(LowerError::UnsupportedOp {
                 op: format!("AArch64-to-x86 terminator {other:?}"),

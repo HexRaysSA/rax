@@ -99,7 +99,7 @@ impl Aarch64X86_64Lowerer {
                 lanes,
                 negate_product,
                 negate_acc,
-            } if self.host.fma => {
+            } if self.host.has_fused_operations() => {
                 let inline = Inline::Fused {
                     factors: [src1, src2],
                     accumulator: acc,

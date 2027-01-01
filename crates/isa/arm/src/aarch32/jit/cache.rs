@@ -1,17 +1,19 @@
 //! Compiled regions.
 
-use super::config::{Fingerprint, TranslationState, region_config};
+use super::config::{Admission, Fingerprint, TranslationState, region_config};
 use super::discover::{SITE_CAPACITY, Source};
 use super::links::{ClosedTable, LinkedState, Links};
+use super::scattered::Scattered;
 use super::views::{Translations, Views};
 use super::{DataUse, PAGE_SIZE, RegionEnv, RegionStats, StaleAddresses};
 use crate::aarch32::memory::tlb::EndedTranslations;
 use rax_model_arm::decoder::DecodedInsn;
 use rax_smir::abi::aarch32::links::{A32LinkTable, A32StateLink};
-use rax_smir::abi::aarch32::region::{A32TranslationTable, a32_jump_target};
+use rax_smir::abi::aarch32::region::{A32NativeState, A32TranslationTable, a32_jump_target};
 use rax_smir::lower::cross::arm::aarch32::region::op::ItState;
 use rax_smir::lower::cross::arm::aarch32::region::{RegionConfig, ServiceSite};
 use rax_smir::runtime::executable_memory::ExecutableMemory;
+use rax_smir::runtime::page_changes::ComparedPages;
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hash, Hasher};
 
@@ -100,6 +102,7 @@ impl Hash for Start {
 /// Regions of one CPU configuration.
 pub(super) struct Context {
     pub(super) config: RegionConfig,
+    admission: Admission,
     /// Blocks by their start and [`Source::key`] of the page.
     entries: AddressMap<(Start, u64), Entry>,
     /// Entries seen where no code starts.
@@ -107,9 +110,10 @@ pub(super) struct Context {
 }
 
 impl Context {
-    fn new(config: RegionConfig) -> Self {
+    fn new(config: RegionConfig, admission: Admission) -> Self {
         Context {
             config,
+            admission,
             entries: AddressMap::default(),
             heat: AddressMap::default(),
         }
@@ -156,15 +160,32 @@ pub(super) struct Site {
     pub(super) decoded: Option<DecodedInsn>,
 }
 
+/// Where a region starts that is to be compiled.
+#[derive(Clone, Copy)]
+pub(super) struct Origin {
+    pub(super) context: usize,
+    pub(super) start: Start,
+    /// The [key](Source::key) of the page with the start.
+    pub(super) key: u64,
+    /// The place among all regions in the order in which they are compiled. A region that
+    /// is compiled again keeps it, because it has no block that an earlier one has.
+    pub(super) order: u64,
+}
+
 /// A compiled region.
 pub(super) struct RegionRecord {
     pub(super) context: usize,
+    pub(super) start: Start,
+    /// See [`Origin::order`].
+    pub(super) order: u64,
     pub(super) code: ExecutableMemory,
     pub(super) code_size: usize,
     /// Start, code offset and needed budget of each block.
     pub(super) blocks: Vec<(Start, usize, u32)>,
     pub(super) sites: Vec<Site>,
     pub(super) sources: Vec<Source>,
+    /// The accesses that look at the last page of their base register.
+    pub(super) compared: ComparedPages,
 }
 
 impl RegionRecord {
@@ -216,6 +237,9 @@ pub(super) struct Cache {
     /// Exclusive loads, by address with the T bit, that always use the shared
     /// monitor when other CPUs share the memory.
     pub(super) unpairable: HashSet<u32>,
+    pub(super) scattered: Scattered,
+    /// The regions to compile again although their code is the same, in their order.
+    pub(super) replaced: Vec<Origin>,
     pub(super) tracking: Tracking,
     pub(super) stats: RegionStats,
     selection: Option<Selection>,
@@ -381,7 +405,7 @@ impl Cache {
             baseline_host: self.baseline_host,
             ..region_config(env)
         };
-        let context = self.context_for(config);
+        let context = self.context_for(config, Admission::of(env.cpu()));
         if self.fingerprints.len() >= FINGERPRINT_LIMIT {
             self.fingerprints.clear();
         }
@@ -389,23 +413,35 @@ impl Cache {
         context
     }
 
-    fn context_for(&mut self, config: RegionConfig) -> usize {
+    fn context_for(&mut self, config: RegionConfig, admission: Admission) -> usize {
         if let Some(index) = self
             .contexts
             .iter()
-            .position(|context| context.config == config)
+            .position(|context| context.config == config && context.admission == admission)
         {
             return index;
         }
         if self.contexts.len() >= CONTEXT_LIMIT {
             self.clear();
         }
-        self.contexts.push(Context::new(config));
+        self.contexts.push(Context::new(config, admission));
         self.contexts.len() - 1
     }
 
     pub(super) fn len(&self) -> usize {
         self.regions.len() - self.free.len()
+    }
+
+    /// The jump targets of the blocks of each region, in the order of the regions.
+    #[cfg(test)]
+    pub(super) fn blocks(&self) -> Vec<Vec<u32>> {
+        let mut regions: Vec<_> = self.regions.iter().flatten().collect();
+        regions.sort_unstable_by_key(|region| region.order);
+        let blocks = |region: &RegionRecord| {
+            let starts = region.blocks.iter().map(|(start, _, _)| start.target);
+            starts.collect()
+        };
+        regions.into_iter().map(blocks).collect()
     }
 
     /// Frees the regions removed so far. No region may be running.
@@ -423,6 +459,7 @@ impl Cache {
         self.views.clear();
         self.fingerprints.clear();
         self.unpairable.clear();
+        self.replaced.clear();
     }
 
     /// Removes all regions and keeps the contexts.
@@ -585,7 +622,45 @@ impl Cache {
         self.regions[slot] = Some(record);
     }
 
+    /// Removes the regions with an access of which native code has reported in `state`
+    /// that it rarely finds its page where it looks first. The next regions have it look
+    /// into the table.
+    pub(super) fn look_at_page_changes(&mut self, state: &mut A32NativeState) {
+        let regions = self.regions.iter().flatten();
+        let compared = regions.map(|region| &region.compared);
+        let instructions = self.stats.native_instructions;
+        let Some(access) = self.scattered.take_report(state, instructions, compared) else {
+            return;
+        };
+        for slot in 0..self.regions.len() {
+            let record = self.regions[slot].as_ref();
+            let Some(record) = record.filter(|record| record.compared.has(access)) else {
+                continue;
+            };
+            let origin = Origin {
+                context: record.context,
+                start: record.start,
+                key: record.key(record.start),
+                order: record.order,
+            };
+            self.replaced.push(origin);
+            self.take_out(slot);
+            self.stats.scattered += 1;
+        }
+        // In the same order, each region gets the same blocks again, and so the code behind
+        // its calls.
+        self.replaced.sort_unstable_by_key(|region| region.order);
+    }
+
+    /// Removes a region whose code has changed.
     fn remove(&mut self, slot: usize) {
+        if self.regions[slot].is_some() {
+            self.take_out(slot);
+            self.stats.invalidated += 1;
+        }
+    }
+
+    fn take_out(&mut self, slot: usize) {
         let Some(record) = self.regions[slot].take() else {
             return;
         };
@@ -611,7 +686,6 @@ impl Cache {
             }
         }
         self.code_size -= record.code_size;
-        self.stats.invalidated += 1;
         self.free.push(slot);
         self.graveyard.push(record);
     }

@@ -255,6 +255,8 @@ pub(super) mod native {
         pub(in crate::lower::tests) accesses: usize,
         /// Number of the call that a helper refuses, from 1.
         pub(in crate::lower::tests) refused: usize,
+        /// MXCSR of the host in the last call.
+        pub(in crate::lower::tests) mxcsr: u32,
         /// The second page has the bytes of the third one, so that its distance to
         /// the host is not that of the first one.
         pub(in crate::lower::tests) is_moved: bool,
@@ -268,6 +270,7 @@ pub(super) mod native {
                     .collect(),
                 accesses: 0,
                 refused: 0,
+                mxcsr: 0,
                 is_moved: false,
             }
         }
@@ -309,6 +312,14 @@ pub(super) mod native {
         }
     }
 
+    /// MXCSR of the host.
+    pub(in crate::lower::tests) fn host_mxcsr() -> u32 {
+        let mut value = 0u32;
+        // SAFETY: the instruction writes 32 bits to the variable.
+        unsafe { asm!("stmxcsr [{}]", in(reg) &raw mut value, options(nostack, preserves_flags)) };
+        value
+    }
+
     /// Change what a call does not have to preserve.
     fn clobber() {
         // SAFETY: the registers are outputs, and the flags are clobbered by
@@ -342,6 +353,7 @@ pub(super) mod native {
         // else uses it while the region runs.
         let memory = unsafe { &mut *memory };
         memory.accesses += 1;
+        memory.mxcsr = host_mxcsr();
         if memory.accesses == memory.refused {
             return Loaded { value: 0x5A, ok: 0 };
         }
@@ -360,6 +372,7 @@ pub(super) mod native {
         // SAFETY: as in `load_helper`.
         let memory = unsafe { &mut *memory };
         memory.accesses += 1;
+        memory.mxcsr = host_mxcsr();
         if memory.accesses == memory.refused {
             return 0;
         }

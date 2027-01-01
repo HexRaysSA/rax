@@ -214,6 +214,7 @@ fn stats_when_warm(env: &mut TestEnv, budget: u32) -> RegionStats {
         system: after.system - before.system,
         fills: after.fills - before.fills,
         invalidated: after.invalidated - before.invalidated,
+        scattered: after.scattered - before.scattered,
         verified_instructions: after.verified_instructions - before.verified_instructions,
     }
 }

@@ -14,9 +14,9 @@
 # Why shard by binary instead of cargo-nextest: nextest runs each test in its own
 # process, and in a suite this large the per-test spawn overhead dominates. Plain
 # `cargo test` retains in-process parallelism for the host-independent corpus
-# shards. The unit and SMIR-host shards execute raw native JIT mappings and
-# verifier replays, so their individual harnesses are serialized while the
-# matrix jobs remain parallel. (The genuinely heavy compiled test binaries —
+# shards. The library jobs and the unit and SMIR-host shards execute raw native
+# JIT mappings and verifier replays, so their individual harnesses are
+# serialized while the matrix jobs remain parallel. (The genuinely heavy compiled test binaries —
 # arm_diff / diff_fuzz / differential / the EVEX diff — live in the
 # differential.yml and kvm.yml lanes; the big neon_sweep / sve2_sweep /
 # aarch32_sweep files are data tables `include!`d by the Arm differential
@@ -47,8 +47,8 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  macos-library:
-    uses: ./.github/workflows/macos-library.yml
+  library:
+    uses: ./.github/workflows/library.yml
     with:
       profile: ${{ inputs.profile || 'dev' }}
 
@@ -66,7 +66,8 @@ jobs:
           # macos-intel omits smir-jit. The trampoline has a Mach-O variant, but no lane of this suite covers it.
           - { name: macos-intel, os: macos-15-intel,   features: "--no-default-features --features all-guests,all-personalities,x86_64-suite" }
         shard:
-          # unit tests + the self-contained boot / roundtrip / oracle binaries.
+          # The self-contained boot, roundtrip, oracle and process binaries. The
+          # library job runs the unit tests of the engine crates.
           - { name: unit,      tests: "--test ci_actions_pinned --test smir_avx10_roundtrip --test isa_oracle --test ebpf_diff --test ebpf_smir_lift --test hexagon_bare_metal --test riscv_boot --test pc_seabios_boot --test realmode_boot --test user_linux --test user_darwin --test windows_directory_events --test user_windows --test concurrency_memory_model --test concurrency_smp_vm --test concurrency_user_parallel --test concurrency_gdb_parallel --test concurrency_observability_oracle", harness: "--include-ignored --test-threads=1 --nocapture --skip measure_" }
           # Backend fixtures and device owners; SDK parity executes on macOS.
           - { name: backend-devices, tests: "--features hvf --test hvf_sdk_abi --test hvf_xsetbv --test hvf_run_loop --test hvf_cr8 --test hvf_apic_identity --test hvf_sync_exits --test hvf_event_injection --test hvf_interrupt_shadow --test hvf_port_io --test hvf_guest_translation --test hvf_mmio --test hvf_memory --test controller_irq --test hvf_controls --test nvme_prp --test nvme_sgl --test nvme_queues --test nvme_admission --test nvme_commands --test virtio_indirect --test virtio_ranges --test checkpoint_config --test ahci_dma --test storage_images --test storage_config --test controller_checkpoint --test pci_checkpoint --test pci_endpoint_checkpoint --test runtime_pci_checkpoint --test checkpoint_pci --test restore_admission --test checkpoint_physical_memory --test runtime_checkpoint_bundle --test checkpoint_resume --test checkpoint_cpus --test retirement_budget --test vm_timing --test vm_recording --test retired_clock --test checkpoint_clock --test cortexm_dispatch --test retirement_clock --test x86_retired_tsc --test aarch64_step_jit --test counter_ticks --test hvf_arm64_state --test hvf_arm64_mmio --test riscv_hartid --test aarch64_affinity --test aarch64_cluster --test a32_fp_controls --test a32_fp_pairs --test x86_fault_retirement --bin rax", harness: "--test-threads=1 --nocapture" }
@@ -87,19 +88,11 @@ jobs:
         with:
           toolchain: stable
           cache-key: full-${{ matrix.platform.name }}-${{ matrix.shard.name }}
-      - name: Reserve headroom for Linux library test compilation
-        if: runner.os == 'Linux' && matrix.shard.name == 'unit'
-        run: bash tools/ci/linux-library-memory.sh
       - name: cargo test (${{ matrix.shard.name }})
         shell: bash
         run: |
           profile_flag=""
           if [ "${{ inputs.profile }}" = "release" ]; then profile_flag="--release"; fi
-          if [ "${{ matrix.shard.name }}" = "unit" ] && [ "$RUNNER_OS" = "Linux" ]; then
-            # Tracing keeps x86 regions from entering each other, which tests
-            # of the library count.
-            cargo test $profile_flag ${{ matrix.platform.features }} --lib --test smir_components -- ${{ matrix.shard.harness }}
-          fi
           if [ "${{ matrix.shard.name }}" = "unit" ] || [ "${{ matrix.shard.name }}" = "smir-host" ]; then
             export RAX_JIT_TRACE=1
           fi

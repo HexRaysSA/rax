@@ -7,6 +7,9 @@ use crate::ir::types::Condition;
 use crate::ir::types::OpWidth::{self, W8, W32, W64};
 use crate::lower::regalloc::PhysReg::{self, *};
 use crate::lower::x86_64::X86Cond;
+use crate::lower::x86_64::older_hosts::steps::insn;
+use crate::lower::x86_64::older_hosts::{Source, VexInstruction, replace};
+use rax_core::extensions::x86_64::{self as extensions, Extensions};
 
 const XMM0: PhysReg = PhysReg::Xmm(0);
 const XMM1: PhysReg = PhysReg::Xmm(1);
@@ -19,6 +22,24 @@ fn precision(double: bool) -> u8 {
 
 fn width(wide: bool) -> OpWidth {
     if wide { W64 } else { W32 }
+}
+
+/// Instructions up to SSE4.2 for a fused operation of FMA on XMM2, XMM0 and XMM1, if the
+/// host needs them.
+fn fused_without_fma(opcode: u8) -> Option<Vec<u8>> {
+    let host = extensions::host();
+    if host.contains(Extensions::FMA) || !host.contains(Extensions::SSE42) {
+        return None;
+    }
+    let replacement = replace(VexInstruction {
+        insn: insn(2, 1, opcode),
+        register: 2,
+        first: 0,
+        source: Source::Register(1),
+        immediate: None,
+    })?;
+    debug_assert!(replacement.memory.is_none());
+    Some(replacement.before)
 }
 
 impl Emitter<'_> {
@@ -101,7 +122,10 @@ impl Emitter<'_> {
                 self.to_vector(XMM2, c, false);
                 // VFMADD231SS or VFNMADD231SS XMM2,XMM0,XMM1
                 let opcode = if subtract { 0xbd } else { 0xb9 };
-                self.x.code.emit_bytes(&[0xc4, 0xe2, 0x79, opcode, 0xd1]);
+                match fused_without_fma(opcode) {
+                    Some(steps) => self.x.code.emit_bytes(&steps),
+                    None => self.x.code.emit_bytes(&[0xc4, 0xe2, 0x79, opcode, 0xd1]),
+                }
                 self.check_result(XMM2, false, code.special);
             }
             Kind::Compare(condition) => {

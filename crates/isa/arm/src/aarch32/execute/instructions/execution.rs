@@ -827,6 +827,10 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         };
 
         // Switch mode
+        if self.cpu.cpsr.mode == ProcessorMode::Monitor as u8 {
+            self.cpu.cp15.scr &= !1;
+            self.cpu.set_nonsecure(false);
+        }
         self.cpu.change_mode(target_mode);
 
         // Set SPSR
@@ -838,10 +842,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         self.cpu.regs[14] = return_addr;
 
         // Update CPSR
-        self.cpu.cpsr.i = true; // Disable IRQ
-        if matches!(exception, ExceptionType::Fiq | ExceptionType::Reset) {
-            self.cpu.cpsr.f = true; // Disable FIQ
-        }
+        self.mask_interrupts(&exception);
         self.cpu.cpsr.t = self.cpu.cp15.sctlr.te();
         self.cpu.cpsr.j = false;
         self.cpu.cpsr.e = self.cpu.cp15.sctlr.ee();
@@ -850,6 +851,40 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
 
         // Branch to vector
         self.cpu.regs[15] = self.vbar.wrapping_add(vector_offset);
+    }
+
+    /// Sets the masks in CPSR for `exception`, whose mode the CPU has entered, as
+    /// AArch32.EnterMode does. In Non-secure state without the Virtualization
+    /// Extensions, SCR.AW and SCR.FW decide whether A and F can change (DDI 0406C.d
+    /// Table B1-10). Bit 8 is reserved before ARMv6.
+    fn mask_interrupts(&mut self, exception: &ExceptionType) {
+        const SCR_FW: u32 = 1 << 4;
+        const SCR_AW: u32 = 1 << 5;
+        let is_reset = matches!(exception, ExceptionType::Reset);
+        let masks_fiq = is_reset || matches!(exception, ExceptionType::Fiq);
+        let masks_aborts = masks_fiq
+            || matches!(
+                exception,
+                ExceptionType::PrefetchAbort(_)
+                    | ExceptionType::Breakpoint(_)
+                    | ExceptionType::DataAbort(_)
+                    | ExceptionType::Irq
+            );
+        let context = self.cpu.fp_control_context();
+        let needs_permission = !is_reset
+            && self.cpu.fp_access_context.is_none()
+            && context.have_el3
+            && !context.secure
+            && !context.have_el2;
+        let scr = self.cpu.cp15.scr;
+        let is_writable = |permission: u32| !needs_permission || scr & permission != 0;
+        self.cpu.cpsr.i = true;
+        if masks_fiq && is_writable(SCR_FW) {
+            self.cpu.cpsr.f = true;
+        }
+        if masks_aborts && is_writable(SCR_AW) && !self.cpu.core_profile().is_pre_v6() {
+            self.cpu.cpsr.a = true;
+        }
     }
 
     /// DDI 0406C.d B1.3 chooses Undefined for a disallowed legacy

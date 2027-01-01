@@ -5,9 +5,11 @@ use std::sync::Arc;
 use rax_core::stops::StopRanges;
 use rax_model_arm::common::memory::ArmMemory;
 use rax_smir::abi::aarch64::Aarch64GuestRegs;
+use rax_smir::hash::FastHashSet;
 use rax_smir::lower::SmirLowerer;
 use rax_smir::lower::aarch64::A64LinkedRegion;
 use rax_smir::runtime::executable_memory::ExecutableMemory;
+use rax_smir::runtime::page_changes::ComparedPages;
 
 use super::KeyMap;
 use super::exit::ExitInfo;
@@ -34,10 +36,20 @@ pub(super) struct Region {
     pub source: Vec<(u32, Vec<u8>)>,
     /// The addresses that the region does not execute.
     stops: Arc<StopRanges>,
+    /// The instructions whose accesses look at the last page of their base register first.
+    pub compared: ComparedPages,
     /// The code generation the source was last compared in.
     pub verified: u64,
     /// The size of the native code in bytes.
     pub size: usize,
+}
+
+/// Instructions that the compiler treats differently, by their addresses.
+pub(super) struct Marks<'a> {
+    /// A region leaves in front of these.
+    pub stops: &'a Arc<StopRanges>,
+    /// Their accesses often change the page of their base register.
+    pub scattered: &'a FastHashSet<u64>,
 }
 
 /// Why there is no native code for an address.
@@ -57,8 +69,7 @@ struct Lowered {
 }
 
 impl Region {
-    /// Compiles the region at `entry`, which gets the index `index`. It leaves
-    /// in front of the instructions at `stops`.
+    /// Compiles the region at `entry`, which gets the index `index`.
     pub fn compile(
         memory: &dyn ArmMemory,
         entry: Loc,
@@ -66,13 +77,26 @@ impl Region {
         mode: Mode,
         size: Size,
         index: usize,
-        stops: &Arc<StopRanges>,
+        marks: Marks,
     ) -> Result<Region, Refusal> {
+        let Marks { stops, scattered } = marks;
         let plan =
             discover(memory, entry, features, mode, size, stops).ok_or(Refusal::Unreadable)?;
         let source = source_bytes(&plan);
         let translation = translate(&plan, mode, features, index);
-        let lowered = lower(&translation).ok_or(Refusal::Failed)?;
+        let mut compared = Vec::new();
+        let mut scattered_keys = FastHashSet::default();
+        // Every instruction with an access has an exit.
+        for (&key, info) in &translation.exit_state {
+            let address = u64::from(info.loc.pc);
+            if scattered.contains(&address) {
+                scattered_keys.insert(key);
+            } else {
+                compared.push(address);
+            }
+        }
+        compared.sort_unstable();
+        let lowered = lower(&translation, scattered_keys).ok_or(Refusal::Failed)?;
         Ok(Region {
             exec: ExecutableMemory::new(&lowered.code).map_err(|_| Refusal::Failed)?,
             entry_offset: lowered.entry_offset,
@@ -83,6 +107,7 @@ impl Region {
             exits: translation.exit_state,
             source,
             stops: Arc::clone(stops),
+            compared: ComparedPages::new(compared, plan.insns.len() as u64),
             verified: 0,
             size: lowered.code.len(),
         })
@@ -156,14 +181,17 @@ fn linked_region(translation: &Translation) -> A64LinkedRegion {
     }
 }
 
-/// Lowers a region for an x86-64 host.
+/// Lowers a region for an x86-64 host. `scattered` has the keys of the instructions whose
+/// accesses look into the whole table at once.
 #[cfg(target_arch = "x86_64")]
-fn lower(translation: &Translation) -> Option<Lowered> {
+fn lower(translation: &Translation, scattered: FastHashSet<u64>) -> Option<Lowered> {
     use rax_smir::lower::cross::arm::aarch64::x86_64::Aarch64X86_64Lowerer;
 
     let mut lowerer = Aarch64X86_64Lowerer::new();
     lowerer.set_hot_gpr_cache(true);
     lowerer.set_fast_tlb(true);
+    lowerer.set_recent_pages(true);
+    lowerer.set_scattered_accesses(scattered);
     lowerer.set_atomic_helpers(true);
     // The exclusive monitor of the memory object serves all accesses.
     lowerer.set_shared_memory(true);
@@ -178,15 +206,18 @@ fn lower(translation: &Translation) -> Option<Lowered> {
     })
 }
 
-/// Lowers a region for an AArch64 host.
+/// Lowers a region for an AArch64 host. `scattered` has the keys of the instructions whose
+/// accesses look into the whole table at once.
 #[cfg(target_arch = "aarch64")]
-fn lower(translation: &Translation) -> Option<Lowered> {
+fn lower(translation: &Translation, scattered: FastHashSet<u64>) -> Option<Lowered> {
     use rax_smir::lower::aarch64::Aarch64Lowerer;
 
     let mut lowerer = Aarch64Lowerer::new();
     lowerer.set_hybrid_state_regs(true);
     lowerer.set_mem_helpers(true);
     lowerer.set_fast_tlb(true);
+    lowerer.set_recent_pages(true);
+    lowerer.set_scattered_accesses(scattered);
     lowerer.set_atomic_pair_helpers(true);
     lowerer.set_shared_state_transfer(true);
     lowerer.set_aarch64_control_exits(true);

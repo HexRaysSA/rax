@@ -270,9 +270,7 @@ impl X86_64Vcpu {
             .jit_guest_regs_pool
             .pop()
             .unwrap_or_else(Self::new_jit_guest_regs);
-        gr.retired_count = self.insn_count;
-        gr.retirement_active = 1;
-        gr.ctx = self as *mut X86_64Vcpu as u64;
+        self.start_native_run(&mut gr);
         // Reset per-invocation output / active markers without zeroing the full
         // 3.5 KiB `GuestRegs` struct or rewriting its 36 constant fn pointers.
         gr.stack_flags_rflags_valid = 0;
@@ -332,7 +330,9 @@ impl X86_64Vcpu {
         gr.gpr[13] = self.regs.r13;
         gr.gpr[14] = self.regs.r14;
         gr.gpr[15] = self.regs.r15;
-        if apx_on || region.uses_system_state {
+        // Without them, regions can use the words of these registers.
+        let has_upper_registers = self.has_upper_registers();
+        if has_upper_registers {
             gr.gpr[16] = self.regs.r16;
             gr.gpr[17] = self.regs.r17;
             gr.gpr[18] = self.regs.r18;
@@ -459,7 +459,7 @@ impl X86_64Vcpu {
         self.regs.r13 = gr.gpr[13];
         self.regs.r14 = gr.gpr[14];
         self.regs.r15 = gr.gpr[15];
-        if apx_on || region.uses_system_state {
+        if has_upper_registers {
             self.regs.r16 = gr.gpr[16];
             self.regs.r17 = gr.gpr[17];
             self.regs.r18 = gr.gpr[18];

@@ -751,13 +751,14 @@ fn unsigned_limit(from: u32, to: u32) -> u64 {
     }
 }
 
-/// The smallest positive number that a signed integer of `to` bytes cannot
-/// represent.
+/// The smallest positive number that exceeds the signed integers of `to` bytes
+/// with any rounding mode. Only doubles have numbers between the largest 32-bit
+/// integer and the next one.
 fn signed_limit(from: u32, to: u32) -> u64 {
     match (from, to) {
         (4, 4) => 0x4f00_0000,
         (4, _) => 0x5f00_0000,
-        (_, 4) => 0x41e0_0000_0000_0000,
+        (_, 4) => 0x41df_ffff_ffc0_0001,
         _ => 0x43e0_0000_0000_0000,
     }
 }

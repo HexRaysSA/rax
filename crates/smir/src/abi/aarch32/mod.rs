@@ -1,6 +1,7 @@
 //! Scalar AArch32 and Thumb state shared by native host adapters.
 
 pub mod links;
+pub mod recent_pages;
 pub mod region;
 
 use super::aarch64::Aarch64GuestRegs;

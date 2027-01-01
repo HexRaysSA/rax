@@ -247,7 +247,11 @@ impl X86_64Lowerer {
                 target: CallTarget::GuestAddr(_),
                 ..
             } => self.has_stack_links(MemWidth::B8, OpWidth::W64),
-            Terminator::IndirectBranchMem { addr, .. } => {
+            Terminator::IndirectBranchMem { addr, .. }
+            | Terminator::Call {
+                target: CallTarget::IndirectMem(addr),
+                ..
+            } => {
                 let registers = self.probe_registers(|_| false);
                 self.classify_fast_tlb_addr(addr)
                     .is_some_and(|addr| self.can_form_host_address(&addr.parts(), &registers))
@@ -417,6 +421,10 @@ impl X86_64Lowerer {
 fn transfer_access(terminator: &Terminator) -> Option<(Address, u32, bool)> {
     const SIZE: u32 = 8;
     match terminator {
+        Terminator::Call {
+            target: CallTarget::IndirectMem(addr),
+            ..
+        } => Some((addr.clone(), SIZE, false)),
         Terminator::Call { .. } => {
             let element = Address::BaseOffset {
                 base: VReg::Arch(ArchReg::X86(X86Reg::Rsp)),

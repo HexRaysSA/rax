@@ -1,6 +1,6 @@
 //! The run loop and the service entry of native regions.
 
-use super::cache::{Cache, Entry, RegionRecord, Site, Start, page_of};
+use super::cache::{Cache, Entry, Origin, RegionRecord, Site, Start, page_of};
 use super::config::NoMemory;
 use super::discover::{KnownCode, SITE_CAPACITY, discover};
 use super::state::{load_banks, load_registers, store_banks, store_registers};
@@ -14,6 +14,8 @@ use super::{
 };
 use crate::aarch32::cpu::Armv7Cpu;
 use crate::aarch32::execute::instructions::{ExecResult, Executor};
+use crate::aarch32::memory::tlb::EndedTranslations;
+use rax_memory::atomic_ram::atomic_load_le_ptr;
 use rax_smir::abi::aarch32::links::{A32_CHANGED_EVENT, A32_CHANGED_MODE};
 use rax_smir::abi::aarch32::region::{
     A32_SERVICE_CONTINUE, A32_SERVICE_EXIT, A32_SERVICE_JUMP, A32_SERVICE_RETRY, A32_SITE_FIND,
@@ -26,8 +28,10 @@ use rax_smir::lower::cross::arm::aarch32::region::{
     compile_runtime, host_supported,
 };
 use rax_smir::runtime::executable_memory::ExecutableMemory;
+use rax_smir::runtime::page_changes::ComparedPages;
 use std::collections::HashMap;
 use std::sync::OnceLock;
+use std::sync::atomic::{Ordering, fence};
 
 /// Entries of an address before a region is compiled there.
 const DEFAULT_THRESHOLD: u32 = 8;
@@ -38,8 +42,9 @@ const NATIVE_BUDGET: i32 = 32;
 /// memory. They can wait for that.
 const SHARED_BUDGET: i32 = 4096;
 /// Instructions after which native code leaves in any case, because another
-/// thread can want the run to end.
-const LONGEST_BUDGET: i32 = 1 << 16;
+/// thread can want the run to end. A loop with a second copy is slower if the end
+/// is near, so there are not many ends.
+const LONGEST_BUDGET: i32 = 1 << 18;
 
 /// The entry, exit and service code, which all CPUs share.
 struct SharedRuntime {
@@ -158,6 +163,40 @@ impl RegionJit {
         self.cache.baseline_host = true;
     }
 
+    /// Has the accesses of the instructions at `addresses` look into the table at once,
+    /// as if native code had reported that they often change their page.
+    #[cfg(test)]
+    pub(super) fn scatter(&mut self, addresses: impl IntoIterator<Item = u32>) {
+        let addresses = addresses.into_iter().map(u64::from);
+        self.cache.scattered.add(addresses);
+    }
+
+    /// The jump targets of the blocks of each region.
+    #[cfg(test)]
+    pub(super) fn blocks(&self) -> Vec<Vec<u32>> {
+        self.cache.blocks()
+    }
+
+    /// The changes of a recent page that native code counts until its next report.
+    #[cfg(test)]
+    pub(super) fn page_changes_left(&self) -> u64 {
+        self.state.0.page_changes_left
+    }
+
+    /// The budget that the last loop has set aside that ran without checks. It is
+    /// zero if there was none.
+    #[cfg(test)]
+    pub(super) fn reserved_budget(&self) -> i32 {
+        self.state.0.reserved_budget
+    }
+
+    /// What the loads that decide a branch add to the guest address, by base
+    /// register.
+    #[cfg(test)]
+    pub(super) fn distances(&self) -> [u64; 16] {
+        self.state.0.distances
+    }
+
     /// Compiled regions in the cache.
     pub fn regions(&self) -> usize {
         self.cache.len()
@@ -190,15 +229,51 @@ impl RegionJit {
         self.cache.drop_stale(StaleAddresses::Translations);
     }
 
+    /// Drops the translations that `ended` names, as after the TLB maintenance
+    /// instruction of [`Armv7Cpu`] that ends them.
+    pub(crate) fn end_translations(&mut self, ended: EndedTranslations) {
+        self.cache.views.maintain(ended);
+    }
+
     /// Runs at most `budget` instructions, natively where that is possible.
     pub fn run<E: RegionEnv>(&mut self, env: &mut E, budget: u32) -> RunExit {
-        let mut remaining = budget.min(i32::MAX as u32) as i32;
+        self.run_turn(env, budget, |_| false)
+    }
+
+    /// Runs at most `budget` instructions as [`run`](Self::run) does, but ends after the
+    /// first ones where the next block needs a larger budget than what is left. The next
+    /// turn then executes the block natively. Returns also the budget that the block
+    /// needs, or zero if the turn has ended for another reason.
+    pub(crate) fn run_until_short<E: RegionEnv>(
+        &mut self,
+        env: &mut E,
+        budget: u32,
+    ) -> (RunExit, u32) {
+        let mut needed = 0;
+        let exit = self.run_turn(env, budget, |entry| {
+            needed = entry.budget;
+            true
+        });
+        (exit, needed)
+    }
+
+    /// Runs at most `budget` instructions. If the block of an entry needs more than what
+    /// is left after the first instruction, `ends_at` decides whether the turn ends.
+    fn run_turn<E: RegionEnv>(
+        &mut self,
+        env: &mut E,
+        budget: u32,
+        mut ends_at: impl FnMut(Entry) -> bool,
+    ) -> RunExit {
+        let budget = budget.min(i32::MAX as u32) as i32;
+        let mut remaining = budget;
         self.cache.bury();
         while remaining > 0 {
             let step = match self.prepare(env) {
                 Some(entry) if entry.budget as i32 <= remaining => {
                     self.enter(env, entry, &mut remaining)
                 }
+                Some(entry) if remaining < budget && ends_at(entry) => return RunExit::Budget,
                 _ => self.interpret(env, &mut remaining),
             };
             match step {
@@ -219,6 +294,7 @@ impl RegionJit {
         apply_code_changes(&mut self.cache, env);
         let start = native_start(env.cpu())?;
         let context = self.cache.select(env);
+        self.compile_replaced(env, context);
         let found = self.cache.find(start, env);
         self.follow_tracking(env);
         if found.is_some() {
@@ -233,22 +309,39 @@ impl RegionJit {
             return None;
         }
         let view = self.cache.views.current_mut();
-        let key = view.code(page_of(start.target), env)?;
-        if !self.compile(env, context, start, key) {
+        let origin = Origin {
+            context,
+            start,
+            key: view.code(page_of(start.target), env)?,
+            order: self.cache.stats.compiled,
+        };
+        if !self.compile(env, origin) {
             return None;
         }
         self.cache.find(start, env)
     }
 
-    /// Compiles the region at `start`, whose page has the `key`, and tells
-    /// whether it is in the cache.
-    fn compile<E: RegionEnv>(
-        &mut self,
-        env: &mut E,
-        context: usize,
-        start: Start,
-        key: u64,
-    ) -> bool {
+    /// Compiles the regions that [`Cache::look_at_page_changes`] has removed, as far as
+    /// their code is in the selected address space. The others wait until they are
+    /// entered often enough.
+    fn compile_replaced<E: RegionEnv>(&mut self, env: &mut E, context: usize) {
+        for region in std::mem::take(&mut self.cache.replaced) {
+            let view = self.cache.views.current_mut();
+            let is_there = view.code(page_of(region.start.target), env) == Some(region.key);
+            if region.context == context && is_there {
+                self.compile(env, region);
+            }
+        }
+    }
+
+    /// Compiles a region and tells whether it is in the cache.
+    fn compile<E: RegionEnv>(&mut self, env: &mut E, origin: Origin) -> bool {
+        let Origin {
+            context,
+            start,
+            key,
+            order,
+        } = origin;
         let thumb = start.target & 1 != 0;
         let pc = start.target & !1;
         let page_mask = !(PAGE_SIZE as u32 - 1);
@@ -277,7 +370,8 @@ impl RegionJit {
             return false;
         };
         let site_base = (slot * SITE_CAPACITY) as u32;
-        let compiled = compile(&discovery.region, &config, site_base);
+        let scattered = self.cache.scattered.known();
+        let compiled = compile(&discovery.region, &config, site_base, &scattered);
         let Ok(code) = ExecutableMemory::new(&compiled.code) else {
             self.cache.release(slot);
             self.cache.contexts[context].cannot_compile(start);
@@ -289,12 +383,12 @@ impl RegionJit {
             .blocks
             .iter()
             .zip(compiled.blocks.iter().zip(&compiled.budgets))
-            .map(|(block, (&offset, &budget))| {
+            .filter_map(|(block, (&offset, &budget))| {
                 let start = Start {
                     target: block.pc | u32::from(thumb),
                     it: block.it(),
                 };
-                (start, offset, budget)
+                Some((start, offset?, budget))
             })
             .collect();
         let instructions: HashMap<_, _> = discovery
@@ -317,11 +411,14 @@ impl RegionJit {
             slot,
             RegionRecord {
                 context,
+                start,
+                order,
                 code,
                 code_size: compiled.code.len(),
                 blocks,
                 sites,
                 sources: discovery.sources,
+                compared: ComparedPages::new(compiled.compared, compiled.classes.len() as u64),
             },
         );
         self.follow_tracking(env);
@@ -438,6 +535,7 @@ impl RegionJit {
         // as well.
         let trial = session.trial.take();
         env.end_access();
+        self.cache.look_at_page_changes(&mut self.state.0);
         *remaining -= budget - left;
         if let Some(trial) = trial {
             self.cache.stats.verified_instructions += trial.compare(env, left);
@@ -589,9 +687,28 @@ impl<E: RegionEnv> Session<'_, E> {
         let is_open = size != 0;
         if is_open {
             self.env.open_exclusive(address, size as u8);
+            // The monitor watches the bytes from now on. A device can have
+            // stored to them since the load.
+            fence(Ordering::SeqCst);
+            let current = self.reserved_bytes(address, size);
+            if current.is_some_and(|bytes| bytes != state.paired_value) {
+                self.env.close_exclusive();
+            }
             self.select_store_tables(state);
         }
         is_open
+    }
+
+    /// The bytes of RAM at `address`, in the order of the memory. A native
+    /// exclusive load has read them, so `address` is a multiple of `size`.
+    fn reserved_bytes(&mut self, address: u32, size: u32) -> Option<u64> {
+        let offset = address % PAGE_SIZE as u32;
+        let page = self.env.ram_page(address - offset, DataUse::LOAD)?;
+        let host = page.wrapping_add(offset as usize);
+        // SAFETY: `ram_page` gives the address of a whole mapped page of RAM,
+        // which stays valid at least until the next call for this
+        // environment. At most 8 aligned bytes do not leave the page.
+        Some(unsafe { atomic_load_le_ptr(host, size as usize, Ordering::Relaxed) })
     }
 
     /// Prepares a native reservation of `size` bytes at `address`, which
@@ -1104,7 +1221,8 @@ impl<E: RegionEnv> Session<'_, E> {
             Outcome::Incomplete => return Err(NotRun::NeedsStep),
         }
         self.cache.stats.system += 1;
-        if only_reads {
+        // A trap of the read ends the run.
+        if only_reads && step == Step::Continue {
             load_registers(state, self.env.cpu());
             return Ok(A32_SERVICE_CONTINUE);
         }

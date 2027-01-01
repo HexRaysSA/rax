@@ -5,11 +5,12 @@
 //! an instruction could record an inexact result for them.
 
 use crate::abi::aarch64::x86_64::{A64FpOpCode, encode_int_width, encode_round_mode, pack_fp_desc};
-use crate::ir::ops::{X86SsePrefix, X86VecMap};
-use crate::ir::types::{FpPrecision, FpRoundMode, OpWidth, VReg, VecWidth};
+use crate::ir::ops::X86SsePrefix;
+use crate::ir::types::{FpPrecision, FpRoundMode, OpWidth, VReg};
 use crate::lower::LowerError;
 use crate::lower::regalloc::PhysReg;
 use crate::lower::x86_64::X86Cond;
+use crate::lower::x86_64::older_hosts::steps::{Insn, insn};
 
 use super::asm::{
     ADD, ANDNPS, ANDPS, CMP, CMP_LE, CVT_FLOAT, ORPS, ROUNDPD, ROUNDPS, ROUNDSD, ROUNDSS, SUB, Sse,
@@ -34,6 +35,9 @@ pub(super) const CONVERT_TRUNCATE: u8 = 0x2C;
 /// CVTSS2SD and CVTSD2SS.
 const WIDEN: Sse = CVT_FLOAT.with_prefix(X86SsePrefix::Rep);
 const NARROW: Sse = CVT_FLOAT.with_prefix(X86SsePrefix::Repne);
+/// VCVTPH2PS and VCVTPS2PH.
+const HALF_TO_SINGLE: Insn = insn(2, 1, 0x13);
+const SINGLE_TO_HALF: Insn = insn(3, 1, 0x1D);
 
 pub(super) const SCALAR_SINGLE: FloatShape = FloatShape {
     double: false,
@@ -109,35 +113,19 @@ impl Aarch64X86_64Lowerer {
         self.gpr32_to_vector(dst, ACC);
     }
 
-    /// `VCVTPH2PS dst, src`, which needs F16C.
+    /// `VCVTPH2PS dst, src`. The host [has code](super::HostFeatures::converts_halves)
+    /// for it.
     pub(super) fn emit_half_to_single(&mut self, dst: PhysReg, src: PhysReg) {
         let unused = PhysReg::Xmm(0);
-        self.asm().emit_vex_rrr(
-            X86VecMap::Map0F38,
-            X86SsePrefix::OpSize,
-            VecWidth::V128,
-            false,
-            0x13,
-            dst,
-            unused,
-            src,
-        );
+        self.emit_modern(self.host.f16c, HALF_TO_SINGLE, [dst, unused, src], None);
     }
 
-    /// `VCVTPS2PH dst, src` with the rounding mode of FPCR, which needs F16C.
+    /// `VCVTPS2PH dst, src` with the rounding mode of FPCR. The host
+    /// [has code](super::HostFeatures::converts_halves) for it.
     pub(super) fn emit_single_to_half(&mut self, dst: PhysReg, src: PhysReg) {
         let unused = PhysReg::Xmm(0);
-        self.asm().emit_vex_rrr(
-            X86VecMap::Map0F3A,
-            X86SsePrefix::OpSize,
-            VecWidth::V128,
-            false,
-            0x1D,
-            src,
-            unused,
-            dst,
-        );
-        self.code.emit_u8(self.controls.rounding());
+        let rounding = Some(self.controls.rounding());
+        self.emit_modern(self.host.f16c, SINGLE_TO_HALF, [src, unused, dst], rounding);
     }
 
     /// Convert between floating-point formats. Both architectures keep the same
@@ -163,7 +151,7 @@ impl Aarch64X86_64Lowerer {
             width,
         };
         let inline = matches!((from, to), (F32, F64) | (F64, F32))
-            || self.host.f16c && self.controls.has_ieee_halves();
+            || self.host.converts_halves() && self.controls.has_ieee_halves();
         if !inline {
             return self.emit_float_call(guest_pc, dst, call);
         }

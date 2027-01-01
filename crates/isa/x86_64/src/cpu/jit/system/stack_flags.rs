@@ -93,7 +93,8 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_stack_flags(
         let Ok(image) = evaluate_x86_push_flags(architectural, width as u8) else {
             return 0;
         };
-        let last = address + bytes - 1;
+        // The word can end with the address space.
+        let last = address + (bytes - 1);
         if vcpu.mmu.store_hits_own_code(address, last, &vcpu.sregs)
             || !vcpu
                 .mmu

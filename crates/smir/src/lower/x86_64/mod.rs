@@ -6,6 +6,8 @@ mod encoding;
 mod extensions;
 pub mod helper_abi;
 mod moves;
+pub mod older_hosts;
+mod page_crossings;
 mod shifts;
 mod vector;
 

@@ -7,52 +7,46 @@
 
 use std::sync::OnceLock;
 
-use rax_smir::abi::aarch64::{A64_FAST_TLB_MASK, A64_FAST_TLB_SIZE, A64FastTlbEntry};
+use rax_smir::abi::aarch64::A64FastTlbEntry;
+use rax_smir::abi::aarch64::recent_pages::A64FastTlbTable;
 
-/// One direct-mapped table.
-pub(super) struct Table(Box<[A64FastTlbEntry; A64_FAST_TLB_SIZE]>);
+/// One direct-mapped table, with the last page of each base register.
+pub(super) struct Table(Box<A64FastTlbTable>);
 
 impl Table {
     fn new() -> Self {
-        Table(Box::new([A64FastTlbEntry::INVALID; A64_FAST_TLB_SIZE]))
-    }
-
-    fn slot(&mut self, page: u32) -> &mut A64FastTlbEntry {
-        &mut self.0[(u64::from(page >> 12) & A64_FAST_TLB_MASK) as usize]
+        Table(Box::new(A64FastTlbTable::EMPTY))
     }
 
     /// Maps the page at guest address `page` to `host`.
     pub fn insert(&mut self, page: u32, host: *mut u8) {
         debug_assert_eq!(page & 0xFFF, 0);
-        *self.slot(page) = A64FastTlbEntry {
+        self.0.insert(A64FastTlbEntry {
             vpage_tag: u64::from(page),
             host_addend: (host as u64).wrapping_sub(u64::from(page)),
-        };
+        });
     }
 
-    /// The host address of guest `address` if its page is mapped.
-    pub fn host(&mut self, address: u32) -> Option<*mut u8> {
-        let page = address & !0xFFF;
-        let entry = self.slot(page);
-        (entry.vpage_tag == u64::from(page))
-            .then(|| entry.host_addend.wrapping_add(u64::from(address)) as *mut u8)
+    /// The host address of guest `address` if the table has an entry for its page.
+    pub fn host(&self, address: u32) -> Option<*mut u8> {
+        let address = u64::from(address);
+        let entry = self.0.entry(address);
+        (entry.vpage_tag == address & !0xFFF)
+            .then(|| entry.host_addend.wrapping_add(address) as *mut u8)
     }
 
-    /// Drops the entry of the page at guest address `page`.
+    /// Drops the page at guest address `page`.
     pub fn remove(&mut self, page: u32) {
-        let slot = self.slot(page);
-        if slot.vpage_tag == u64::from(page) {
-            *slot = A64FastTlbEntry::INVALID;
-        }
+        self.0.remove(page.into());
     }
 
     pub fn clear(&mut self) {
-        self.0.fill(A64FastTlbEntry::INVALID);
+        self.0.clear();
     }
 
     /// The table address native code probes.
     pub fn address(&self) -> u64 {
-        self.0.as_ptr() as u64
+        self.0.address()
     }
 }
 

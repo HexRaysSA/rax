@@ -10,7 +10,7 @@
 //! |---|---|
 //! | X0..X15 | RAX..R15 |
 //! | X16, X17, X30 | scratch within one step |
-//! | X19..X22, X29 | scratch of the instruction |
+//! | X19..X22, X29 | scratch of the instruction, X22 and X29 also for [`held_pin`] |
 //! | X23 | AF in bit 4 |
 //! | X24 | a byte whose even parity is PF |
 //! | X25, X26 | fast TLB for reads and for writes |
@@ -46,9 +46,11 @@
 
 mod build;
 mod classify;
+mod dead_stores;
 mod emit;
 mod encoding;
 mod graph;
+mod held_pin;
 mod helper;
 mod kept;
 mod memory;
@@ -60,14 +62,17 @@ mod standalone;
 mod x87;
 mod zero;
 
+use rax_core::extensions::aarch64::{self as extensions, Extensions};
+
 use crate::abi::aarch64::x86_guest::X86A64HelperOp;
 use crate::ir::flags::FlagSet;
 use crate::ir::ops::{OpKind, SmirOp};
 use crate::lower::LowerError;
 
-use super::Aarch64Lowerer;
+use super::{Aarch64Lowerer, Replacements};
 use build::Builder;
 pub use classify::is_x86_vector_op;
+pub(super) use held_pin::{RESIDENT_REGISTERS, ResidentPin, ResidentPins};
 pub(super) use helper::vectors_written;
 use helper::{DeferredHelper, Thunk};
 pub(super) use kept::{KeptLoads, KeptUse, KeptValues, LoopValues};
@@ -108,6 +113,16 @@ pub(super) struct Pin {
     pub(super) displacement: i64,
 }
 
+/// Where the memory operand of an instruction looks for its page before it uses the
+/// fast TLB, see [`recent_pages`](crate::abi::recent_pages).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct RecentPage {
+    /// Offset of the entry from the fast TLB.
+    pub(super) offset: i32,
+    /// Address of the instruction, for the report of its changes.
+    pub(super) guest_pc: u64,
+}
+
 /// What the region emitter provides for one vector instruction.
 #[derive(Clone, Debug, Default)]
 pub(super) struct X86VectorSite {
@@ -120,6 +135,9 @@ pub(super) struct X86VectorSite {
     pub(super) kept: KeptValues,
     /// The translation for the memory operand, if there is one.
     pub(super) pin: Option<Pin>,
+    /// The recent page for the memory operand without a pin. All accesses of the
+    /// instruction are ordinary ones to this operand.
+    pub(super) recent: Option<RecentPage>,
     /// Identifies the instruction in [`X86VectorExit::id`].
     pub(super) id: u64,
 }
@@ -158,6 +176,8 @@ pub(super) struct X86SimdState {
     helper_only: bool,
     /// The instruction that is being lowered.
     insn: Instruction,
+    /// For all instructions of a region, also those without vector registers.
+    held_pin: held_pin::HeldPin,
 
     helper_ops: Vec<Box<X86A64HelperOp>>,
     thunk_calls: Vec<(usize, Thunk)>,
@@ -173,8 +193,9 @@ pub(super) struct X86SimdState {
 #[derive(Default)]
 struct Instruction {
     id: u64,
-    /// See [`X86VectorSite::pin`].
+    /// See [`X86VectorSite::pin`] and [`X86VectorSite::recent`].
     pin: Option<Pin>,
+    recent: Option<RecentPage>,
     /// What V16 to V31 hold in front of the instruction and at the current
     /// position, and a bit mask of the V registers written since the former.
     kept_before: KeptValues,
@@ -215,111 +236,40 @@ struct Settings {
     x87_enabled: bool,
 }
 
-/// Optional host instructions that the sequences use.
+/// Optional host instructions that decide between sequences.
 #[derive(Clone, Copy, Debug)]
 struct HostFeatures {
     /// x86 floating-point behavior.
     afp: bool,
     /// `AXFLAG`.
     flagm2: bool,
-    aes: bool,
-    pmull: bool,
-    sha2: bool,
-    sha512: bool,
     dotprod: bool,
     i8mm: bool,
     frintts: bool,
-    /// Half-precision arithmetic.
-    fp16: bool,
+    /// Code in place of the instructions for AES, carry-less products, hashes and half
+    /// precision.
+    replacements: Replacements,
 }
 
 impl Default for HostFeatures {
+    /// Those of this host. Hosts of another architecture have none.
     fn default() -> Self {
-        #[cfg(target_arch = "aarch64")]
-        {
-            use std::arch::is_aarch64_feature_detected;
-            Self {
-                afp: host_has_afp(),
-                // FEAT_AFP is part of Armv8.7 and FEAT_FlagM2 of Armv8.5. The
-                // detection macro has no stable name for the latter.
-                flagm2: host_has_afp(),
-                aes: is_aarch64_feature_detected!("aes"),
-                pmull: is_aarch64_feature_detected!("pmull"),
-                sha2: is_aarch64_feature_detected!("sha2"),
-                sha512: is_aarch64_feature_detected!("sha3"),
-                dotprod: is_aarch64_feature_detected!("dotprod"),
-                i8mm: is_aarch64_feature_detected!("i8mm"),
-                frintts: is_aarch64_feature_detected!("frintts"),
-                fp16: is_aarch64_feature_detected!("fp16"),
-            }
-        }
-        #[cfg(not(target_arch = "aarch64"))]
-        {
-            Self {
-                afp: false,
-                flagm2: false,
-                aes: false,
-                pmull: false,
-                sha2: false,
-                sha512: false,
-                dotprod: false,
-                i8mm: false,
-                frintts: false,
-                fp16: false,
-            }
+        let has = |extension| extensions::host().contains(extension);
+        Self {
+            afp: has(Extensions::AFP),
+            flagm2: has(Extensions::FLAGM2),
+            dotprod: has(Extensions::DOTPROD),
+            i8mm: has(Extensions::I8MM),
+            frintts: has(Extensions::FRINTTS),
+            replacements: Replacements::default(),
         }
     }
 }
 
 /// Whether the host has FEAT_AFP, the x86 floating-point behavior selected by
 /// `FPCR.AH` and `FPCR.FIZ`.
-///
-/// `is_aarch64_feature_detected!` has no stable name for the feature. FPCR.AH is
-/// writable at EL0 on hosts that have the feature and reads as zero on others.
 pub fn host_has_afp() -> bool {
-    #[cfg(any(test, feature = "test-instrumentation"))]
-    if HIDES_AFP.get() {
-        return false;
-    }
-    #[cfg(target_arch = "aarch64")]
-    {
-        detect_afp()
-    }
-    #[cfg(not(target_arch = "aarch64"))]
-    {
-        false
-    }
-}
-
-#[cfg(target_arch = "aarch64")]
-fn detect_afp() -> bool {
-    use std::sync::OnceLock;
-    static AFP: OnceLock<bool> = OnceLock::new();
-    *AFP.get_or_init(|| {
-        let result: u64;
-        // SAFETY: the sequence restores FPCR before it ends and performs no
-        // floating-point operation while the probe value is active. FPCR.AH is
-        // RES0 without FEAT_AFP, where the write has no effect.
-        unsafe {
-            core::arch::asm!(
-                "mrs {saved}, fpcr",
-                "orr {probe}, {saved}, #2",
-                "msr fpcr, {probe}",
-                "mrs {probe}, fpcr",
-                "msr fpcr, {saved}",
-                saved = out(reg) _,
-                probe = out(reg) result,
-                options(nomem, nostack, preserves_flags),
-            );
-        }
-        result & 2 != 0
-    })
-}
-
-#[cfg(any(test, feature = "test-instrumentation"))]
-thread_local! {
-    /// Whether [`host_has_afp`] denies the feature on this thread.
-    static HIDES_AFP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    extensions::host().contains(Extensions::AFP)
 }
 
 /// Call `run` on this thread as if the host had neither FEAT_AFP nor FEAT_FlagM2.
@@ -327,14 +277,7 @@ thread_local! {
 /// needs another FPCR.
 #[cfg(any(test, feature = "test-instrumentation"))]
 pub fn without_afp_for_test<T>(run: impl FnOnce() -> T) -> T {
-    struct Restore(bool);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            HIDES_AFP.set(self.0);
-        }
-    }
-    let _restore = Restore(HIDES_AFP.replace(true));
-    run()
+    extensions::without(Extensions::AFP | Extensions::FLAGM2, run)
 }
 
 /// Whether the instruction replaces the exception masks.
@@ -419,6 +362,7 @@ impl Aarch64Lowerer {
         self.x86_simd.insn = Instruction {
             id: site.id,
             pin: site.pin,
+            recent: site.recent,
             kept_before: site.kept.clone(),
             kept: site.kept,
             ..Instruction::default()

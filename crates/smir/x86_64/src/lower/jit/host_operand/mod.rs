@@ -25,6 +25,7 @@ use rax_smir::optimize::page_loops::single_operand;
 mod borrowed;
 mod miss;
 mod probe;
+mod spared;
 mod stack_home;
 mod vector;
 
@@ -33,6 +34,7 @@ use miss::ElementSlots;
 pub(in super::super) use miss::HostMiss;
 use probe::ElementUse;
 pub(super) use probe::{HostTranslation, LentElement, ProbeRegisters};
+pub use spared::SparedRegisters;
 use stack_home::StackHome;
 pub(super) use vector::VectorHostAccess;
 use vector::VectorMiss;
@@ -112,6 +114,10 @@ pub(in super::super) struct HostOperands {
     stack_home: StackHome,
     /// The region can borrow registers.
     borrows: bool,
+    /// When it keeps registers that it names in the state.
+    spares: SparedRegisters,
+    /// Those registers of the last function, one bit for each from R8 on.
+    spared: u8,
     /// Every access uses the general forms.
     is_disabled: bool,
     /// How the current block shares the translation of its vector operand or of the

@@ -1,10 +1,11 @@
 //! Accesses that share one lookup in the fast TLB.
 //!
-//! Instructions in a row often access one stack frame or one object, through the
-//! same base register or a copy of it. The first of these accesses looks up the
-//! page of the whole range that they cover and keeps the host address of the
-//! range in a temporary, the window. The later ones only have to test whether
-//! that has worked, and they use neither the base register nor an address
+//! Instructions in a row often access one stack frame or one object: their addresses
+//! differ by constants. They can have an index, and accesses to other objects or to a
+//! distant part of the same one can lie between them. The first of these accesses
+//! looks up the page of the whole range that they cover and keeps the host address of
+//! the range in a temporary, the window. The later ones only have to test whether
+//! that has worked, and they use neither registers of the guest nor an address
 //! computation. If it has not worked, because the range is in two pages or its
 //! page is not in the fast TLB, each access has a lookup of its own in cold code.
 //! So every access faults where it would without a window.
@@ -276,7 +277,7 @@ impl RegionEmitter<'_> {
             return Ok(Lookup::Separate);
         };
         let window = self.state.windows.of_run(member.run);
-        if !address.is_displaced_base() {
+        if !address.is_flat() {
             if !member.continues {
                 self.state.windows.end(|other| Some(other) == window);
             }

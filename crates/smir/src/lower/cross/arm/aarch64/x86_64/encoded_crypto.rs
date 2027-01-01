@@ -5,13 +5,15 @@
 //! other way around. The rounds of SHA-512 use general-purpose registers, since
 //! few x86-64 hosts have instructions for them. So do those of SHA-1 and SHA-256
 //! on a host without the SHA extensions, see `hash_rounds`, and those of SM4, see
-//! `block_cipher`.
+//! `block_cipher`. Without AES-NI and PCLMULQDQ, several instructions of SSE4.2 take
+//! their place.
 
 use rax_model_arm::aarch64::block_cipher::Sm4Rounds;
 
 use crate::ir::types::{OpWidth, VReg};
 use crate::lower::LowerError;
 use crate::lower::regalloc::PhysReg;
+use crate::lower::x86_64::older_hosts::replace_mix_columns;
 
 use super::asm::*;
 use super::encoded_instruction::Word;
@@ -132,9 +134,10 @@ impl CryptoInstruction {
     }
 
     pub(super) fn is_inline(&self, host: &HostFeatures) -> bool {
+        // Hosts with SSE4.2 have steps for these without AES-NI and PCLMULQDQ.
         match self {
-            Self::AesRound { .. } | Self::AesMixColumns { .. } => host.aes,
-            Self::CarrylessMultiply { .. } => host.pclmulqdq,
+            Self::AesRound { .. } | Self::AesMixColumns { .. } => host.aes || host.sse42,
+            Self::CarrylessMultiply { .. } => host.pclmulqdq || host.sse42,
             _ => true,
         }
     }
@@ -155,24 +158,30 @@ impl Aarch64X86_64Lowerer {
                 self.vector_op(PXOR, X2, state, key);
                 // The host adds the round key last, so give it zero.
                 self.zero_vector(X3);
-                self.sse(if decrypt { AESDECLAST } else { AESENCLAST }, X2, X3);
+                let round = if decrypt { AESDECLAST } else { AESENCLAST };
+                self.emit_cipher(round, X2, X3, None);
             }
             Crypto::AesMixColumns { inverse: true } => {
                 let state = self.read_vector(word.vn(), X0)?;
-                self.sse(AESIMC, X2, state);
+                self.emit_cipher(AESIMC, X2, state, None);
+            }
+            Crypto::AesMixColumns { inverse: false } if !self.host.aes => {
+                let state = self.read_vector(word.vn(), X0)?;
+                let steps = replace_mix_columns(X2.encoding(), state.encoding());
+                self.code.emit_bytes(&steps.before);
             }
             Crypto::AesMixColumns { inverse: false } => {
                 // Undo the other steps of a round before it.
                 self.load_vector(word.vn(), X2)?;
                 self.zero_vector(X3);
-                self.sse(AESDECLAST, X2, X3);
-                self.sse(AESENC, X2, X3);
+                self.emit_cipher(AESDECLAST, X2, X3, None);
+                self.emit_cipher(AESENC, X2, X3, None);
             }
             Crypto::CarrylessMultiply { upper } => {
                 self.load_vector(word.vn(), X2)?;
                 let second = self.read_vector(word.vm(), X1)?;
                 let halves = if upper { 0x11 } else { 0x00 };
-                self.sse_imm(PCLMULQDQ, X2, second, halves);
+                self.emit_cipher(PCLMULQDQ, X2, second, Some(halves));
             }
             Crypto::Sha1Rounds(function) if self.has_hash_rounds() => {
                 self.emit_sha1_rounds(word, function)?;

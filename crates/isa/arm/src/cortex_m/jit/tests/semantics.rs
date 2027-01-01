@@ -125,7 +125,8 @@ fn random_programs_agree_with_the_interpreter() {
         }
         let stats = stats(&pair.native);
         println!("{variant:?}: {stats:?}");
-        assert!(stats.native > u64::from(PROGRAMS) * 50);
+        // With some seeds of `RAX_A32_JIT_SEED`, few programs of the Cortex-M0 have loops.
+        assert!(stats.native > u64::from(PROGRAMS) * 20);
         assert_eq!(stats.failed, 0);
     }
 }

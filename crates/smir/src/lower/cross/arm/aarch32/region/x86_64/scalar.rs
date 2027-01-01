@@ -11,7 +11,7 @@
 
 use super::super::copies::{View, view};
 use super::super::scalar::{Binary, Precision, Rounding, Scalar, Unary};
-use super::asm::{Arith, Cond, RAX, RCX, RDX, Reg, Rm, ShiftOp, mem};
+use super::asm::{Arith, Cond, RAX, RDX, Reg, Rm, ShiftOp};
 use super::half_arithmetic::is_scalar_half;
 use super::sse::{FloatOp, Format, Fused, Packed, PackedShift};
 use super::{Emitter, Label, Strategy, state};
@@ -33,43 +33,35 @@ fn format(precision: Precision) -> Format {
     }
 }
 
-/// The location of the register that starts at a word.
-pub(super) fn word(first: u8) -> Rm {
-    mem(RCX, u32::from(first) * 4)
-}
-
-/// The upper word of a double.
-fn upper_word(first: u8) -> Rm {
-    mem(RCX, u32::from(first) * 4 + 4)
-}
-
-/// The word of a register that has the exponent, and that word of a power of
-/// two.
-fn power_of_two(precision: Precision, first: u8, exponent: i32) -> (Rm, u32) {
-    let (operand, bias, fraction_bits) = match precision {
-        Precision::Double => (upper_word(first), 1023, 20),
-        Precision::Single | Precision::Half => (word(first), 127, 23),
-    };
-    (operand, ((bias + exponent) as u32) << fraction_bits)
-}
-
 impl Emitter {
+    /// The place of a word in memory, which has its current value.
+    pub(super) fn word(&mut self, first: u8) -> Rm {
+        self.place(View { first, words: 1 })
+    }
+
+    /// The place of the upper word of a double.
+    fn upper_word(&mut self, first: u8) -> Rm {
+        self.word(first + 1)
+    }
+
+    /// The word of a register that has the exponent, and that word of a power
+    /// of two.
+    fn power_of_two(&mut self, precision: Precision, first: u8, exponent: i32) -> (Rm, u32) {
+        let (operand, bias, fraction_bits) = match precision {
+            Precision::Double => (self.upper_word(first), 1023, 20),
+            Precision::Single | Precision::Half => (self.word(first), 127, 23),
+        };
+        (operand, ((bias + exponent) as u32) << fraction_bits)
+    }
+
     pub(super) fn scalar_strategy(&self, scalar: &Scalar) -> Strategy {
         if !scalar.is_floating() {
             return Strategy::Inline;
         }
         let (precision, strategy) = match *scalar {
-            Scalar::Binary { precision, .. } | Scalar::Unary { precision, .. } => {
-                (precision, Strategy::Checked)
-            }
-            Scalar::MultiplyAccumulate {
-                fused, precision, ..
-            } => {
-                if fused && !self.features.fma {
-                    return Strategy::Helper;
-                }
-                (precision, Strategy::Checked)
-            }
+            Scalar::Binary { precision, .. }
+            | Scalar::MultiplyAccumulate { precision, .. }
+            | Scalar::Unary { precision, .. } => (precision, Strategy::Checked),
             Scalar::Round { precision, .. } | Scalar::ToInteger { precision, .. } => {
                 (precision, Strategy::Checked)
             }
@@ -185,18 +177,19 @@ impl Emitter {
                 n,
                 m,
             } => {
+                let [n, m] = [n, m].map(|first| self.place(view(precision, first)));
                 let condition = self.test_condition(condition);
                 match precision {
                     Precision::Double => {
-                        self.asm.mov_64(RAX, word(m));
+                        self.asm.mov_64(RAX, m);
                         if let Some(condition) = condition {
-                            self.asm.cmov_64(condition, RAX, word(n));
+                            self.asm.cmov_64(condition, RAX, n);
                         }
                     }
                     Precision::Single | Precision::Half => {
-                        self.asm.mov(RAX, word(m));
+                        self.asm.mov(RAX, m);
                         if let Some(condition) = condition {
-                            self.asm.cmov(condition, RAX, word(n));
+                            self.asm.cmov(condition, RAX, n);
                         }
                         if precision == Precision::Half {
                             self.asm.zero_extend_16(RAX, Rm::Reg(RAX));
@@ -275,7 +268,7 @@ impl Emitter {
                 self.store_integer(signed, words, d);
             }
             Scalar::MoveHalf { clears, d, m } => {
-                self.asm.zero_extend_16(RAX, mem(RCX, u32::from(m)));
+                self.load_element(RAX, m, HALFWORD, false);
                 if clears {
                     self.store_view_from_core(View::word_at(d), RAX);
                 } else {
@@ -320,7 +313,7 @@ impl Emitter {
         // signaling one.
         self.asm
             .compare_scalar(false, double, RESULT, Rm::Reg(RESULT));
-        self.asm.jcc(Cond::Parity, special);
+        self.leave_if(Cond::Parity, special);
     }
 
     /// Goes to `special` if the magnitude is that of the least normal
@@ -342,7 +335,7 @@ impl Emitter {
             self.asm.arith(Arith::Add, RAX, VALUE);
             self.asm.arith_imm(Arith::Cmp, VALUE, 0x0100_0000);
         }
-        self.asm.jcc(Cond::Equal, special);
+        self.leave_if(Cond::Equal, special);
     }
 
     /// Changes the sign. Uses [`WORK`].
@@ -409,7 +402,7 @@ impl Emitter {
         let double = precision == Precision::Double;
         self.asm
             .compare_scalar(false, double, RESULT, Rm::Reg(SECOND));
-        self.asm.jcc(Cond::Parity, special);
+        self.leave_if(Cond::Parity, special);
         self.asm.mov_xmm(FIRST, RESULT);
         // A positive zero is the greater one.
         let (op, combine) = if maximum {
@@ -434,7 +427,7 @@ impl Emitter {
             }
             (_, Precision::Half) => {
                 const SIGN: u32 = 0x8000;
-                self.asm.zero_extend_16(RAX, word(m));
+                self.load_element(RAX, m * 4, HALFWORD, false);
                 if op == Unary::Absolute {
                     self.asm.arith_imm(Arith::And, VALUE, !SIGN);
                 } else {
@@ -494,11 +487,8 @@ impl Emitter {
         precision: Precision,
         m: u8,
     ) {
-        match (bits, signed) {
-            (16, true) => self.asm.sign_extend_16(RAX, word(m)),
-            (16, false) => self.asm.zero_extend_16(RAX, word(m)),
-            _ => self.asm.mov(RAX, word(m)),
-        }
+        let size = if bits == 16 { HALFWORD } else { 2 };
+        self.load_element(RAX, m * 4, size, signed);
         // The conversion keeps the upper bits of the register. Clearing it
         // removes the dependency on its old value.
         self.asm.packed(Packed::Xor, RESULT, RESULT);
@@ -521,20 +511,20 @@ impl Emitter {
             self.check_exponent(precision, m, 15 - fraction, special);
         } else {
             // The sign makes a negative number large.
-            let (operand, limit) = power_of_two(precision, m, 16 - fraction);
+            let (operand, limit) = self.power_of_two(precision, m, 16 - fraction);
             self.asm.arith_imm(Arith::Cmp, operand, limit);
-            self.asm.jcc(Cond::AboveEqual, special);
+            self.leave_if(Cond::AboveEqual, special);
         }
     }
 
     /// Goes to `special` if the magnitude of a register is not below a power
     /// of two. Uses RAX.
     fn check_exponent(&mut self, precision: Precision, m: u8, exponent: i32, special: Label) {
-        let (operand, limit) = power_of_two(precision, m, exponent);
+        let (operand, limit) = self.power_of_two(precision, m, exponent);
         self.asm.mov(RAX, operand);
         self.asm.shift_imm(ShiftOp::Shl, Rm::Reg(RAX), 1);
         self.asm.arith_imm(Arith::Cmp, Rm::Reg(RAX), limit << 1);
-        self.asm.jcc(Cond::AboveEqual, special);
+        self.leave_if(Cond::AboveEqual, special);
     }
 
     /// Converts to a 32-bit integer in EAX. For an operand out of range, Arm
@@ -558,17 +548,18 @@ impl Emitter {
         // can cross the limit.
         if !signed {
             let (operand, limit) = if double {
-                (upper_word(m), 0x41f0_0000 - u32::from(!truncates))
+                (self.upper_word(m), 0x41f0_0000 - u32::from(!truncates))
             } else {
-                (word(m), 0x4f80_0000)
+                (self.word(m), 0x4f80_0000)
             };
             self.asm.arith_imm(Arith::Cmp, operand, limit);
-            self.asm.jcc(Cond::AboveEqual, special);
+            self.leave_if(Cond::AboveEqual, special);
         } else if double && rounds_first {
-            self.asm.mov(RAX, upper_word(m));
+            let upper = self.upper_word(m);
+            self.asm.mov(RAX, upper);
             self.asm.arith(Arith::Add, RAX, VALUE);
             self.asm.arith_imm(Arith::Cmp, VALUE, 0x41df_ffff * 2);
-            self.asm.jcc(Cond::AboveEqual, special);
+            self.leave_if(Cond::AboveEqual, special);
         } else if rounding == Rounding::TiesAway {
             // This rounding needs a finite operand.
             self.check_exponent(precision, m, 31, special);
@@ -590,7 +581,7 @@ impl Emitter {
         if signed {
             // Only the least integer overflows.
             self.asm.arith_imm(Arith::Cmp, VALUE, 1);
-            self.asm.jcc(Cond::Overflow, special);
+            self.leave_if(Cond::Overflow, special);
         }
     }
 
@@ -609,10 +600,11 @@ impl Emitter {
         const LIMIT: u32 = 0x41f0_0000;
         if precision == Precision::Double {
             // Keep the product finite.
-            self.asm.mov(RAX, upper_word(m));
+            let upper = self.upper_word(m);
+            self.asm.mov(RAX, upper);
             self.asm.arith(Arith::Add, RAX, VALUE);
             self.asm.arith_imm(Arith::Cmp, VALUE, LIMIT * 2);
-            self.asm.jcc(Cond::AboveEqual, special);
+            self.leave_if(Cond::AboveEqual, special);
             self.load_scalar(RESULT, precision, m);
         } else {
             // A double holds the product with every single.
@@ -624,14 +616,14 @@ impl Emitter {
             self.asm.movq_from_xmm(RAX, RESULT);
             self.asm.shift_imm_64(ShiftOp::Shr, VALUE, 32);
             self.asm.arith_imm(Arith::Cmp, VALUE, LIMIT);
-            self.asm.jcc(Cond::AboveEqual, special);
+            self.leave_if(Cond::AboveEqual, special);
         }
         let source = Rm::Reg(RESULT);
         self.asm
             .scalar_to_integer(Format::Double, true, !signed, RAX, source);
         if signed {
             self.asm.arith_imm(Arith::Cmp, VALUE, 1);
-            self.asm.jcc(Cond::Overflow, special);
+            self.leave_if(Cond::Overflow, special);
         }
     }
 }

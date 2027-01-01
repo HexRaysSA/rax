@@ -3,8 +3,13 @@
 //! The entries hold what the MMU has checked for one paging context: address
 //! space, privilege and protection. The tables are derived state that a flush of
 //! the TLB empties.
+//!
+//! Native code on AArch64 hosts copies the entries that it uses into the
+//! [`RecentPages`] in front of a table. A copy can outlive its entry, so whatever
+//! removes a page from the table removes it from there as well.
 
 use rax_smir::abi::aarch64::A64FastTlbEntry;
+use rax_smir::abi::recent_pages::{RecentPages, RecentPagesTable};
 
 use super::address_spaces::SPACES;
 use super::*;
@@ -78,7 +83,7 @@ impl Filled {
 
 /// Pages that one kind of access reaches.
 struct Table {
-    entries: Box<[JitFastTlbEntry; JIT_FAST_TLB_SIZE]>,
+    native: Box<RecentPagesTable<[JitFastTlbEntry; JIT_FAST_TLB_SIZE]>>,
     /// Bits of the entries that received a global page last.
     global: [u64; JIT_FAST_TLB_SIZE / 64],
     filled: [Filled; 2],
@@ -86,10 +91,11 @@ struct Table {
 
 impl Default for Table {
     fn default() -> Self {
-        let entries: Box<[_]> = (0..JIT_FAST_TLB_SIZE).map(JitFastTlbEntry::empty).collect();
-        let entries = entries.try_into();
         Self {
-            entries: entries.unwrap_or_else(|_| unreachable!("the vector has the table's size")),
+            native: Box::new(RecentPagesTable {
+                recent: RecentPages::EMPTY,
+                table: std::array::from_fn(JitFastTlbEntry::empty),
+            }),
             global: [0; JIT_FAST_TLB_SIZE / 64],
             filled: Default::default(),
         }
@@ -104,7 +110,7 @@ impl Table {
 
     #[inline(always)]
     fn entry(&mut self, vaddr: u64) -> &mut JitFastTlbEntry {
-        &mut self.entries[Self::index(vaddr)]
+        &mut self.native.table[Self::index(vaddr)]
     }
 
     #[inline(always)]
@@ -119,7 +125,7 @@ impl Table {
     #[inline(always)]
     fn put(&mut self, entry: JitFastTlbEntry, scope: Scope) {
         let index = Self::index(entry.tag);
-        self.entries[index] = entry;
+        self.native.table[index] = entry;
         let bit = 1 << (index % 64);
         let global = &mut self.global[index / 64];
         *global = match scope {
@@ -135,22 +141,58 @@ impl Table {
         self.global[index / 64] >> (index % 64) & 1 != 0
     }
 
+    /// Find the host page like an access of native code, which then remembers it.
+    #[cfg(test)]
+    fn access(&mut self, page_vaddr: u64) -> Option<u64> {
+        let recent = &self.native.recent;
+        let pages = (0..RecentPages::COUNT).filter_map(|index| recent.page(index));
+        let known = pages.into_iter().find(|&[page, _]| page == page_vaddr);
+        if let Some([_, host_page]) = known {
+            return Some(host_page);
+        }
+        let entry = *self.entry(page_vaddr);
+        let host_page = page_vaddr.wrapping_add(entry.addend);
+        (entry.tag == page_vaddr).then(|| {
+            let place = Self::index(page_vaddr) % RecentPages::COUNT;
+            self.native.recent.set(place, page_vaddr, host_page);
+            host_page
+        })
+    }
+
     fn remove(&mut self, page_vaddr: u64) {
         let entry = self.entry(page_vaddr);
         if entry.tag == page_vaddr {
             *entry = JitFastTlbEntry::empty(Self::index(page_vaddr));
         }
+        // The page can have lost its entry to another one before.
+        self.native.recent.remove(page_vaddr);
     }
 
+    /// Whether the table has not received a page since it was empty. There are no
+    /// recent pages either then.
     fn is_empty(&self) -> bool {
         self.filled.iter().all(|filled| filled.0.is_empty())
     }
 
-    fn clear(&mut self) {
-        if self.filled.iter().any(Filled::is_incomplete) {
-            for (index, entry) in self.entries.iter_mut().enumerate() {
+    /// Remove every page that leads to a host page.
+    fn remove_host_page(&mut self, host_page: u64) {
+        if self.is_empty() {
+            return;
+        }
+        for (index, entry) in self.native.table.iter_mut().enumerate() {
+            if entry.tag.wrapping_add(entry.addend) == host_page {
                 *entry = JitFastTlbEntry::empty(index);
             }
+        }
+        self.native.recent.remove_host_page(host_page);
+    }
+
+    fn clear(&mut self) {
+        if self.filled.iter().any(Filled::is_incomplete) {
+            for (index, entry) in self.native.table.iter_mut().enumerate() {
+                *entry = JitFastTlbEntry::empty(index);
+            }
+            self.native.recent.clear();
             self.filled.iter_mut().for_each(|filled| filled.0.clear());
         } else {
             self.clear_scope(Scope::Local);
@@ -175,10 +217,14 @@ impl Table {
     /// each of them to `receive`.
     fn take_scope(&mut self, scope: Scope, mut receive: impl FnMut(JitFastTlbEntry)) {
         let mut filled = std::mem::take(&mut self.filled[scope as usize].0);
+        if !filled.is_empty() {
+            // Nobody knows the scope of a recent page.
+            self.native.recent.clear();
+        }
         for index in filled.drain(..).map(usize::from) {
             let empty = JitFastTlbEntry::empty(index);
             let has_scope = self.is_global(index) == (scope == Scope::Global);
-            let entry = &mut self.entries[index];
+            let entry = &mut self.native.table[index];
             if has_scope && entry.tag != empty.tag {
                 receive(std::mem::replace(entry, empty));
             }
@@ -237,7 +283,7 @@ impl ContextTables {
 
     #[inline(always)]
     fn addresses(&self) -> [u64; 2] {
-        [&self.read, &self.write].map(|table| table.entries.as_ptr() as u64)
+        [&self.read, &self.write].map(|table| table.native.address())
     }
 
     fn change(&mut self, context: (u64, u64)) {
@@ -359,14 +405,7 @@ impl FastTlb {
     pub(super) fn remove_writes_to(&mut self, host_page: u64) {
         self.remove_saved_writes(|entry| entry.tag.wrapping_add(entry.addend) == host_page);
         for tables in &mut self.contexts {
-            if tables.write.is_empty() {
-                continue;
-            }
-            for (index, entry) in tables.write.entries.iter_mut().enumerate() {
-                if entry.tag.wrapping_add(entry.addend) == host_page {
-                    *entry = JitFastTlbEntry::empty(index);
-                }
-            }
+            tables.write.remove_host_page(host_page);
         }
     }
 
@@ -379,10 +418,7 @@ impl FastTlb {
     #[cfg(test)]
     pub(super) fn host_pages(&mut self, page_vaddr: u64) -> [Option<u64>; 2] {
         let tables = self.current();
-        [&mut tables.read, &mut tables.write].map(|table| {
-            let entry = table.entry(page_vaddr);
-            (entry.tag == page_vaddr).then(|| page_vaddr.wrapping_add(entry.addend))
-        })
+        [&mut tables.read, &mut tables.write].map(|table| table.access(page_vaddr))
     }
 }
 
@@ -600,7 +636,7 @@ impl Mmu {
         let page_vaddr = vaddr & !0xFFF;
         let idx = ((page_vaddr >> 12) as usize) & JIT_FAST_TLB_MASK;
         let tables = &self.jit_fast_tlb.contexts[self.jit_fast_tlb.current];
-        let entry = tables.write.entries[idx];
+        let entry = tables.write.native.table[idx];
         if entry.tag != page_vaddr {
             return false;
         }
@@ -629,7 +665,52 @@ mod tests {
     const TABLE_SPAN: u64 = PAGE * JIT_FAST_TLB_SIZE as u64;
 
     fn holds(table: &mut Table, page: u64) -> bool {
-        table.entry(page).tag == page
+        table.access(page).is_some()
+    }
+
+    /// A page that native code has used stays in front of the table when another one
+    /// takes its entry. Every way to remove it from the table has to find it there.
+    #[test]
+    fn whatever_removes_a_page_removes_its_copies() {
+        let removals: [(&str, fn(&mut Table)); 5] = [
+            ("one page", |table| table.remove(PAGE)),
+            ("a host page", |table| table.remove_host_page(8 * PAGE)),
+            ("all pages", Table::clear),
+            ("an address space", Table::clear_local),
+            ("a saved address space", |table| {
+                table.save_local(&mut Vec::new())
+            }),
+        ];
+        for (name, remove) in removals {
+            for count in [1, Filled::LIMIT, JIT_FAST_TLB_SIZE] {
+                let mut table = Table::default();
+                for index in 0..count as u64 {
+                    table.insert(index * PAGE, (index + 7) * PAGE, Scope::Local);
+                }
+                table.insert(PAGE, 8 * PAGE, Scope::Local);
+                assert_eq!(table.access(PAGE), Some(8 * PAGE));
+                table.insert(PAGE + TABLE_SPAN, 9 * PAGE, Scope::Global);
+                assert_eq!(table.access(PAGE), Some(8 * PAGE), "the copy of {name}");
+                remove(&mut table);
+                assert_eq!(table.access(PAGE), None, "{name} of {count}");
+            }
+        }
+    }
+
+    /// The entry of a global page can have a copy, too. A change of the address space
+    /// drops it although the entry stays.
+    #[test]
+    fn copies_of_global_pages_come_back() {
+        let mut table = Table::default();
+        table.insert(PAGE, 8 * PAGE, Scope::Global);
+        table.insert(2 * PAGE, 9 * PAGE, Scope::Local);
+        assert_eq!(table.access(PAGE), Some(8 * PAGE));
+        table.clear_local();
+        let recent = &table.native.recent;
+        assert!((0..RecentPages::COUNT).all(|index| recent.page(index).is_none()));
+        assert_eq!(table.access(PAGE), Some(8 * PAGE));
+        table.clear();
+        assert_eq!(table.access(PAGE), None);
     }
 
     #[test]

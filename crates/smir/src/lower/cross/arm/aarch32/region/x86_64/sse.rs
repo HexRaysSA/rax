@@ -1,9 +1,13 @@
-//! SSE, AES-NI, FMA and AVX2 instruction encoding for the region emitter.
+//! SSE, AES-NI, FMA, F16C and AVX2 instruction encoding for the region emitter.
 //!
-//! An instruction whose documentation names no extension needs SSE4.1 at
-//! most.
+//! An instruction whose documentation names no extension needs SSE4.1 at most, or
+//! has a [replacement](replace) for hosts without its extension.
 
 use super::asm::{Assembler, RAX, Reg, Rm};
+use crate::lower::x86_64::older_hosts::steps::{Insn, insn};
+use crate::lower::x86_64::older_hosts::{
+    Source, VexInstruction, replace, replace_cipher, replace_mix_columns,
+};
 
 /// Instructions on whole XMM registers: the opcode after 66 0F, or after
 /// 66 0F 38 if the upper byte is 0x38.
@@ -90,14 +94,19 @@ pub(super) enum Packed {
     ZeroExtendDwords = 0x3835,
     /// Sets ZF if the registers have no common bit (PTEST).
     Test = 0x3817,
-    /// A round of AES on the destination with the source as the key. This and
-    /// the next three need AES-NI.
-    AesEncrypt = 0x38dc,
+}
+
+/// Instructions of AES-NI: the opcode after 66 0F 38.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(super) enum Aes {
+    /// A round on the destination with the source as the key.
+    Encrypt = 0xdc,
     /// The round without MixColumns.
-    AesEncryptLast = 0x38dd,
+    EncryptLast = 0xdd,
     /// The inverse of the round without InvMixColumns.
-    AesDecryptLast = 0x38df,
-    AesInverseMixColumns = 0x38db,
+    DecryptLast = 0xdf,
+    InverseMixColumns = 0xdb,
 }
 
 /// Shifts of whole registers or of their elements by a constant: the opcode
@@ -197,14 +206,6 @@ pub(super) enum EachShift {
     RightQwords,
 }
 
-/// The opcode maps by their number in a VEX prefix.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
-enum OpcodeMap {
-    Map0f38 = 0b00010,
-    Map0f3a = 0b00011,
-}
-
 impl Assembler {
     pub(super) fn packed(&mut self, op: Packed, xmm: Reg, source: Reg) {
         let [map, opcode] = (op as u16).to_be_bytes();
@@ -243,12 +244,48 @@ impl Assembler {
         self.byte(offset);
     }
 
-    /// The product over GF(2) of the lower halves. Needs PCLMULQDQ.
+    /// The product over GF(2) of the lower halves.
     pub(super) fn carryless_multiply(&mut self, xmm: Reg, source: Reg) {
         const LOWER_HALVES: u8 = 0;
+        if self.lacks_pclmulqdq() {
+            return self.cipher_steps(insn(3, 1, 0x44), xmm, source, Some(LOWER_HALVES));
+        }
         let source = Rm::Reg(source);
         self.encode(Some(0x66), false, &[0x0f, 0x3a, 0x44], xmm, source, false);
         self.byte(LOWER_HALVES);
+    }
+
+    pub(super) fn aes(&mut self, op: Aes, xmm: Reg, source: Reg) {
+        if self.lacks_aes() {
+            return self.cipher_steps(insn(2, 1, op as u8), xmm, source, None);
+        }
+        let opcode = [0x0f, 0x38, op as u8];
+        self.encode(Some(0x66), false, &opcode, xmm, Rm::Reg(source), false);
+    }
+
+    /// MixColumns of AES. `free` may change.
+    pub(super) fn aes_mix_columns(&mut self, xmm: Reg, free: Reg) {
+        if self.lacks_aes() {
+            return self.repeat(&replace_mix_columns(xmm, xmm).before);
+        }
+        // The inverse of the other two steps of a round cancels them.
+        self.packed(Packed::Xor, free, free);
+        self.aes(Aes::DecryptLast, xmm, free);
+        self.aes(Aes::Encrypt, xmm, free);
+    }
+
+    /// The effect of an instruction of AES-NI or PCLMULQDQ on a host without it.
+    fn cipher_steps(&mut self, insn: Insn, xmm: Reg, source: Reg, immediate: Option<u8>) {
+        let replacement = replace_cipher(VexInstruction {
+            insn,
+            register: xmm,
+            first: xmm,
+            source: Source::Register(source),
+            immediate,
+        });
+        let replacement = replacement.expect("there are steps for both extensions");
+        self.repeat(&replacement.before);
+        self.repeat(&replacement.after);
     }
 
     /// Takes the two lower elements from `xmm` and the two upper ones from
@@ -395,6 +432,34 @@ impl Assembler {
         self.byte(position);
     }
 
+    /// Copies the byte at a position to a general register and clears the
+    /// rest.
+    pub(super) fn extract_byte(&mut self, rd: Reg, xmm: Reg, position: u8) {
+        let destination = Rm::Reg(rd);
+        self.encode(
+            Some(0x66),
+            false,
+            &[0x0f, 0x3a, 0x14],
+            xmm,
+            destination,
+            false,
+        );
+        self.byte(position);
+    }
+
+    /// Copies the doubleword at a position.
+    pub(super) fn extract_doubleword(&mut self, destination: Rm, xmm: Reg, position: u8) {
+        self.encode(
+            Some(0x66),
+            false,
+            &[0x0f, 0x3a, 0x16],
+            xmm,
+            destination,
+            false,
+        );
+        self.byte(position);
+    }
+
     /// Copies the doubleword of `source` at a position to the lowest one and
     /// clears the others.
     pub(super) fn select_doubleword(&mut self, xmm: Reg, source: Reg, position: u8) {
@@ -430,61 +495,64 @@ impl Assembler {
         self.byte(position);
     }
 
-    /// Converts the four lower halves to singles. Needs F16C.
+    /// Converts the four lower halves to singles.
     pub(super) fn halves_to_singles(&mut self, xmm: Reg, source: Reg) {
         const NO_SECOND_SOURCE: Reg = 0;
-        self.vex(
-            OpcodeMap::Map0f38,
-            false,
-            0x13,
-            xmm,
-            NO_SECOND_SOURCE,
-            source,
-        );
+        self.vex(insn(2, 1, 0x13), [xmm, NO_SECOND_SOURCE, source], None);
     }
 
-    /// Converts four singles to halves and clears the upper half. Needs F16C.
+    /// Converts four singles to halves and clears the upper half.
     pub(super) fn singles_to_halves(&mut self, xmm: Reg, source: Reg, control: u8) {
         const NO_SECOND_SOURCE: Reg = 0;
         // The ModRM fields have the operands the other way around.
-        self.vex(
-            OpcodeMap::Map0f3a,
-            false,
-            0x1d,
-            source,
-            NO_SECOND_SOURCE,
-            xmm,
-        );
-        self.byte(control);
+        let operands = [source, NO_SECOND_SOURCE, xmm];
+        self.vex(insn(3, 1, 0x1d), operands, Some(control));
     }
 
-    /// An instruction of a map with the prefix 66, with a 128-bit VEX prefix.
-    fn vex(&mut self, map: OpcodeMap, wide: bool, opcode: u8, reg: Reg, first: Reg, second: Reg) {
+    /// An instruction of a map with the prefix 66, with a 128-bit VEX prefix. A host
+    /// without it has legacy instructions with the same effect.
+    fn vex(&mut self, insn: Insn, [reg, first, second]: [Reg; 3], immediate: Option<u8>) {
+        if self.lacks_vex() {
+            let replacement = replace(VexInstruction {
+                insn,
+                register: reg,
+                first,
+                source: Source::Register(second),
+                immediate,
+            });
+            if let Some(replacement) = replacement {
+                self.repeat(&replacement.before);
+                self.repeat(&replacement.after);
+                return;
+            }
+        }
+        let Insn {
+            map, opcode, wide, ..
+        } = insn;
         // The extension bits and the first source are inverted. X extends an
         // index register, which there is none of.
         let extensions = u8::from(reg < 8) << 7 | 1 << 6 | u8::from(second < 8) << 5;
         self.byte(0xc4);
-        self.byte(extensions | map as u8);
+        self.byte(extensions | map);
         self.byte(u8::from(wide) << 7 | (first ^ 15) << 3 | 0b01);
         self.byte(opcode);
         self.byte(0xc0 | (reg & 7) << 3 | second & 7);
+        if let Some(immediate) = immediate {
+            self.byte(immediate);
+        }
     }
 
-    /// Adds the product of `first` and `second` to `xmm`. Needs FMA.
+    /// Adds the product of `first` and `second` to `xmm`.
     pub(super) fn fused(&mut self, op: Fused, format: Format, xmm: Reg, first: Reg, second: Reg) {
         let scalar = u8::from(format != Format::Singles);
-        self.vex(
-            OpcodeMap::Map0f38,
-            format == Format::Double,
-            op as u8 | scalar,
-            xmm,
-            first,
-            second,
-        );
+        let insn = Insn {
+            wide: format == Format::Double,
+            ..insn(2, 1, op as u8 | scalar)
+        };
+        self.vex(insn, [xmm, first, second], None);
     }
 
     /// Shifts each element of `value` by the unsigned count in `counts`.
-    /// Needs AVX2.
     pub(super) fn shift_each(&mut self, op: EachShift, xmm: Reg, value: Reg, counts: Reg) {
         let (wide, opcode) = match op {
             EachShift::RightDwords => (false, 0x45),
@@ -493,7 +561,11 @@ impl Assembler {
             EachShift::LeftDwords => (false, 0x47),
             EachShift::LeftQwords => (true, 0x47),
         };
-        self.vex(OpcodeMap::Map0f38, wide, opcode, xmm, value, counts);
+        let insn = Insn {
+            wide,
+            ..insn(2, 1, opcode)
+        };
+        self.vex(insn, [xmm, value, counts], None);
     }
 }
 
@@ -549,7 +621,7 @@ mod tests {
         );
         // aesdeclast xmm1, xmm2
         assert_eq!(
-            bytes(|asm| asm.packed(Packed::AesDecryptLast, 1, 2)),
+            bytes(|asm| asm.aes(Aes::DecryptLast, 1, 2)),
             [0x66, 0x0f, 0x38, 0xdf, 0xca]
         );
         // pclmulqdq xmm1, xmm2, 0
@@ -571,6 +643,16 @@ mod tests {
         assert_eq!(
             bytes(|asm| asm.extract_word(RAX, 1, 6)),
             [0x66, 0x0f, 0xc5, 0xc1, 0x06]
+        );
+        // pextrb edx, xmm9, 5
+        assert_eq!(
+            bytes(|asm| asm.extract_byte(RDX, 9, 5)),
+            [0x66, 0x44, 0x0f, 0x3a, 0x14, 0xca, 0x05]
+        );
+        // pextrd eax, xmm9, 3
+        assert_eq!(
+            bytes(|asm| asm.extract_doubleword(Rm::Reg(RAX), 9, 3)),
+            [0x66, 0x44, 0x0f, 0x3a, 0x16, 0xc8, 0x03]
         );
         // pinsrw xmm9, eax, 2
         assert_eq!(

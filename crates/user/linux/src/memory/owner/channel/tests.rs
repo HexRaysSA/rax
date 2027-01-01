@@ -2,6 +2,7 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::FileExt;
+use std::time::{Duration, Instant};
 
 use super::*;
 use rax_user_core::mm::anonymous_file;
@@ -109,14 +110,42 @@ fn invalid_headers_poison_both_directions_before_allocating_payload() {
             b.send(&[], &[]).unwrap_err().kind(),
             io::ErrorKind::BrokenPipe
         );
-        assert!(a.send(b"after-rejection", &[]).is_err());
+        send_until_closed(&mut a);
     }
+}
+
+/// How long the tests wait for host processes that other tests fork. Such a process
+/// has copies of all descriptors of the test process until it exits.
+const LONGEST_PROCESS: Duration = Duration::from_secs(60);
+
+/// Send empty frames until the peer refuses one. Darwin accepts bytes for a socket
+/// that was shut down as long as a copy of its descriptor is open.
+fn send_until_closed(channel: &mut Channel) {
+    let deadline = Instant::now() + LONGEST_PROCESS;
+    while channel.send(&[], &[]).is_ok() {
+        assert!(Instant::now() < deadline, "a closed channel accepts frames");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// A stream to transfer and its other end.
+fn stream_to_transfer() -> (UnixStream, UnixStream) {
+    let (transferred, peer) = UnixStream::pair().unwrap();
+    peer.set_read_timeout(Some(LONGEST_PROCESS)).unwrap();
+    (transferred, peer)
+}
+
+/// Wait for the end of the stream, which comes when the last descriptor of the other
+/// end is closed. A descriptor that this process has leaked stays open.
+fn assert_no_copy_is_open(mut peer: UnixStream) {
+    let bytes = peer.read(&mut [0]);
+    assert_eq!(bytes.expect("a rejected frame leaked its descriptor"), 0);
 }
 
 #[test]
 fn rejected_descriptor_count_closes_received_endpoint() {
     let (a, mut b) = Channel::pair().unwrap();
-    let (transferred, mut peer) = UnixStream::pair().unwrap();
+    let (transferred, peer) = stream_to_transfer();
     assert_eq!(
         a.send_header(&header(0, 2), &[transferred.as_fd()])
             .unwrap(),
@@ -124,18 +153,13 @@ fn rejected_descriptor_count_closes_received_endpoint() {
     );
     assert_eq!(b.receive().unwrap_err().kind(), io::ErrorKind::InvalidData);
     drop(transferred);
-    peer.set_nonblocking(true).unwrap();
-    assert_eq!(
-        peer.read(&mut [0]).unwrap(),
-        0,
-        "rejected frame leaked its fd"
-    );
+    assert_no_copy_is_open(peer);
 }
 
 #[test]
 fn ancillary_descriptors_in_payload_are_closed_and_rejected() {
     let (a, mut b) = Channel::pair().unwrap();
-    let (transferred, mut peer) = UnixStream::pair().unwrap();
+    let (transferred, peer) = stream_to_transfer();
     let mut raw = a.socket().unwrap();
     raw.write_all(&header(HEADER as u32, 0)).unwrap();
     assert_eq!(
@@ -145,8 +169,7 @@ fn ancillary_descriptors_in_payload_are_closed_and_rejected() {
     );
     assert_eq!(b.receive().unwrap_err().kind(), io::ErrorKind::InvalidData);
     drop(transferred);
-    peer.set_nonblocking(true).unwrap();
-    assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+    assert_no_copy_is_open(peer);
 }
 
 #[test]
@@ -167,7 +190,7 @@ fn truncated_headers_and_payloads_poison_without_reusing_partial_bytes() {
 fn sending_to_closed_peer_returns_error_without_sigpipe() {
     let (mut a, b) = Channel::pair().unwrap();
     drop(b);
-    assert!(a.send(b"closed", &[]).is_err());
+    send_until_closed(&mut a);
     assert_eq!(
         a.send(b"retry", &[]).unwrap_err().kind(),
         io::ErrorKind::BrokenPipe

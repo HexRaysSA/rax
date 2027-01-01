@@ -483,9 +483,9 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_string_op(
             return 0;
         }
 
-        let src_off = rsi & addr_mask;
+        let mut src_off = rsi & addr_mask;
         let dst_off = rdi & addr_mask;
-        let src_addr = vcpu.segment_linear(src_seg_base, src_off);
+        let mut src_addr = vcpu.segment_linear(src_seg_base, src_off);
         let dst_addr = vcpu.segment_linear(dst_seg_base, dst_off);
 
         let compares = matches!(kind, X86StringKind::Scas | X86StringKind::Cmps);
@@ -538,6 +538,28 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_string_op(
                     break;
                 }
                 continue;
+            }
+        }
+        if repeated && kind == X86StringKind::Lods && !verifying {
+            // Each element replaces the accumulator. Only the last one in the page
+            // counts.
+            let order = ElementOrder { size, forward };
+            let limit = remaining.min(elements_before_wrap(src_off, order, addr_mask));
+            if limit > 1 && range_is_canonical(vcpu, src_addr, 1) {
+                let count = vcpu
+                    .mmu
+                    .readable_elements(src_addr, order, limit, &vcpu.sregs);
+                if count > 1 {
+                    let skipped = count - 1;
+                    let distance = skipped * stride;
+                    src_off = if forward {
+                        src_off + distance
+                    } else {
+                        src_off - distance
+                    };
+                    src_addr = vcpu.segment_linear(src_seg_base, src_off);
+                    remaining -= skipped;
+                }
             }
         }
         iters += 1;

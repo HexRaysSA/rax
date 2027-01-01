@@ -16,9 +16,7 @@ use super::config::TranslationState;
 use super::jumps::Jumps;
 use super::{DataUse, PAGE_SIZE, RegionEnv, TranslationScope};
 use crate::aarch32::memory::tlb::EndedTranslations;
-use rax_smir::abi::aarch32::region::{
-    A32_PAGE_SHIFT, A32_TLB_ENTRIES, A32TlbEntry, A32TranslationTable,
-};
+use rax_smir::abi::aarch32::region::{A32_PAGE_SHIFT, A32TlbEntry, A32TranslationTable};
 
 /// Views kept before the one that was used least recently is replaced. Each
 /// has 300 KiB of tables, of which a guest touches a part.
@@ -88,6 +86,10 @@ impl PageSet {
 pub(super) struct Translations {
     table: Box<A32TranslationTable>,
     filled: Vec<u16>,
+    /// Whether native code can have found a page in the table since it was flushed last.
+    /// Its [recent pages](A32TranslationTable::recent) can include one whose slot has another
+    /// page now.
+    has_recent: bool,
     /// A page that the table does not translate.
     watched: Option<WatchedPage>,
     /// Pages at which accesses reach nothing but RAM.
@@ -101,10 +103,9 @@ pub(super) struct Translations {
 impl Translations {
     pub(super) fn new() -> Self {
         Translations {
-            table: Box::new(A32TranslationTable {
-                entries: [A32TlbEntry::EMPTY; A32_TLB_ENTRIES],
-            }),
+            table: Box::new(A32TranslationTable::EMPTY),
             filled: Vec::new(),
+            has_recent: false,
             watched: None,
             ram: PageSet::EMPTY,
             devices: PageSet::EMPTY,
@@ -168,6 +169,7 @@ impl Translations {
         let Some(watched) = watched else {
             return;
         };
+        self.forget_recent(|page, host| watched.contains(page, host));
         let entries = &mut self.table.entries;
         self.filled.retain(|&index| {
             let entry = &mut entries[usize::from(index)];
@@ -199,11 +201,22 @@ impl Translations {
             page: u64::from(page),
             addend: (host as u64).wrapping_sub(u64::from(page) << A32_PAGE_SHIFT),
         };
+        self.has_recent = true;
         self.fills += 1;
+    }
+
+    /// Has native code look into the table again for the pages for which `is_stale`
+    /// holds. It receives the addresses of the guest page and of its host page.
+    fn forget_recent(&mut self, is_stale: impl Fn(u32, u64) -> bool) {
+        if self.has_recent {
+            self.table.recent.forget(is_stale);
+        }
     }
 
     fn flush(&mut self) {
         self.forget_pages();
+        self.forget_recent(|_, _| true);
+        self.has_recent = false;
         for index in self.filled.drain(..) {
             self.table.entries[usize::from(index)] = A32TlbEntry::EMPTY;
         }
@@ -212,6 +225,7 @@ impl Translations {
     /// Drops the translation of the page at `page`.
     fn flush_page(&mut self, page: u32) {
         self.forget_pages();
+        self.forget_recent(|recent, _| recent == page);
         if !self.covers(page) {
             return;
         }
@@ -229,6 +243,7 @@ impl Translations {
     /// Drops the translations in the section of `address`.
     fn flush_section(&mut self, address: u32) {
         self.forget_pages();
+        self.forget_recent(|recent, _| is_same_section(recent, address));
         let entries = &mut self.table.entries;
         self.filled.retain(|&index| {
             let entry = &mut entries[usize::from(index)];
@@ -251,6 +266,7 @@ impl Translations {
                 self.filled.push(index);
             }
         }
+        self.has_recent = true;
         self.fills += 1;
     }
 }
@@ -904,6 +920,7 @@ impl Views {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rax_smir::abi::aarch32::region::A32_TLB_ENTRIES;
 
     const PAGE: u32 = 0x5000;
 
@@ -1028,6 +1045,69 @@ mod tests {
             // Another operation on the page ends that as well.
             views.maintain(ended);
             assert_eq!(known(&mut views, page), [false; 4]);
+        }
+    }
+
+    /// The table can lose a page that native code still has as a recent one.
+    #[test]
+    fn a_recent_page_ends_with_translations_that_are_not_in_the_table_any_more() {
+        const SAME_SLOT: u32 = PAGE + ((A32_TLB_ENTRIES as u32) << A32_PAGE_SHIFT);
+        const NEIGHBOR: u32 = PAGE + 0x1000;
+        const RECENT: usize = 2;
+        let filled = || {
+            let mut views = Views::default();
+            views.select(0, key(1));
+            let view = views.current_mut();
+            for translations in [&mut view.reads, &mut view.writes] {
+                translations.fill(PAGE, host(1));
+                let recent = &mut translations.table.recent;
+                recent.set(RECENT, PAGE, host(1) as u64);
+                translations.fill(SAME_SLOT, host(2));
+                assert!(!translations.covers(PAGE));
+            }
+            views
+        };
+        let maintain = |ended| move |views: &mut Views| views.maintain(ended);
+        let watch = |address: u32, number: u64| {
+            let watched = WatchedPage {
+                address,
+                host: Some(host(number) as u64),
+            };
+            move |views: &mut Views| views.current_mut().watch(Some(watched))
+        };
+        let maintain_section = |views: &mut Views| {
+            let section = &mut views.current_mut().sections[section_of(NEIGHBOR)];
+            section.has_large_translations = true;
+            views.maintain(EndedTranslations::Address(NEIGHBOR));
+        };
+        type Change<'a> = &'a dyn Fn(&mut Views);
+        let [page, neighbor] = [PAGE, NEIGHBOR].map(EndedTranslations::Address);
+        let cases: [(&str, Change, [bool; 2]); 11] = [
+            ("stores", &Views::flush_writes, [true, false]),
+            ("data", &Views::flush_data, [false; 2]),
+            ("jumps", &Views::flush_jumps, [true; 2]),
+            ("translations", &Views::flush_translations, [false; 2]),
+            ("page", &maintain(page), [false; 2]),
+            ("other page", &maintain(neighbor), [true; 2]),
+            ("section", &maintain_section, [false; 2]),
+            ("all", &maintain(EndedTranslations::All), [false; 2]),
+            ("monitor", &watch(PAGE, 7), [true, false]),
+            ("alias", &watch(NEIGHBOR, 1), [true, false]),
+            ("elsewhere", &watch(NEIGHBOR, 7), [true; 2]),
+        ];
+        for (label, change, kept) in cases {
+            let mut views = filled();
+            change(&mut views);
+            // A view that is not in use follows the changes when it becomes the current one.
+            views.select(0, key(2));
+            views.select(0, key(1));
+            let view = views.current();
+            let recent = [&view.reads, &view.writes].map(|translations| {
+                let page = translations.table.recent.page(RECENT);
+                assert!(page.is_none_or(|page| page == PAGE));
+                page.is_some()
+            });
+            assert_eq!(recent, kept, "{label}");
         }
     }
 

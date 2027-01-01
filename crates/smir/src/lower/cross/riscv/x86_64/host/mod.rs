@@ -2,16 +2,21 @@
 //!
 //! `r11`, `xmm4` and `xmm5` belong to this module. Integer and scalar
 //! floating-point code needs only the x86-64 baseline. Vector code uses VEX
-//! encodings, which [`Features::modern`] stands for.
+//! encodings. On a host without AVX2, they become legacy instructions up to
+//! SSE4.2, and so do those of AES-NI and PCLMULQDQ on a host without them, see
+//! [`crate::lower::x86_64::older_hosts`].
 
 mod conversions;
 mod encoding;
 mod environment;
 mod half;
+mod half_groups;
 mod half_lanes;
 mod integer;
 mod simd;
 mod special;
+
+use rax_core::extensions::x86_64::{self as extensions, Extensions};
 
 use self::encoding::*;
 use crate::lower::LowerError;
@@ -19,19 +24,37 @@ use crate::lower::cross::riscv::engine::masm::{
     AesRound, Alu, Amo, Cc, DivResults, Farith, Fcmp, Fsz, Gpr, Label, Lane, Masm, Round,
     STACK_PROBE_BYTES, Shift, Simd, Unary, repeated_lane,
 };
+use crate::lower::return_table::ENTRY_BYTES;
 
 const A: Gpr = 11;
 /// Registers that a function of the System V ABI preserves, without `rsp`.
 const PRESERVED: [Gpr; 6] = [15, 3, 5, 12, 13, 14];
+/// Bytes of a page of the fast TLB.
+const PAGE_BYTES: i32 = 4096;
+/// The extensions of [`Features::modern`].
+const MODERN: Extensions = Extensions::AVX2
+    .with(Extensions::FMA)
+    .with(Extensions::BMI1)
+    .with(Extensions::BMI2)
+    .with(Extensions::LZCNT)
+    .with(Extensions::POPCNT);
+
+/// The extensions of [`Features::vectors`].
+const VECTORS: Extensions = Extensions::SSSE3
+    .with(Extensions::SSE41)
+    .with(Extensions::SSE42);
 
 /// Optional host features.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Features {
+    /// SSSE3, SSE4.1 and SSE4.2, or their VEX encodings with `modern`.
+    pub vectors: bool,
     /// AVX2, FMA, BMI1, BMI2, LZCNT and POPCNT.
     pub modern: bool,
-    /// AES instructions, used only together with `modern`.
+    /// AES instructions, used only together with `vectors`. Others replace them.
     pub aes: bool,
-    /// Carry-less multiplication, used only together with `modern`.
+    /// Carry-less multiplication, used only together with `vectors`. Other
+    /// instructions replace it.
     pub pclmul: bool,
     /// Conversions between binary16 and binary32, used only together with
     /// `modern`.
@@ -41,42 +64,26 @@ pub(super) struct Features {
 }
 
 impl Features {
-    /// Features of the running host. There are none when another architecture
-    /// lowers code it cannot run, and while `RAX_JIT_HOST_BASELINE` is set.
+    /// What native code may use of the running host. There are no features when
+    /// another architecture lowers code it cannot run.
     pub fn detect() -> Self {
-        #[cfg(target_arch = "x86_64")]
-        {
-            static DETECTED: std::sync::OnceLock<Features> = std::sync::OnceLock::new();
-            *DETECTED.get_or_init(|| {
-                if std::env::var_os("RAX_JIT_HOST_BASELINE").is_some() {
-                    Self::default()
-                } else {
-                    Self::query()
-                }
-            })
-        }
-        #[cfg(not(target_arch = "x86_64"))]
-        {
-            Self::default()
+        let host = extensions::host();
+        let vectors = host.contains(VECTORS);
+        let modern = vectors && host.contains(MODERN);
+        Self {
+            vectors,
+            modern,
+            aes: vectors && host.contains(Extensions::AES),
+            pclmul: vectors && host.contains(Extensions::PCLMULQDQ),
+            f16c: modern && host.contains(Extensions::F16C),
+            pair_swap: host.contains(Extensions::CX16),
         }
     }
 
-    #[cfg(target_arch = "x86_64")]
-    fn query() -> Self {
-        use std::arch::is_x86_feature_detected as has;
-        let modern = has!("avx2")
-            && has!("fma")
-            && has!("bmi1")
-            && has!("bmi2")
-            && has!("lzcnt")
-            && has!("popcnt");
-        Self {
-            modern,
-            aes: modern && has!("aes"),
-            pclmul: modern && has!("pclmulqdq"),
-            f16c: modern && has!("f16c"),
-            pair_swap: has!("cmpxchg16b"),
-        }
+    /// Whether elements of vectors can be binary16 numbers. Every host has steps in
+    /// place of F16C and FMA that lacks AVX2.
+    pub fn half_lanes(&self) -> bool {
+        self.f16c || self.vectors && !self.modern
     }
 }
 
@@ -85,13 +92,25 @@ impl Features {
 pub(super) struct Assembler {
     code: Code,
     features: Features,
-    /// Offset from `rsp` of 16 bytes the region frame does not use.
+    /// Offset from `rsp` of the bytes that the region frame does not use:
+    /// 16 bytes for one sequence at a time, and [`Self::OPERAND`] and what
+    /// follows it on a host without AVX2.
     private: i32,
+    /// Targets of [`Masm::call`], each with the label of the code that removes the
+    /// return address from the stack and continues there.
+    called: Vec<(Label, Label)>,
 }
 
 impl Assembler {
+    /// Offset in the private bytes of an operand that a legacy instruction would
+    /// overwrite.
+    const OPERAND: i32 = 16;
+    /// Offset in the private bytes of the places of [`half_groups`].
+    const GROUPS: i32 = 32;
+
     pub fn new(features: Features) -> Self {
         Self {
+            code: Code::new(!features.modern),
             features,
             ..Self::default()
         }
@@ -99,10 +118,15 @@ impl Assembler {
 
     /// Bytes to subtract from `rsp` for a frame of `size` bytes and the private
     /// ones.
-    fn frame_bytes(size: u32) -> u32 {
+    fn frame_bytes(&self, size: u32) -> u32 {
         // The return address and an odd number of registers keep rsp aligned.
         let padding = if PRESERVED.len() % 2 == 0 { 8 } else { 0 };
-        size + 16 + padding
+        let private = if self.features.modern {
+            Self::OPERAND
+        } else {
+            Self::GROUPS + half_groups::PLACES_BYTES
+        };
+        size + private as u32 + padding
     }
 
     /// Operand with a repeated 64-bit constant.
@@ -112,11 +136,7 @@ impl Assembler {
 
     /// Move between SIMD registers and memory or general-purpose registers.
     fn simd_move(&mut self, op: Op, reg: Simd, rm: Rm) {
-        if self.features.modern {
-            self.code.vex(op, reg, 0, rm, &[]);
-        } else {
-            self.code.legacy(op, reg, rm, &[]);
-        }
+        self.code.vex(op, reg, 0, rm, &[]);
     }
 }
 
@@ -146,6 +166,7 @@ impl Masm for Assembler {
     const EARLY_UNDERFLOW: bool = false;
     // MOVMSKPD has all bits at once.
     const ADDS_LANES: bool = false;
+    const LONG_IMMEDIATES: bool = true;
 
     fn new_label(&mut self) -> Label {
         self.code.new_label()
@@ -156,6 +177,11 @@ impl Masm for Assembler {
     }
 
     fn finish(&mut self) -> Result<Vec<u8>, LowerError> {
+        for (target, entry) in std::mem::take(&mut self.called) {
+            self.bind(entry);
+            self.code.legacy(LEA, RSP, Rm::At(RSP, 8), &[]);
+            self.jump(target);
+        }
         self.code.finish()
     }
 
@@ -178,7 +204,7 @@ impl Masm for Assembler {
     }
 
     fn allocate_frame(&mut self, size: u32) {
-        let bytes = Self::frame_bytes(size);
+        let bytes = self.frame_bytes(size);
         // Touch every page in order, so that an overflow reaches a guard page.
         for _ in 0..bytes / STACK_PROBE_BYTES {
             self.add_immediate(true, RSP, -i64::from(STACK_PROBE_BYTES));
@@ -189,15 +215,67 @@ impl Masm for Assembler {
     }
 
     fn release_frame(&mut self, size: u32) {
-        self.add_immediate(true, RSP, i64::from(Self::frame_bytes(size)));
+        self.add_immediate(true, RSP, i64::from(self.frame_bytes(size)));
     }
 
     fn jump_register(&mut self, target: Gpr) {
         self.code.legacy(basic(0xff), 4, Rm::Reg(target), &[]);
     }
 
+    fn label_address(&mut self, dst: Gpr, label: Label) {
+        let lea = basic(0x8d).wide(true);
+        self.code.legacy(lea, dst, Rm::Constant(label), &[]);
+    }
+
     fn jump(&mut self, target: Label) {
         self.code.jump(target);
+    }
+
+    /// The frame starts at `rsp`, so the return address leaves the stack at once. The
+    /// host remembers it nevertheless.
+    fn call(&mut self, target: Label) {
+        let known = self.called.iter().find(|(called, _)| *called == target);
+        let entry = match known {
+            Some(&(_, entry)) => entry,
+            None => {
+                let entry = self.new_label();
+                self.called.push((target, entry));
+                entry
+            }
+        };
+        self.code.call(entry);
+    }
+
+    fn return_to(&mut self, address: Gpr, places: &[(u64, Label)]) {
+        let Some((table, index)) = self.code.return_table(places) else {
+            return;
+        };
+        let entry = Self::T1;
+        debug_assert_ne!(address, entry);
+        let other = self.new_label();
+
+        // The offset of the entry in the table.
+        self.mov(A, address);
+        let scale = ENTRY_BYTES.trailing_zeros();
+        if index.shift >= scale {
+            self.shift_by_immediate(Shift::Shr, true, A, A, index.shift - scale);
+        } else {
+            self.shift_by_immediate(Shift::Shl, true, A, A, scale - index.shift);
+        }
+        let mask = ((1usize << index.bits) - 1) * ENTRY_BYTES;
+        self.group_one(4, false, Rm::Reg(A), mask as i32);
+        self.code.legacy(LEA, entry, table, &[]);
+        self.code
+            .legacy(LEA, entry, Rm::Indexed(entry, A, 0, 0), &[]);
+
+        let compare = basic(0x3b).wide(true);
+        self.code.legacy(compare, address, Rm::At(entry, 0), &[]);
+        self.jump_if(Cc::Ne, other);
+        let add = basic(0x03).wide(true);
+        self.code.legacy(add, entry, Rm::At(entry, 8), &[]);
+        self.push(entry);
+        self.code.raw(&[0xc3]);
+        self.bind(other);
     }
 
     fn jump_if(&mut self, cc: Cc, target: Label) {
@@ -388,6 +466,60 @@ impl Masm for Assembler {
         A
     }
 
+    fn probe_recent_page(
+        &mut self,
+        table: Gpr,
+        entry: i32,
+        address: Gpr,
+        size: u32,
+        other: Label,
+    ) -> Gpr {
+        self.mov(A, address);
+        // The tag has no bits below the number of the page.
+        self.group_one(4, true, Rm::Reg(A), !0xfff | (size as i32 - 1));
+        self.code
+            .legacy(basic(0x3b).wide(true), A, Rm::At(table, entry), &[]);
+        self.jump_if(Cc::Ne, other);
+        self.load(A, table, entry + 8, 8, false);
+        A
+    }
+
+    fn probe_recent_range(
+        &mut self,
+        table: Gpr,
+        entry: i32,
+        address: Gpr,
+        span: u32,
+        other: Label,
+    ) -> Gpr {
+        self.mov(A, address);
+        // The offset of the first byte, with bits above it if the page is another
+        // one.
+        self.code
+            .legacy(basic(0x33).wide(true), A, Rm::At(table, entry), &[]);
+        self.group_one(7, true, Rm::Reg(A), PAGE_BYTES - span as i32);
+        self.jump_if(Cc::Ugt, other);
+        // TEST r/m8, imm8. Only the addend of an unused entry is odd.
+        self.code
+            .legacy(basic(0xf6), 0, Rm::At(table, entry + 8), &[1]);
+        self.jump_if(Cc::Ne, other);
+        self.load(A, table, entry + 8, 8, false);
+        A
+    }
+
+    fn keep_recent_page(&mut self, table: Gpr, entry: i32, address: Gpr) {
+        self.store(A, table, entry + 8, 8);
+        self.mov(A, address);
+        self.group_one(4, true, Rm::Reg(A), !0xfff);
+        self.store(A, table, entry, 8);
+        self.load(A, table, entry + 8, 8, false);
+    }
+
+    fn count_down(&mut self, offset: i32, zero: Label) {
+        self.group_one(5, true, Rm::At(Self::STATE, offset), 1);
+        self.jump_if(Cc::Eq, zero);
+    }
+
     fn fence(&mut self) {
         // LOCK OR DWORD PTR [RSP], 0
         self.code.raw(&[0xf0]);
@@ -400,10 +532,6 @@ impl Masm for Assembler {
     fn spin_hint(&mut self) {
         // PAUSE
         self.code.raw(&[0xf3, 0x90]);
-    }
-
-    fn has_atomics(&self) -> bool {
-        true
     }
 
     fn amo(&mut self, op: Amo, size: u32, old: Gpr, address: Gpr, operand: Gpr) {
@@ -423,18 +551,18 @@ impl Masm for Assembler {
     }
 
     fn has_carryless(&self) -> bool {
-        self.features.pclmul
+        self.features.vectors
     }
 
     fn carryless(&mut self, high: bool, dst: Gpr, a: Gpr, b: Gpr) {
         self.fmov_from_gpr(true, 4, a);
         self.fmov_from_gpr(true, 5, b);
-        self.code.vex(op(0x66, 3, 0x44), 4, 4, Rm::Reg(5), &[0]);
+        self.cipher(simd::PCLMULQDQ, 4, 5, &[0]);
         self.extract_lane(64, dst, 4, u32::from(high));
     }
 
     fn has_permute(&self) -> bool {
-        self.features.modern
+        self.features.vectors
     }
 
     fn permute_bytes(&mut self, dst: Gpr, table: Gpr, index: Gpr) {
@@ -453,7 +581,7 @@ impl Masm for Assembler {
     }
 
     fn has_aes(&self) -> bool {
-        self.features.aes
+        self.features.vectors
     }
 
     fn aes_round(&mut self, round: AesRound, dst: Gpr, low: Gpr, high: Gpr) {
@@ -466,13 +594,13 @@ impl Masm for Assembler {
             AesRound::Decrypt => simd::AESDEC,
             AesRound::DecryptLast => simd::AESDECLAST,
         };
-        self.three(round, 4, 4, Rm::Reg(5));
+        self.cipher(round, 4, 5, &[]);
         self.fmov_to_gpr(true, dst, 4);
     }
 
     fn aes_inverse_mix(&mut self, dst: Gpr, src: Gpr) {
         self.fmov_from_gpr(true, 4, src);
-        self.two(simd::AESIMC, 4, Rm::Reg(4));
+        self.cipher(simd::AESIMC, 4, 4, &[]);
         self.fmov_to_gpr(true, dst, 4);
     }
 
@@ -480,7 +608,7 @@ impl Masm for Assembler {
         // ShiftRows has no effect on four equal columns.
         self.splat_gpr(32, 4, src);
         self.vzero(5);
-        self.three(simd::AESENCLAST, 4, 4, Rm::Reg(5));
+        self.cipher(simd::AESENCLAST, 4, 5, &[]);
         self.fmov_to_gpr(false, dst, 4);
     }
 
@@ -493,7 +621,7 @@ impl Masm for Assembler {
         };
         self.fmov_from_gpr(false, 4, src);
         self.vzero(5);
-        self.three(substitute, 4, 4, Rm::Reg(5));
+        self.cipher(substitute, 4, 5, &[]);
         self.fmov_to_gpr(false, dst, 4);
         self.extend_bits(dst, dst, 8, false);
         if !mix {
@@ -501,11 +629,13 @@ impl Masm for Assembler {
         }
         self.fmov_from_gpr(false, 4, dst);
         if inverse {
-            self.two(simd::AESIMC, 4, Rm::Reg(4));
-        } else {
+            self.cipher(simd::AESIMC, 4, 4, &[]);
+        } else if self.features.aes {
             // The inverse substitution cancels the one AESENC applies.
-            self.three(simd::AESDECLAST, 4, 4, Rm::Reg(5));
-            self.three(simd::AESENC, 4, 4, Rm::Reg(5));
+            self.cipher(simd::AESDECLAST, 4, 5, &[]);
+            self.cipher(simd::AESENC, 4, 5, &[]);
+        } else {
+            self.code.mix_columns_steps(4);
         }
         self.fmov_to_gpr(false, dst, 4);
     }
@@ -730,7 +860,7 @@ impl Masm for Assembler {
     }
 
     fn has_vectors(&self) -> bool {
-        self.features.modern
+        self.features.vectors
     }
 
     fn lanes(&mut self, op: Lane, bits: u32, dst: Simd, a: Simd, b: Simd) {

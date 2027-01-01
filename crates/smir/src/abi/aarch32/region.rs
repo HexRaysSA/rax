@@ -4,6 +4,7 @@ use core::ffi::c_void;
 use core::mem::offset_of;
 
 use super::links::{A32Bank, A32LinkTable};
+use super::recent_pages::{A32RecentPages, CHANGES_PER_REPORT};
 use rax_model_arm::aarch32::xscale::XscaleState;
 
 /// Entries of one [`A32TranslationTable`]. They cover 16 MiB, so that the page
@@ -17,8 +18,14 @@ pub const A32_JUMP_ENTRIES: usize = 2048;
 pub const A32_FAR_JUMP_ENTRIES: usize = 8192;
 /// log2 of the page size of an inline translation.
 pub const A32_PAGE_SHIFT: u32 = 12;
+/// The longest access that native code does in two pages which are apart from each other in
+/// the host. An `LDM` of all core registers has as many bytes.
+pub const A32_CROSSING_BYTES: u32 = 64;
 /// Host addresses that a block can keep for several accesses.
 pub const A32_WINDOWS: usize = 3;
+/// The one of the [`A32NativeState::distances`] that belongs to tables at constant
+/// addresses. The others have the number of the base register.
+pub const A32_CONSTANT_DISTANCE: usize = 15;
 
 /// The site number of a service call is served by leaving the region.
 pub const A32_SERVICE_EXIT: u32 = 0;
@@ -53,14 +60,24 @@ impl A32TlbEntry {
     };
 }
 
-/// A direct-mapped table of inline translations.
+/// A direct-mapped table of inline translations, and those that native code has found
+/// there last.
 #[repr(C, align(64))]
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct A32TranslationTable {
+    pub recent: A32RecentPages,
     pub entries: [A32TlbEntry; A32_TLB_ENTRIES],
 }
 
 impl A32TranslationTable {
+    pub const EMPTY: Self = A32TranslationTable {
+        recent: A32RecentPages::EMPTY,
+        entries: [A32TlbEntry::EMPTY; A32_TLB_ENTRIES],
+    };
+
+    /// The second word of an entry is in reach of a load of two registers from here.
+    pub const ENTRIES_OFFSET: u32 = offset_of!(Self, entries) as u32;
+
     /// The slot of a guest page number.
     pub fn index(page: u32) -> usize {
         page as usize % A32_TLB_ENTRIES
@@ -213,7 +230,8 @@ pub struct A32NativeState {
     /// Address, with the T bit in bit 0, of an exclusive load that ran as
     /// half of a pair and whose store has not run. 0 if there is none.
     pub paired_load: u32,
-    /// The bytes that `paired_load` loaded, in the order of the memory.
+    /// The bytes that the last native exclusive load has read, in the order
+    /// of the memory. They belong to `reservation` or to `paired_load`.
     pub paired_value: u64,
     /// CPSR.I and CPSR.F positions of the interrupts that wait to be
     /// unmasked. Native code leaves an instruction that unmasks one to the
@@ -264,6 +282,28 @@ pub struct A32NativeState {
     pub finish_return: u64,
     /// By [`A32Change`](super::links::A32Change), from `DomainAccess` on.
     pub select_translation: [u64; 3],
+    /// The part of the budget that a loop has set aside. `budget` has the rest
+    /// while the copy of the loop runs that never calls the runtime.
+    pub reserved_budget: i32,
+    /// Iterations of a loop until native code looks again whether that copy can
+    /// run.
+    pub slow_iterations: i32,
+    /// The difference between the host and the guest address of the last access that
+    /// expected one, by base register. Any value is correct, because native code
+    /// compares it with the inline translation.
+    pub distances: [u64; 16],
+    /// Changes of a [recent page](A32RecentPages) until native code reports one, see
+    /// [`page_changes`](crate::runtime::page_changes).
+    pub page_changes_left: u64,
+    /// The guest address of the instruction in the last report.
+    pub page_change_pc: u64,
+    /// The bytes of an access to two pages that are apart from each other in the host.
+    pub crossing_bytes: [u64; A32_CROSSING_BYTES as usize / 8],
+    /// Host registers in the meantime.
+    pub crossing_kept: [u64; 4],
+    /// Code addresses set by `link_runtime`.
+    pub load_crossing: u64,
+    pub store_crossing: u64,
 }
 
 impl Default for A32NativeState {
@@ -320,6 +360,15 @@ impl Default for A32NativeState {
             prepare_return: 0,
             finish_return: 0,
             select_translation: [0; 3],
+            reserved_budget: 0,
+            slow_iterations: 0,
+            distances: [0; 16],
+            page_changes_left: CHANGES_PER_REPORT,
+            page_change_pc: 0,
+            crossing_bytes: [0; _],
+            crossing_kept: [0; 4],
+            load_crossing: 0,
+            store_crossing: 0,
         }
     }
 }
@@ -377,6 +426,15 @@ impl A32NativeState {
     pub const PREPARE_RETURN_OFFSET: u32 = offset_of!(Self, prepare_return) as u32;
     pub const FINISH_RETURN_OFFSET: u32 = offset_of!(Self, finish_return) as u32;
     pub const SELECT_TRANSLATION_OFFSET: u32 = offset_of!(Self, select_translation) as u32;
+    pub const RESERVED_BUDGET_OFFSET: u32 = offset_of!(Self, reserved_budget) as u32;
+    pub const SLOW_ITERATIONS_OFFSET: u32 = offset_of!(Self, slow_iterations) as u32;
+    pub const DISTANCES_OFFSET: u32 = offset_of!(Self, distances) as u32;
+    pub const PAGE_CHANGES_LEFT_OFFSET: u32 = offset_of!(Self, page_changes_left) as u32;
+    pub const PAGE_CHANGE_PC_OFFSET: u32 = offset_of!(Self, page_change_pc) as u32;
+    pub const CROSSING_BYTES_OFFSET: u32 = offset_of!(Self, crossing_bytes) as u32;
+    pub const CROSSING_KEPT_OFFSET: u32 = offset_of!(Self, crossing_kept) as u32;
+    pub const LOAD_CROSSING_OFFSET: u32 = offset_of!(Self, load_crossing) as u32;
+    pub const STORE_CROSSING_OFFSET: u32 = offset_of!(Self, store_crossing) as u32;
 
     /// Stores the condition flags in the forms both hosts read.
     pub fn set_nzcv(&mut self, n: bool, z: bool, c: bool, v: bool) {
@@ -479,7 +537,17 @@ mod tests {
         assert_eq!(A32NativeState::EXIT_IT_OFFSET, 628);
         assert_eq!(A32NativeState::SUPERVISOR_CALL_OFFSET, 632);
         assert_eq!(A32NativeState::SELECT_TRANSLATION_OFFSET, 664);
-        assert_eq!(size_of::<A32NativeState>(), 688);
+        assert_eq!(A32NativeState::RESERVED_BUDGET_OFFSET, 688);
+        assert_eq!(A32NativeState::SLOW_ITERATIONS_OFFSET, 692);
+        assert_eq!(A32NativeState::DISTANCES_OFFSET, 696);
+        assert_eq!(A32NativeState::PAGE_CHANGES_LEFT_OFFSET, 824);
+        assert_eq!(A32NativeState::PAGE_CHANGE_PC_OFFSET, 832);
+        assert_eq!(A32NativeState::CROSSING_BYTES_OFFSET, 840);
+        assert_eq!(A32NativeState::CROSSING_KEPT_OFFSET, 904);
+        assert_eq!(A32NativeState::LOAD_CROSSING_OFFSET, 936);
+        assert_eq!(A32NativeState::STORE_CROSSING_OFFSET, 944);
+        assert_eq!(size_of::<A32NativeState>(), 952);
+        assert_eq!(A32TranslationTable::ENTRIES_OFFSET, 31 * 16);
         assert_eq!(size_of::<A32TlbEntry>(), 16);
         assert_eq!(size_of::<A32JumpEntry>(), 16);
     }

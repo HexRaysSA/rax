@@ -31,7 +31,8 @@ use vm_memory::{Bytes, GuestAddress, GuestMemory};
 use super::aarch64::{randomize, setting};
 use super::batches::repeats_native_code;
 use super::census::differential::{Random, differences};
-use super::census::machine::{Machine, Mode};
+use super::census::machine::{Machine, Mode, set_apx};
+use super::host::with_sparing;
 #[cfg(target_arch = "x86_64")]
 use super::random_operands::{randomize, setting};
 #[cfg(target_arch = "x86_64")]
@@ -250,7 +251,7 @@ fn boot(program: &Program, image: &Image) -> Machine {
     sregs.fs.base = DATA + 0x100;
     sregs.gs.base = DATA + 0x5100;
     cpu.kernel_gs_base = KERNEL_DATA;
-    cpu.set_apx_enabled(environment.apx);
+    set_apx(cpu, environment.apx);
     (cpu.regs.rcx, cpu.regs.r11) = (image.start, 0x202);
     cpu.mmu.flush_tlb();
     let has_returned = crate::execute::system::return_from_system_call(cpu, environment.is_64_bit);
@@ -636,9 +637,17 @@ struct Outcome {
     retired: u64,
     faults: u64,
     others: u64,
+    /// Regions that keep registers in the state.
+    spared: u64,
 }
 
 fn check(program: &Program) -> Result<Outcome, Vec<String>> {
+    let spares = program.environment.state >> 51 & 1 != 0;
+    let (outcome, spared) = with_sparing(spares, || check_regions(program));
+    outcome.map(|outcome| Outcome { spared, ..outcome })
+}
+
+fn check_regions(program: &Program) -> Result<Outcome, Vec<String>> {
     let image = program.assemble();
     let mut direct = boot(program, &image);
     let ends = interpret(&mut direct)?;
@@ -660,6 +669,7 @@ fn check(program: &Program) -> Result<Outcome, Vec<String>> {
         retired: direct.cpu.insn_count,
         faults: word(FAULTS_WORD),
         others: word(OTHERS_WORD),
+        spared: 0,
     })
 }
 
@@ -709,6 +719,7 @@ fn run_programs(is_64_bit: bool) {
                 total.retired += outcome.retired;
                 total.faults += outcome.faults;
                 total.others += outcome.others;
+                total.spared += outcome.spared;
             }
             Err(found) => {
                 let (shorter, message) = minimize(&program);
@@ -738,11 +749,13 @@ fn run_programs(is_64_bit: bool) {
         retired,
         faults,
         others,
+        spared,
     } = total;
     let bits = if is_64_bit { 64 } else { 32 };
     println!(
         "[random-kernel] bits={bits} seed={seed} programs={count} endless={endless} \
-         retired={retired} native={native} faults={faults} others={others}"
+         retired={retired} native={native} faults={faults} others={others} \
+         spared={spared}"
     );
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
     if count < 20 {
@@ -758,6 +771,10 @@ fn run_programs(is_64_bit: bool) {
         "too little native code: {native} of {retired}"
     );
     assert!(faults > count, "too few page faults: {faults}");
+    assert!(
+        spared > count / 4 || !is_64_bit || cfg!(target_arch = "aarch64"),
+        "only {spared} regions keep registers in the state"
+    );
 }
 
 #[test]

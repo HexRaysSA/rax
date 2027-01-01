@@ -87,6 +87,28 @@ fn the_copies_have_the_options_of_the_loop() {
     assert!(pages.is_guard(only.guard) && !pages.is_guard(fast));
 }
 
+/// The guard answers for the slice if no access of the fast copy can call the runtime,
+/// which could make the slice shorter.
+#[test]
+fn a_copy_without_callbacks_is_covered_by_its_guard() {
+    let through = |base| OpKind::Load {
+        dst: x(6),
+        addr: Address::Direct(base),
+        width: MemWidth::B8,
+        sign: SignExtend::Zero,
+    };
+    // x12 stays the same, and x5 is a value that the loop has loaded.
+    for (base, pass) in [(x(12), Some(4)), (x(5), None)] {
+        let pages = PageLoops::new(&region([through(base)]), &options()).unwrap();
+        let only = &pages.loops[0];
+        assert_eq!(pages.instructions_of_pass(0), pass, "{base:?}");
+        assert_eq!(pages.is_covered(only.fast), pass.is_some(), "{base:?}");
+        for block in [only.slow, only.guard, BlockId(0), BlockId(2)] {
+            assert!(!pages.is_covered(block), "{base:?} {block:?}");
+        }
+    }
+}
+
 /// The callback of CBO.ZERO, like that of an atomic access, can take
 /// translations back.
 #[test]

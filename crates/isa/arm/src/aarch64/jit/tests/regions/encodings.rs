@@ -395,6 +395,32 @@ fn a_host_without_alternate_handling_matches_the_interpreter_for_every_encoding(
     );
 }
 
+/// The atomic instructions of `FEAT_LSE` are loops of exclusive accesses then.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn a_host_without_atomic_instructions_matches_the_interpreter() {
+    use rax_smir::lower::aarch64::without_lse_for_test;
+
+    /// Each encoding has so many times the usual number of words.
+    const REPETITIONS: usize = 20;
+    let is_modification = |word: u32| word & 0x3f20_0c00 == 0x3820_0000 && word >> 12 & 15 <= 8;
+    let is_exclusive_or_swap = |word: u32| word & 0x3f00_0000 == 0x0800_0000;
+    let encodings: Vec<_> = (0..REPETITIONS)
+        .flat_map(|_| a64_encodings())
+        .filter(|encoding| {
+            let word = encoding.word(&mut Random(0));
+            is_modification(word) || is_exclusive_or_swap(word)
+        })
+        .collect();
+    let count = encodings.len() as u64;
+    let run = || sweep_encodings(encodings, Setup::at(1).sctlr, run_region);
+    let covered = without_lse_for_test(run);
+    assert!(
+        covered > count * 9 / 10 || parts_of_names().is_some(),
+        "only {covered} of {count} encodings ran in regions"
+    );
+}
+
 #[test]
 fn the_instruction_sized_tier_matches_the_interpreter_for_every_encoding() {
     // This tier compiles no memory access while SP is checked.
@@ -495,7 +521,15 @@ fn parts_of_names() -> Option<String> {
 /// Compare `run_native`, which returns the number of instructions that it
 /// attempted, with the interpreter. Returns how many encodings ran natively.
 fn sweep(sctlr: u64, run_native: impl Fn(&mut AArch64Cpu) -> u64) -> u64 {
-    let mut encodings = a64_encodings();
+    sweep_encodings(a64_encodings(), sctlr, run_native)
+}
+
+/// [`sweep`] over some of the encodings.
+fn sweep_encodings(
+    mut encodings: Vec<Encoding>,
+    sctlr: u64,
+    run_native: impl Fn(&mut AArch64Cpu) -> u64,
+) -> u64 {
     if let Some(parts) = parts_of_names() {
         let has_one = |name: &str| parts.split(',').any(|part| name.contains(part));
         encodings.retain(|encoding| has_one(&encoding.name));

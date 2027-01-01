@@ -250,7 +250,7 @@ impl HalfInstruction {
         );
         let is_exact =
             controls.has_ieee_halves() && !(is_step && controls.has_alternate_handling());
-        host.f16c && host.avx && host.sse42 && is_exact
+        host.converts_halves() && host.sse42 && is_exact
     }
 }
 

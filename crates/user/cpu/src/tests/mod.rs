@@ -443,6 +443,9 @@ fn a64_user_native_slice_stops_at_budget_and_sees_later_changes_of_its_code() {
     ]);
     assert_eq!(cpu.run_linux(1001, true), A64Exit::Yield);
     assert!(cpu.core().bounded_native_runs() > 0);
+    // Native code leaves the last two instructions, which are less than a pass.
+    assert_eq!((cpu.pc(), cpu.core().instruction_count()), (CODE, 999));
+    assert_eq!(cpu.run_linux(2, true), A64Exit::Yield);
     assert_eq!(
         (cpu.pc(), cpu.core().get_x(0), cpu.core().get_x(1)),
         (CODE + 8, 334, 334)
@@ -1859,6 +1862,7 @@ fn a64_pauth_thread_clone_inherits_keys_controls_and_precise_faults() {
     assert_eq!(child.pc(), CODE + 4);
 }
 
+mod aarch64_pairs;
 mod aarch64_reservations;
 mod aarch64_threads;
 mod jit_differential;

@@ -9,8 +9,9 @@ const EC_PAC_FAIL: u64 = 0x1c;
 /// `ldr x9, [sp]`.
 const LOAD_X9_SP: u32 = 0xf940_03e9;
 
-/// The interpreter only executes the first access to a page.
-const FIRST_ACCESS: (u64, u64) = (0, 1);
+/// Native code makes each access itself. The first one to a page only calls the CPU for
+/// the translation.
+const ALL_NATIVE: (u64, u64) = (0, 0);
 
 /// How many instructions the CPU executed for native code, in a helper and in
 /// the interpreter.
@@ -50,7 +51,7 @@ fn unprivileged_pairs_have_the_permissions_of_el0() {
                     "{context}"
                 );
                 if permitted && !replaces_base {
-                    assert_eq!(count(&cpu), FIRST_ACCESS, "{context}: native");
+                    assert_eq!(count(&cpu), ALL_NATIVE, "{context}: native");
                 } else if !permitted {
                     let class = [EC_DATA_ABORT_LOWER, EC_DATA_ABORT_SAME][usize::from(el)];
                     assert_eq!(exception_class(&cpu), class, "{context}");
@@ -92,7 +93,7 @@ fn a_store_of_its_base_register_stores_the_old_address() {
                 .unwrap();
             assert_eq!(stored[..bytes], base.to_le_bytes()[..bytes], "{context}");
             assert_eq!(cpu.get_x(3), address, "{context}: base");
-            assert_eq!(count(&cpu), FIRST_ACCESS, "{context}: native");
+            assert_eq!(count(&cpu), ALL_NATIVE, "{context}: native");
         }
     }
 }

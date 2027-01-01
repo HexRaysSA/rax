@@ -265,7 +265,7 @@ fn run_in_slices(pair: &mut Pair, mut random: Random) -> (Stop, Vec<String>) {
 /// Put `program` at `pc` and give both machines the state for `seed`.
 fn load_program(pair: &mut Pair, target: Target, pc: u64, seed: u64, program: &Program) {
     let code = program.assemble(target);
-    pair.load(pc, &code);
+    pair.load_random(pc, &code);
     pair.both(|machine| {
         prepare(machine, pc, seed & 0xFF);
         configure(machine, target, pc, code.len(), Random(seed));

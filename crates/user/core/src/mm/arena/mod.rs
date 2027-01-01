@@ -10,7 +10,8 @@
 //! Frames are handed out by a bump pointer, then recycled through a free
 //! list. Recycled frames are zeroed before reuse. Reserved physical ranges
 //! (for example the x86-64 local-APIC window that the x86 MMU shadows) are
-//! never handed out.
+//! never handed out. The pages of 64 KiB of guest memory get frames that follow
+//! each other if there are enough of them (`neighbours.rs`).
 //!
 //! Shared mappings take *extents* instead: [`EXTENT`]-sized, host-page
 //! aligned stretches handed out from the top of the arena down, over which
@@ -25,13 +26,16 @@ use vm_memory::{GuestAddress, GuestMemoryMmap};
 
 use super::{MmError, PAGE_SIZE};
 
+mod neighbours;
 #[cfg(unix)]
 mod process_backing;
 
 #[derive(Clone, Debug)]
 struct ArenaState {
-    /// Next never-used frame.
+    /// Next frame that is not used and does not wait for a page.
     bump: u64,
+    /// Frames that wait for the neighbours of a page.
+    neighbours: neighbours::Neighbours,
     /// Frames returned by `free`, reused LIFO.
     free: Vec<u64>,
     /// Frames currently allocated.
@@ -41,6 +45,20 @@ struct ArenaState {
     top: u64,
     /// Extents returned by `free_extent`.
     free_extents: Vec<u64>,
+}
+
+impl ArenaState {
+    /// The state of an arena of `size` bytes without an allocated frame.
+    fn new(size: u64) -> Self {
+        Self {
+            bump: 0,
+            neighbours: neighbours::Neighbours::default(),
+            free: Vec::new(),
+            in_use: 0,
+            top: size,
+            free_extents: Vec::new(),
+        }
+    }
 }
 
 /// Bytes of a shared object attached at once: 256 KiB, a multiple of every
@@ -126,13 +144,7 @@ impl FrameArena {
             windows,
             size,
             reserved: reserved.to_vec(),
-            state: Arc::new(Mutex::new(ArenaState {
-                bump: 0,
-                free: Vec::new(),
-                in_use: 0,
-                top: size,
-                free_extents: Vec::new(),
-            })),
+            state: Arc::new(Mutex::new(ArenaState::new(size))),
             ebr: Arc::new(rax_core::sync::EpochDomain::new()),
         })
     }
@@ -250,6 +262,11 @@ impl FrameArena {
             loop {
                 let frame = st.bump;
                 if frame + PAGE_SIZE > st.top {
+                    st.free = st.neighbours.release();
+                    if !st.free.is_empty() {
+                        drop(st);
+                        return self.alloc_zeroed();
+                    }
                     drop(st);
                     if attempt == 0 && self.ebr.try_advance() > 0 {
                         break;

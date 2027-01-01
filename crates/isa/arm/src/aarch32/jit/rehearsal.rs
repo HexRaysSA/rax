@@ -399,9 +399,14 @@ pub(super) fn rehearse<E: RegionEnv>(
         let vector_base = cpu.cp15.sctlr.vector_base();
         let mut executor = Executor::with_vbar(&mut cpu, &mut memory, vector_base);
         executor.exclusive_monitor = monitor;
+        let mut restores_it = false;
         let next = match executor.execute(&insn) {
             ExecResult::Continue => Some(pc.wrapping_add(u32::from(insn.size))),
-            ExecResult::Branch(target) => Some(target),
+            ExecResult::Branch(target) => {
+                // An exception return whose condition fails does not branch.
+                restores_it = thumb_restores_cpsr(&insn);
+                Some(target)
+            }
             // The entry ends the state of an IT block.
             ExecResult::Exception(exception @ ExceptionType::SupervisorCall(_)) => {
                 executor.take_exception(exception);
@@ -412,7 +417,7 @@ pub(super) fn rehearse<E: RegionEnv>(
         monitor = std::mem::take(&mut executor.exclusive_monitor);
         if let Some(next) = next {
             cpu.regs[15] = next;
-            if in_it && !thumb_restores_cpsr(&insn) {
+            if in_it && !restores_it {
                 cpu.cpsr.advance_it_state();
             }
         }

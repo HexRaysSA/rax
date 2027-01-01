@@ -116,7 +116,7 @@ fn a_poll_completes_with_the_events_its_file_reports() {
             [(3, POLLOUT as i32, 0)]
         );
         read(&mut h, rd, 2);
-        h.ok(Sysno::Close, &[wr]);
+        h.hang_up(wr, rd);
         assert_eq!(
             run(&mut h, &r, &[poll(rd, POLLIN, 0, 4)]),
             [(4, POLLHUP as i32, 0)]
@@ -232,7 +232,7 @@ fn a_multishot_poll_reports_each_wake_up() {
         write(&mut h, wr, b"d");
         assert_eq!(r.reap(&h), [(3, POLLIN as i32, MORE)]);
         // The writer's close reports the hang-up too.
-        h.ok(Sysno::Close, &[wr]);
+        h.hang_up(wr, rd);
         assert_eq!(r.reap(&h), [(3, (POLLIN | POLLHUP) as i32, MORE)]);
     });
 }
@@ -342,7 +342,7 @@ fn a_poll_keeps_its_link() {
         ..poll(rd, POLLOUT, 0, 3)
     };
     assert_eq!(run(&mut h, &r, &[async_poll]), []);
-    h.ok(Sysno::Close, &[wr]);
+    h.hang_up(wr, rd);
     assert_eq!(r.reap(&h), [(3, POLLHUP as i32, 0)]);
     // Cancelled as the task execs, with its link.
     let (rd, _wr) = pipe(&mut h);

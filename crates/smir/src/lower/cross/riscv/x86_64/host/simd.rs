@@ -6,6 +6,7 @@ use super::{A, Assembler};
 use crate::lower::cross::riscv::engine::masm::{
     Cc, Farith, Fsz, Gpr, Label, Lane, Masm, Round, Shift, Simd, lane_weights,
 };
+use crate::lower::x86_64::older_hosts::is_commutative;
 
 pub(super) const PADDUSB: Op = op(0x66, 1, 0xdc);
 pub(super) const PSHUFB: Op = op(0x66, 2, 0x00);
@@ -21,6 +22,7 @@ pub(super) const AESENC: Op = op(0x66, 2, 0xdc);
 pub(super) const AESENCLAST: Op = op(0x66, 2, 0xdd);
 pub(super) const AESDEC: Op = op(0x66, 2, 0xde);
 pub(super) const AESDECLAST: Op = op(0x66, 2, 0xdf);
+pub(super) const PCLMULQDQ: Op = op(0x66, 3, 0x44);
 
 pub(super) const MOVMSKPD: Op = op(0x66, 1, 0x50);
 const PMOVMSKB: Op = op(0x66, 1, 0xd7);
@@ -195,32 +197,35 @@ impl Assembler {
         mut second: Rm,
         immediate: &[u8],
     ) {
-        if self.features.modern {
-            self.code.vex(op, dst, first, second, immediate);
-            return;
+        let is_overwritten = second == Rm::Reg(dst) && first != dst;
+        if !self.features.modern && is_overwritten && !is_commutative(op.into()) {
+            let place = Rm::At(RSP, self.private + Self::OPERAND);
+            self.store_simd(dst, place, 16);
+            second = place;
         }
-        let mut first = first;
-        if second == Rm::Reg(dst) && first != dst {
-            if [PAND, POR, PXOR, ANDPS, ORPS].contains(&op) {
-                second = Rm::Reg(first);
-                first = dst;
-            } else {
-                let private = Rm::At(RSP, self.private);
-                self.store_simd(dst, private, 16);
-                second = private;
-            }
-        }
-        self.vmov(dst, first);
-        self.code.legacy(op, dst, second, immediate);
+        self.code.vex(op, dst, first, second, immediate);
     }
 
     /// `dst = op source`
     pub(super) fn two(&mut self, op: Op, dst: Simd, source: Rm) {
-        if self.features.modern {
-            self.code.vex(op, dst, 0, source, &[]);
+        self.code.vex(op, dst, 0, source, &[]);
+    }
+
+    /// An instruction of AES-NI or PCLMULQDQ that replaces its first source, or steps
+    /// with the same effect.
+    pub(super) fn cipher(&mut self, op: Op, register: Simd, source: Simd, immediate: &[u8]) {
+        let is_supported = if op == PCLMULQDQ {
+            self.features.pclmul
         } else {
-            self.code.legacy(op, dst, source, &[]);
+            self.features.aes
+        };
+        if !is_supported {
+            return self.code.cipher_steps(op, register, source, immediate);
         }
+        // AESIMC has only one source.
+        let first = if op == AESIMC { 0 } else { register };
+        self.code
+            .vex(op, register, first, Rm::Reg(source), immediate);
     }
 
     pub(super) fn shuffle_words(&mut self, dst: Simd, src: Simd, order: u8) {

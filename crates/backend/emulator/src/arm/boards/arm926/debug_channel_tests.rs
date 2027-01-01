@@ -177,7 +177,7 @@ fn run(pair: &mut Pair<Arm926BoardVcpu>, total: u64, quantum: u64) {
 
 #[test]
 #[ignore = "measurement"]
-fn transfer_time() {
+fn measure_transfers() {
     boards().measure("arm926 debug channel", |board, budget| {
         let clock = board.clock.clone().unwrap();
         let _current = clock.enter();

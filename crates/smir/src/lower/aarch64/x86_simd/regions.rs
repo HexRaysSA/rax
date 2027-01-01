@@ -81,6 +81,8 @@ fn region(instructions: &[&[u8]], is_loop: bool) -> Vec<u32> {
         jump_cache: true,
         exact_fp: false,
         expects_distances: false,
+        recent_pages: false,
+        scattered: Default::default(),
     };
     let region = lower_x86_region(&function, &options, &|_| None).expect("the region has code");
     assert!(region.refusals.is_empty(), "{:?}", region.refusals);

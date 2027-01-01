@@ -10,6 +10,12 @@ mod engine;
 mod flag_tests;
 pub mod lowerer;
 pub mod region;
+#[cfg(all(
+    test,
+    feature = "jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+mod slice_tests;
 pub mod x86_64;
 
 #[cfg(test)]
@@ -81,18 +87,29 @@ mod tests {
             assert_eq!(locked, expected, "TLB {fast_tlb}, inline {inline}");
 
             #[cfg(target_arch = "aarch64")]
-            if std::arch::is_aarch64_feature_detected!("lse") {
-                let mut lowerer = RiscVAarch64Lowerer::new();
-                lowerer.set_fast_tlb(fast_tlb);
-                lowerer.set_inline_atomics(inline);
-                lowerer.lower_function(&atomic_add()).unwrap();
-                let code = lowerer.finalize().unwrap();
-                // LDADDAL Ws, Wt, [Xn].
-                let locked = code
-                    .as_chunks()
-                    .0
-                    .iter()
-                    .any(|word| u32::from_le_bytes(*word) & 0xffe0_fc00 == 0xb8e0_0000);
+            {
+                use rax_core::extensions::aarch64::{Extensions, host, without};
+
+                // LDADDAL Ws, Wt, [Xn] and LDXR Wt, [Xn].
+                let atomic = |code: &[u8], mask: u32, value: u32| {
+                    let words = code.as_chunks().0.iter();
+                    words
+                        .map(|word| u32::from_le_bytes(*word))
+                        .any(|word| word & mask == value)
+                };
+                let compile = || {
+                    let mut lowerer = RiscVAarch64Lowerer::new();
+                    lowerer.set_fast_tlb(fast_tlb);
+                    lowerer.set_inline_atomics(inline);
+                    lowerer.lower_function(&atomic_add()).unwrap();
+                    lowerer.finalize().unwrap()
+                };
+                if host().contains(Extensions::LSE) {
+                    let locked = atomic(&compile(), 0xffe0_fc00, 0xb8e0_0000);
+                    assert_eq!(locked, expected, "TLB {fast_tlb}, inline {inline}");
+                }
+                let code = without(Extensions::LSE, compile);
+                let locked = atomic(&code, 0xffff_fc00, 0x885f_7c00);
                 assert_eq!(locked, expected, "TLB {fast_tlb}, inline {inline}");
             }
         }
@@ -143,7 +160,8 @@ mod tests {
 
         // VPINSRD xmm, xmm, r32, 1 needs AVX.
         #[cfg(target_arch = "x86_64")]
-        if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma")
+        if rax_core::extensions::x86_64::host()
+            .contains(rax_core::extensions::x86_64::Extensions::AVX2)
         {
             let mut lowerer = RiscVX86_64Lowerer::new();
             lowerer.set_unknown_floats(true);

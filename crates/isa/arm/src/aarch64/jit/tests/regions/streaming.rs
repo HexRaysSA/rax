@@ -2,9 +2,11 @@
 //! gave the instruction words.
 
 use super::alignment::TIERS;
+use super::alternate_floats::on_every_host;
 use super::encodings::{Side, difference, permit_vectors, run_region};
 use super::exceptions::{ERET, FROM_LOWER, ROUNDS, SVC, compare_calls, write_handler};
 use super::*;
+use crate::aarch64::execute::math::{FPCR_ALTERNATE, FPCR_NEP};
 use crate::aarch64::execute::{simd, sve};
 use crate::aarch64::jit::tests::walker::{Random, a64_encodings};
 use crate::aarch64::jit::words::is_scalable;
@@ -297,6 +299,51 @@ fn regions_of_both_modes_and_levels_branch_to_each_other() {
     assert_eq!(interpreted(&cpu), 0);
     let hops = cpu.jit.stats.as_ref().unwrap().hops;
     assert!(hops < ROUNDS, "{hops} returns");
+}
+
+/// FPCR.NEP has no effect in streaming mode but keeps its value (`IsMerging`).
+#[test]
+fn scalar_results_merge_only_outside_of_streaming_mode() {
+    const WRITE_X3: u32 = 0xd51b_4243; // msr svcr, x3
+    // The registers of a new mode are zero.
+    let addition = [
+        0x05e0_3821, // mov z1.d, x1
+        0x05e0_3842, // mov z2.d, x2
+        0x1e22_2820, // fadd s0, s1, s2
+    ];
+    let upper_half = |register: u32| 0x9eae_0000 | register; // fmov x?, v0.d[1]
+    let controls = |register: u32| 0xd53b_4400 | register; // mrs x?, fpcr
+    for start in [SMSTART_SM, WRITE_X3] {
+        let program = [
+            &addition[..],
+            &[upper_half(4), start],
+            &addition,
+            &[upper_half(5), controls(6), SMSTOP_SM],
+            &addition,
+            &[upper_half(7), controls(8)],
+        ]
+        .concat();
+        on_every_host(|| {
+            for alternate in [FPCR_NEP, FPCR_ALTERNATE] {
+                let context = format!("{start:#010x}, FPCR {alternate:#x}");
+                let cpu = compare(&context, setup(), &program, |cpu| {
+                    permit_vectors(cpu);
+                    cpu.enable_alternate_fp();
+                    cpu.fpcr = alternate;
+                    let ones = u64::from(1f32.to_bits()) * 0x1_0000_0001;
+                    cpu.set_x(1, ones);
+                    cpu.set_x(2, ones);
+                    cpu.set_x(3, 1);
+                });
+                assert!(!took_exception(&cpu), "{context}");
+                assert_eq!(cpu.get_x(4), cpu.get_x(1), "{context}: before");
+                assert_eq!(cpu.get_x(5), 0, "{context}: in streaming mode");
+                assert_eq!(cpu.get_x(7), cpu.get_x(1), "{context}: behind");
+                assert_eq!(cpu.get_x(6), u64::from(alternate), "{context}");
+                assert_eq!(cpu.get_x(8), u64::from(alternate), "{context}");
+            }
+        });
+    }
 }
 
 #[test]

@@ -1,6 +1,7 @@
 //! Fault-precise x86 native-JIT vector-memory helpers.
 
 use crate::cpu::X86_64Vcpu;
+use crate::linear::crossing_next;
 use crate::memory::AccessType;
 use rax_core::error::MemoryAccessKind;
 use rax_smir::abi::x86_64::GuestRegs;
@@ -39,11 +40,8 @@ fn log_old_bytes(vcpu: &mut X86_64Vcpu, addr: u64, len: usize, unit: usize) {
     for (index, chunk) in old.chunks(unit).enumerate() {
         let mut value = [0u8; 8];
         value[..chunk.len()].copy_from_slice(chunk);
-        vcpu.push_jit_mem_log((
-            addr.wrapping_add((index * unit) as u64),
-            chunk.len() as u8,
-            u64::from_le_bytes(value),
-        ));
+        let address = crossing_next(addr, addr, (index * unit) as u64, &vcpu.sregs);
+        vcpu.push_jit_mem_log((address, chunk.len() as u8, u64::from_le_bytes(value)));
         if vcpu.jit_mem_log.is_none() {
             return;
         }
@@ -94,12 +92,11 @@ fn masked_store(vcpu: &mut X86_64Vcpu, addr: u64, bytes: &[u8], lane: usize, mas
     let runs = &runs[..count];
 
     for &(start, end) in runs {
-        let Some(first) = addr.checked_add(start as u64) else {
+        if addr.checked_add(end as u64 - 1).is_none() {
             return false;
-        };
-        let Some(last) = addr.checked_add(end as u64 - 1) else {
-            return false;
-        };
+        }
+        let first = vcpu.segment_linear(addr, start as u64);
+        let last = vcpu.segment_linear(addr, end as u64 - 1);
         if vcpu.mmu.is_code_page(first)
             || vcpu.mmu.is_code_page(last)
             || !vcpu
@@ -110,11 +107,12 @@ fn masked_store(vcpu: &mut X86_64Vcpu, addr: u64, bytes: &[u8], lane: usize, mas
         }
     }
     for &(start, end) in runs {
-        log_old_bytes(vcpu, addr + start as u64, end - start, lane);
+        let first = vcpu.segment_linear(addr, start as u64);
+        log_old_bytes(vcpu, first, end - start, lane);
     }
     runs.iter().all(|&(start, end)| {
-        vcpu.write_bytes(addr + start as u64, &bytes[start..end])
-            .is_ok()
+        let first = vcpu.segment_linear(addr, start as u64);
+        vcpu.write_bytes(first, &bytes[start..end]).is_ok()
     })
 }
 
@@ -145,6 +143,10 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_vec_load(
     let Some(vcpu) = (unsafe { (state.ctx as *mut X86_64Vcpu).as_mut() }) else {
         return 0;
     };
+    #[cfg(test)]
+    {
+        vcpu.jit_vector_calls += 1;
+    }
     vcpu.sync_paging_controls_from_values(state.ac_flag != 0, state.pkru);
     let addr = vcpu.jit_normalize_linear(addr);
     let mut bytes = [0u8; 64];
@@ -252,6 +254,10 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_vec_store(
     let Some(vcpu) = (unsafe { (state.ctx as *mut X86_64Vcpu).as_mut() }) else {
         return 0;
     };
+    #[cfg(test)]
+    {
+        vcpu.jit_vector_calls += 1;
+    }
     vcpu.sync_paging_controls_from_values(state.ac_flag != 0, state.pkru);
     let addr = vcpu.jit_normalize_linear(addr);
     if vcpu
@@ -844,6 +850,85 @@ mod tests {
         }
         let behind = X86_JIT_VECTOR_CHECKED_SCRATCH_BASE + 33;
         assert_eq!(store(0x4000, behind, 16, u64::MAX), 0);
+    }
+
+    /// Outside 64-bit mode, the lanes behind 4 GiB are at the start of the addresses,
+    /// even if the program has a page at 4 GiB. The interpreter executes a store whose
+    /// selected lanes follow each other across this boundary.
+    #[test]
+    fn masked_lanes_behind_4_gib_continue_at_address_0() {
+        const OPERAND: u64 = 0xFFFF_FFF8;
+        const FIRST_FRAME: u64 = 0xA000;
+        const LAST_FRAME: u64 = 0xB000;
+        const OTHER_FRAME: u64 = 0xC000;
+        let mem =
+            Arc::new(GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap());
+        // The pages at 0, at 4 GiB - 4 KiB and at 4 GiB.
+        for (table, index, entry) in [
+            (0x1000, 0, 0x2000),
+            (0x2000, 0, 0x3000),
+            (0x3000, 0, 0x4000),
+            (0x4000, 0, FIRST_FRAME),
+            (0x2000, 3, 0x5000),
+            (0x5000, 511, 0x6000),
+            (0x6000, 511, LAST_FRAME),
+            (0x2000, 4, 0x7000),
+            (0x7000, 0, 0x8000),
+            (0x8000, 0, OTHER_FRAME),
+        ] {
+            let entry: u64 = entry | 3;
+            mem.write_obj(entry, GuestAddress(table + 8 * index))
+                .unwrap();
+        }
+        let mut vcpu = X86_64Vcpu::new(0, mem.clone());
+        vcpu.sregs.cr0 = 0x8000_0001;
+        vcpu.sregs.cr3 = 0x1000;
+        vcpu.sregs.cr4 = 0x20;
+        vcpu.sregs.efer = 0x500;
+        assert!(!vcpu.sregs.cs.l);
+        vcpu.mmu.flush_tlb();
+        let mut state = GuestRegs::default();
+        state.ctx = (&mut vcpu as *mut X86_64Vcpu) as u64;
+        state.vector_scratch[..2].copy_from_slice(&[0x1716_1514_1312_1110, 0x1F1E_1D1C_1B1A_1918]);
+
+        // Four lanes of 4 bytes. The linear address and the place of each.
+        let lanes = [
+            (0xFFFF_FFF8, LAST_FRAME + 0xFF8),
+            (0xFFFF_FFFC, LAST_FRAME + 0xFFC),
+            (0, FIRST_FRAME),
+            (4, FIRST_FRAME + 4),
+        ];
+        let tag = X86_JIT_VECTOR_MASKED_SCRATCH_BASE + 8 * 2 + 1;
+        for mask in 0..16u64 {
+            for place in [LAST_FRAME + 0xFF8, FIRST_FRAME, OTHER_FRAME] {
+                mem.write_slice(&[0x55; 8], GuestAddress(place)).unwrap();
+            }
+            state.k[1] = mask;
+            vcpu.jit_mem_log = Some(Vec::new());
+            // SAFETY: `state` and the CPU that it names outlive the call.
+            let done = unsafe { rax_jit_vec_store(&mut state, OPERAND, tag, 16) };
+            let is_native = mask & 0b0110 != 0b0110;
+            assert_eq!(done, u64::from(is_native), "mask {mask:#x}");
+
+            let is_stored = |lane: usize| is_native && mask >> lane & 1 != 0;
+            let logged: Vec<_> = vcpu.jit_mem_log.take().unwrap();
+            let logged: Vec<_> = logged.iter().map(|entry| entry.0).collect();
+            let expected = (0..4).filter(|lane| is_stored(*lane));
+            let expected: Vec<_> = expected.map(|lane| lanes[lane].0).collect();
+            assert_eq!(logged, expected, "mask {mask:#x}");
+
+            for (lane, (_, place)) in lanes.into_iter().enumerate() {
+                let value: u32 = mem.read_obj(GuestAddress(place)).unwrap();
+                let expected = if is_stored(lane) {
+                    0x1312_1110 + 0x0404_0404 * lane as u32
+                } else {
+                    0x5555_5555
+                };
+                assert_eq!(value, expected, "mask {mask:#x}, lane {lane}");
+            }
+            let other: u64 = mem.read_obj(GuestAddress(OTHER_FRAME)).unwrap();
+            assert_eq!(other, 0x5555_5555_5555_5555, "mask {mask:#x}");
+        }
     }
 
     #[test]

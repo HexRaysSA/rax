@@ -83,10 +83,13 @@ impl AArch64Cpu {
 
     /// Take the exception of an instruction that has executed with the result
     /// `exit`, if the guest has the exception level that it leads to. Otherwise the
-    /// result is the same `exit`, which is for the embedder.
+    /// result is the same `exit`, which is for the embedder. The PC and PSTATE.BTYPE were
+    /// `address` and `branch_type` before the instruction.
     pub(in crate::aarch64) fn enter_called_level(
         &mut self,
         exit: CpuExit,
+        address: u64,
+        branch_type: u8,
     ) -> Result<CpuExit, ArmError> {
         // The PC is after the instruction, which is the preferred return address.
         match exit {
@@ -94,10 +97,12 @@ impl AArch64Cpu {
                 let syndrome = self.call_syndrome(SUPERVISOR_CALL, immediate as u16);
                 self.enter_sync_exception(syndrome, None)?;
             }
-            // Its preferred return address is the instruction itself. A debugger wants
-            // the exit at its own breakpoints.
-            CpuExit::Breakpoint(immediate) if !self.breakpoints.contains(&self.pc) => {
-                self.pc = self.pc.wrapping_sub(4);
+            // Its preferred return address is the instruction itself, and SPSR has the
+            // type of the branch to it. At the breakpoint of a debugger, which wants the
+            // exit, nothing has executed.
+            CpuExit::Breakpoint(immediate) if self.pc != address => {
+                self.pc = address;
+                self.btype = branch_type;
                 self.enter_sync_exception(SyndromeRegister::brk(immediate as u16), None)?;
             }
             CpuExit::Hvc(immediate) if self.guest_has_level(2) => {

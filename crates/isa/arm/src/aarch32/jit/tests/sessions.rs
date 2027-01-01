@@ -7,7 +7,7 @@
 //! own stores change it, and an instruction that takes an exception is
 //! skipped as a handler would do it.
 
-use super::differential::{Random, a32_word, interpret, randomize, t32_words};
+use super::differential::{Random, a32_word, interpret, randomize, scatter_accesses, t32_words};
 use super::env::{CODE, RAM_BASE, TestEnv};
 use super::vector;
 use crate::aarch32::cpu::ProcessorMode;
@@ -31,7 +31,15 @@ pub(super) struct Session {
 }
 
 impl Session {
+    /// Some of the accesses can look into the table at once, see [`scatter_accesses`].
     pub(super) fn new(env: TestEnv) -> Self {
+        let mut session = Self::comparing_pages(env);
+        scatter_accesses(&mut session.jit, &session.expected);
+        session
+    }
+
+    /// All accesses look at the last page of their base register first.
+    pub(super) fn comparing_pages(env: TestEnv) -> Self {
         let mut jit = RegionJit::new();
         jit.set_enabled(true);
         jit.set_threshold(1);

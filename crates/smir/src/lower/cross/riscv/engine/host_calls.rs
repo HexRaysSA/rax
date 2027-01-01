@@ -6,9 +6,9 @@
 //! own. The region compiler names the calls of such procedures. They are call
 //! instructions of the host, which then knows where the return goes.
 //!
-//! A return finds its place in a table. If the target has none, or if a request
-//! waits and one of the places closes a loop, it goes on with the comparisons,
-//! whose edges poll the runtime.
+//! A return finds its place in a table. If the target has none, it goes on with the
+//! comparisons. Regions without exact bounds have no such calls, because their loops
+//! poll the runtime at the edges.
 
 use std::collections::HashMap;
 
@@ -125,9 +125,6 @@ impl<'a, M: Masm> Engine<'a, M> {
             return Ok(false);
         }
 
-        if let Some(&pc) = self.options.backedges.get(&(block.id, target)) {
-            self.emit_backedge_check(pc)?;
-        }
         let procedure = self.block_label(target)?;
         self.m.call(procedure);
         self.m.bind(label);
@@ -142,33 +139,23 @@ impl<'a, M: Masm> Engine<'a, M> {
     /// through when the address in `target` belongs to none.
     pub(super) fn emit_host_return(
         &mut self,
-        from: BlockId,
         target: VReg,
         likely: &[BlockId],
     ) -> Result<(), LowerError> {
         let mut places = Vec::new();
-        let mut closes_loop = false;
         for &candidate in likely {
             let Some(block) = self.func.get_block(candidate) else {
                 continue;
             };
             if let Some(place) = self.host_calls.places.get(&block.guest_pc) {
                 places.push((block.guest_pc, place.label));
-                closes_loop |= self.options.backedges.contains_key(&(from, candidate));
             }
         }
         // The host guesses a single place without help.
-        if places.len() < 2 {
-            return Ok(());
+        if places.len() >= 2 {
+            let address = self.value(target, M::T0)?;
+            self.m.return_to(address, &places);
         }
-
-        let compare = self.m.new_label();
-        if closes_loop {
-            self.emit_request_test(compare);
-        }
-        let address = self.value(target, M::T0)?;
-        self.m.return_to(address, &places);
-        self.m.bind(compare);
         Ok(())
     }
 }

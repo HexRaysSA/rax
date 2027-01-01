@@ -94,6 +94,22 @@ impl Translations {
             versions.truncate(MAX_VERSIONS);
         }
     }
+
+    /// Drop the regions for which `is_stale` holds.
+    #[cfg(target_arch = "aarch64")]
+    pub(super) fn forget(&mut self, is_stale: impl Fn(&JitRegion) -> bool) {
+        let size = &mut self.size;
+        self.versions.retain(|_, versions| {
+            versions.retain(|translation| {
+                let keeps = !is_stale(&translation.region);
+                if !keeps {
+                    *size -= translation.size();
+                }
+                keeps
+            });
+            !versions.is_empty()
+        });
+    }
 }
 
 impl JitRegion {

@@ -1,5 +1,6 @@
 //! A CPU with paged RAM for comparing native code with the interpreter.
 
+use super::differential::Random;
 use crate::aarch32::cpu::{ArmMemory, Armv7Cpu, MemoryError, ProcessorMode, Psr};
 use crate::aarch32::execute::instructions::{
     ExceptionType, ExclusiveMonitor, ExecResult, Executor, thumb_restores_cpsr,
@@ -7,7 +8,8 @@ use crate::aarch32::execute::instructions::{
 use crate::aarch32::jit::rehearsal::RehearsedState;
 use crate::aarch32::jit::system::{NoTransfer, Outcome};
 use crate::aarch32::jit::{
-    CodeChanges, DataUse, PAGE_SIZE, RegionEnv, RegionJit, RunExit, SingleAccess, Step, system,
+    CodeChanges, DataUse, PAGE_SIZE, RegionEnv, RegionJit, RunExit, SingleAccess, StaleAddresses,
+    Step, TranslationScope, system,
 };
 use rax_core::guest::Aarch32Isa;
 use rax_model_arm::aarch32::profile::Aarch32CoreProfile;
@@ -37,6 +39,11 @@ const FIQ_LINE: u32 = 1 << 6;
 pub(super) const DEVICE_TRANSFER: u32 = DEVICE + 0x24;
 /// An instruction: add r4, r4, #16.
 pub(super) const TRANSFERRED: u32 = 0xe284_4010;
+/// A store here exchanges the host memory of two pages, whose numbers are in the lowest
+/// bits of its value, as another CPU does with the translation tables. Nothing happens
+/// if one of them is the page with the code. Bit 6 of the value selects
+/// [`StaleAddresses::Translations`].
+pub(super) const DEVICE_EXCHANGE: u32 = DEVICE + 0x28;
 
 /// The event of an instruction that the core does not have.
 const UNDEFINED: &str = "Undefined";
@@ -59,6 +66,11 @@ pub(super) struct TestMemory {
     lines: Option<u32>,
     /// Address of the first byte. RAM can go on at address zero.
     base: u32,
+    /// The page of `bytes` that has the data of each page from `base` on. `None`
+    /// stands for a page without memory, like all pages behind the last one here.
+    frames: Vec<Option<usize>>,
+    /// The answer to the next [`RegionEnv::begin_access`].
+    stale: StaleAddresses,
     pub(super) bytes: Vec<u8>,
     /// Ranges stored to pages with compiled code.
     changed_code: Vec<(u64, u64)>,
@@ -147,15 +159,39 @@ impl TestMemory {
         match address {
             DEVICE_LINES => self.lines = Some(value & (IRQ_LINE | FIQ_LINE)),
             DEVICE_TRANSFER => self.write(value, &TRANSFERRED.to_le_bytes())?,
+            DEVICE_EXCHANGE => {
+                let [first, second] = [0, 3].map(|bit| (value >> bit) as usize % self.frames.len());
+                if first != 0 && second != 0 {
+                    self.exchange_pages(first, second);
+                    if value >> 6 & 1 != 0 {
+                        self.stale = StaleAddresses::Translations;
+                    } else if self.stale != StaleAddresses::Translations {
+                        self.stale = StaleAddresses::All;
+                    }
+                }
+            }
             _ => {}
         }
         Ok(())
     }
 
-    /// The position of a byte in RAM.
+    /// Exchanges the host memory of two pages, which are counted from `base`. A page
+    /// keeps the identity of its code, so its code changes.
+    fn exchange_pages(&mut self, first: usize, second: usize) {
+        self.frames.swap(first, second);
+        for page in [first, second] {
+            let page = u64::from(self.base) + (page * PAGE_SIZE) as u64;
+            if self.code_pages.contains(&page) {
+                self.changed_code.push((page, PAGE_SIZE as u64));
+            }
+        }
+    }
+
+    /// The position of a byte in `bytes`.
     fn offset(&self, address: u32) -> Option<usize> {
-        let offset = address.wrapping_sub(self.base);
-        (offset < RAM_SIZE).then_some(offset as usize)
+        let offset = address.wrapping_sub(self.base) as usize;
+        let frame = self.frames.get(offset / PAGE_SIZE)?;
+        frame.map(|frame| frame * PAGE_SIZE + offset % PAGE_SIZE)
     }
 
     fn write(&mut self, address: u32, data: &[u8]) -> Result<(), MemoryError> {
@@ -259,6 +295,8 @@ pub(super) struct TestEnv {
     /// Whether SVC, HVC, BKPT, undefined instructions and data accesses that
     /// fault enter their exceptions, instead of ending the run.
     pub(super) takes_exceptions: bool,
+    /// Whether each page has a descriptor of its own.
+    pub(super) has_small_pages: bool,
 }
 
 impl TestEnv {
@@ -284,6 +322,8 @@ impl TestEnv {
                 time: 0,
                 lines: None,
                 base: RAM_BASE,
+                frames: (0..RAM_PAGES as usize).map(Some).collect(),
+                stale: StaleAddresses::None,
                 bytes: vec![0; RAM_SIZE as usize],
                 changed_code: Vec::new(),
                 code_pages: BTreeSet::new(),
@@ -301,6 +341,7 @@ impl TestEnv {
             interrupts: 0,
             loads_code: true,
             takes_exceptions: false,
+            has_small_pages: false,
         }
     }
 
@@ -308,6 +349,30 @@ impl TestEnv {
     pub(super) fn move_ram(&mut self, base: u32) {
         self.memory.base = base;
         self.cpu.regs[15] = base;
+    }
+
+    /// Gives the pages between the first and the last one their host memory in an
+    /// arbitrary order. Their data changes with it.
+    pub(super) fn scatter_pages(&mut self, random: &mut Random) {
+        let frames = &mut self.memory.frames[1..RAM_PAGES as usize - 1];
+        for last in (1..frames.len()).rev() {
+            let other = random.below(last as u32 + 1) as usize;
+            frames.swap(last, other);
+        }
+    }
+
+    /// Exchanges the host memory of two pages, which are counted from the first one.
+    pub(super) fn exchange_pages(&mut self, first: usize, second: usize) {
+        self.memory.exchange_pages(first, second);
+    }
+
+    /// Adds a page that can only be read. It has the same distance to its host memory
+    /// as the RAM had before any change of the order.
+    pub(super) fn add_page(&mut self, page: usize) {
+        let memory = &mut self.memory;
+        memory.frames.resize(page + 1, None);
+        memory.frames[page] = Some(page);
+        memory.bytes.resize((page + 1) * PAGE_SIZE, 0);
     }
 
     /// Changes the mode and masks no interrupt.
@@ -336,8 +401,10 @@ impl TestEnv {
 
     /// Stores code words or halfwords without recording a change.
     pub(super) fn load(&mut self, address: u32, bytes: &[u8]) {
-        let offset = self.memory.offset(address).expect("an address in RAM");
-        self.memory.bytes[offset..offset + bytes.len()].copy_from_slice(bytes);
+        for (address, &byte) in (address..).zip(bytes) {
+            let offset = self.memory.offset(address).expect("an address in RAM");
+            self.memory.bytes[offset] = byte;
+        }
     }
 
     /// Replaces code as a store of the CPU or of a device does.
@@ -434,6 +501,8 @@ impl TestEnv {
         executor.exclusive_monitor = std::mem::take(&mut self.monitor);
         let result = executor.execute(&insn);
         self.monitor = std::mem::take(&mut executor.exclusive_monitor);
+        // An exception return whose condition fails does not branch.
+        let restores_it = matches!(result, ExecResult::Branch(_)) && thumb_restores_cpsr(&insn);
         match result {
             ExecResult::Continue => self.cpu.regs[15] = pc.wrapping_add(size),
             // The CPSR from the stack decides about the alignment.
@@ -467,7 +536,7 @@ impl TestEnv {
             }
             other => return Some(format!("{other:?}")),
         }
-        if in_it && !thumb_restores_cpsr(&insn) {
+        if in_it && !restores_it {
             self.cpu.cpsr.advance_it_state();
         }
         None
@@ -709,6 +778,17 @@ impl RegionEnv for TestEnv {
     fn is_ram(&mut self, page: u32, usage: DataUse) -> bool {
         let is_writable = |offset| !usage.is_store || offset < READ_ONLY_OFFSET;
         self.memory.permits(page, usage) && self.memory.offset(page).is_some_and(is_writable)
+    }
+
+    fn last_translation(&self) -> TranslationScope {
+        TranslationScope {
+            is_page: self.has_small_pages,
+            global_domain: None,
+        }
+    }
+
+    fn begin_access(&mut self) -> StaleAddresses {
+        std::mem::replace(&mut self.memory.stale, StaleAddresses::None)
     }
 
     fn code_changes(&mut self) -> CodeChanges {

@@ -1,22 +1,31 @@
 //! Loads and stores through the inline translation tables.
 //!
-//! An access that the tables do not cover, that crosses a page or that is
-//! not aligned as the core requires calls the runtime, which either fills
-//! the table and has the access repeated or runs the whole instruction.
+//! An access that the tables do not cover or that is not aligned as the core
+//! requires calls the runtime, which either fills the table and has the access
+//! repeated or runs the whole instruction. An access can also
+//! [lie in two pages](super::super::crossings).
 //! Nothing is written before the check, so the runtime sees the state at the
-//! instruction boundary.
+//! instruction boundary. Most accesses are to the [last page](super::recent_pages) of
+//! their base register and need no table.
 //!
 //! An access in a window has no check. The host address of the window is in
-//! one of the [`WINDOWS`] registers.
+//! one of the [`WINDOWS`] registers. An access of a stream has none either: the
+//! guard of the [loop](super::super::page_loops) has put into such a register what
+//! turns the guest address into the host address.
 
+use super::super::crossings::Apart;
 use super::super::emit::Label;
+use super::super::recent_pages::Lookup;
 use super::super::windows::Window;
 use super::asm::{LogicalImmediate, Pair, Reg, Shift, Shifted, Transfer, ZR};
+use super::recent_pages::Span;
 use super::{
     AddImmediate, Class, Emitter, READ_TABLE, STATE, Stub, T0, T1, T2, T3, T4, WINDOWS,
     WRITE_TABLE, add_immediate,
 };
-use crate::abi::aarch32::region::{A32_PAGE_SHIFT, A32_TLB_ENTRIES, A32NativeState};
+use crate::abi::aarch32::region::{
+    A32_PAGE_SHIFT, A32_TLB_ENTRIES, A32NativeState, A32TranslationTable,
+};
 use crate::lower::cross::arm::aarch32::region::op::{
     Address, Dest, Index, Insn, LoadKind, Multiple, Offset, Op, Operand2, PcWrite, Value,
 };
@@ -31,11 +40,10 @@ pub(super) struct Access {
 /// Where the accessed memory is.
 #[derive(Clone, Copy)]
 enum Place {
-    /// [`T1`] holds the guest address and [`T2`] the value that turns it
-    /// into a host address.
-    Translated,
     /// At an offset from the host address in a register.
     Host { register: Reg, offset: u32 },
+    /// At the sum of the guest address in `address` and the distance in `distance`.
+    Distant { distance: Reg, address: Reg },
 }
 
 /// The new value of the base register.
@@ -47,6 +55,17 @@ enum Writeback {
     Base(u32),
     /// Computed before the access in [`T4`].
     Computed,
+}
+
+impl Access {
+    /// Whether the transfer uses the base register, so that its new value has to
+    /// wait.
+    fn reads_written_base(&self) -> bool {
+        match (self.place, self.writeback) {
+            (Place::Distant { address, .. }, Some((base, _))) => address == base,
+            _ => false,
+        }
+    }
 }
 
 /// The largest offset of the first register of a list from the register with
@@ -91,7 +110,10 @@ impl Emitter {
             } => {
                 let access = self.access(address, u32::from(kind.size()), false, site);
                 // The loaded value wins over the writeback.
-                self.write_back(&access);
+                let reads_base = access.reads_written_base();
+                if !reads_base {
+                    self.write_back(&access);
+                }
                 let (rd, write) = match dest {
                     Dest::Reg(rd) => (rd, None),
                     Dest::Pc(write) => (T1, Some(write)),
@@ -108,6 +130,9 @@ impl Emitter {
                     LoadKind::SignedByte => Transfer::LdrsbW,
                 };
                 self.transfer_access(op, rd, &access);
+                if reads_base && address.written_base() != Some(rd) {
+                    self.write_back(&access);
+                }
                 self.order_loaded(rd, u32::from(kind.size()));
                 if extends_later && rd != ZR {
                     self.asm.sbfx(rd, rd, 0, 16);
@@ -145,8 +170,17 @@ impl Emitter {
                 let access = self.access(address, 8, false, site);
                 self.transfer_access(Transfer::LdrX, T0, &access);
                 self.order_loaded(T0, 8);
-                self.split(T0, rt, rt2);
                 self.write_back(&access);
+                // The writeback wins over the loaded value, unlike in a load of one
+                // register.
+                let loaded = |register| {
+                    if address.written_base() == Some(register) {
+                        ZR
+                    } else {
+                        register
+                    }
+                };
+                self.split(T0, loaded(rt), loaded(rt2));
                 self.finish_access(&access);
             }
             Op::StoreDual {
@@ -171,16 +205,23 @@ impl Emitter {
             } => {
                 let service = self.service_stub(site);
                 self.bind_service(service.retry);
-                let base = self.read(base, T0);
+                let first = self.read(base, T0);
                 self.asm
-                    .shifted(Shifted::Add, T1, base, rm, Shift::Lsl, u8::from(half));
-                self.probe(1 << u32::from(half), 0, READ_TABLE, service.slow);
+                    .shifted(Shifted::Add, T1, first, rm, Shift::Lsl, u8::from(half));
+                let entry = Span {
+                    address: T1,
+                    base,
+                    size: 1 << u32::from(half),
+                    align_mask: 0,
+                    apart: Apart::Load,
+                };
+                let distance = self.locate(entry, READ_TABLE, self.route.lookup, service.slow);
                 let op = if half { Transfer::Ldrh } else { Transfer::Ldrb };
-                self.asm.transfer_indexed(op, T1, T2, T1);
+                self.asm.transfer_indexed(op, T1, distance, T1);
                 self.order_loaded(T1, 1 << u32::from(half));
                 self.asm.constant(T0, origin | 1);
                 self.asm.shifted(Shifted::Add, T1, T0, T1, Shift::Lsl, 1);
-                self.leave_to_register();
+                self.leave_to_target(self.flow);
                 self.bind_service(service.resume);
             }
             _ => return None,
@@ -243,22 +284,52 @@ impl Emitter {
         let writeback = transfer
             .writeback
             .map(|offset| (transfer.rn, Writeback::Base(offset as u32)));
-        debug_assert!(!is_return || self.route.window.is_none());
+        debug_assert!(!is_return || self.route.window.is_none() && self.route.pin.is_none());
         if let Some(access) = self.window_access(writeback) {
             return access;
         }
+        if let Some(slot) = self.route.pin {
+            let address = self.add_to_base(transfer.rn, transfer.first as u32);
+            return self.pinned_access(slot, address, writeback);
+        }
         let service = self.service_stub(site);
         self.bind_service(service.retry);
-        self.add_constant(T1, transfer.rn, transfer.first as u32);
-        self.probe(transfer.size(), 3, table, service.slow);
+        let size = transfer.size();
+        let mut span = Span {
+            address: self.add_to_base(transfer.rn, transfer.first as u32),
+            base: Value::Reg(transfer.rn),
+            size,
+            align_mask: 3,
+            apart: Apart::of(size, table == WRITE_TABLE, service.resume),
+        };
         if is_return {
+            // The runtime needs the address if there is no link.
+            self.asm.mov(T1, span.address);
+            span.address = T1;
+        }
+        let distance = self.locate(span, table, self.route.lookup, service.slow);
+        if is_return {
+            debug_assert_eq!(distance, T2);
             self.prepare_return(service.slow);
         }
         Access {
-            place: Place::Translated,
+            place: Place::Distant {
+                distance,
+                address: span.address,
+            },
             resume: service.resume,
             writeback,
         }
+    }
+
+    /// The register that holds the sum of a base register and an offset, which is
+    /// [`T1`] unless the offset is zero.
+    fn add_to_base(&mut self, base: Reg, offset: u32) -> Reg {
+        if offset == 0 {
+            return base;
+        }
+        self.add_constant(T1, base, offset);
+        T1
     }
 
     /// Loads the listed registers, two at a time. `pc` stands for R15.
@@ -314,15 +385,51 @@ impl Emitter {
         if let Some(access) = self.window_access(from_base) {
             return access;
         }
+        if let Some(slot) = self.route.pin {
+            let (register, writeback) = self.address_register(address, from_base);
+            return self.pinned_access(slot, register, writeback);
+        }
         let service = self.service_stub(site);
         self.bind_service(service.retry);
-        let writeback = self.transfer_address(address);
+        let (register, writeback) = if address.as_user {
+            // The code that finds the table can call the runtime.
+            (T1, self.transfer_address(address))
+        } else {
+            self.address_register(address, from_base)
+        };
         let table = self.data_table(write, address.as_user, service.slow);
-        self.probe(size, u32::from(address.align_mask), table, service.slow);
+        let span = Span {
+            address: register,
+            base: address.base,
+            size,
+            align_mask: u32::from(address.align_mask),
+            apart: Apart::of(size, write, service.resume),
+        };
         Access {
-            place: Place::Translated,
+            place: Place::Distant {
+                distance: self.locate(span, table, self.route.lookup, service.slow),
+                address: register,
+            },
             resume: service.resume,
             writeback,
+        }
+    }
+
+    /// The register that holds the transfer address, which is [`T1`] unless it is the
+    /// base register. `from_base` is the new value of that register as a sum of the old
+    /// one and a constant, if it is one.
+    fn address_register(
+        &mut self,
+        address: &Address,
+        from_base: Option<(Reg, Writeback)>,
+    ) -> (Reg, Option<(Reg, Writeback)>) {
+        let is_at_base = address.index == Index::Post || address.offset == Offset::Const(0);
+        match (address.base, address.offset) {
+            (Value::Reg(base), Offset::Const(_)) if is_at_base => (base, from_base),
+            _ => {
+                let writeback = self.transfer_address(address);
+                (T1, writeback)
+            }
         }
     }
 
@@ -356,18 +463,48 @@ impl Emitter {
         })
     }
 
+    /// The access at the guest address in a register whose translation is in a
+    /// slot.
+    fn pinned_access(
+        &mut self,
+        slot: usize,
+        address: Reg,
+        writeback: Option<(Reg, Writeback)>,
+    ) -> Access {
+        Access {
+            place: Place::Distant {
+                distance: WINDOWS[slot],
+                address,
+            },
+            resume: self.asm.new_label(),
+            writeback,
+        }
+    }
+
     /// Translates a window and keeps its host address. Goes to `miss` if one
     /// translation does not cover it.
-    pub(super) fn translate_window(&mut self, window: &Window, miss: Label) {
-        match window.base {
-            Value::Reg(base) => self.add_constant(T1, base, window.offset),
-            Value::Const(base) => self.asm.constant(T1, base.wrapping_add(window.offset)),
-        }
-        self.expect_control(miss);
+    pub(super) fn translate_window(&mut self, window: &Window, lookup: Lookup, miss: Label) {
+        let address = match window.base {
+            Value::Reg(base) => self.add_to_base(base, window.offset),
+            Value::Const(base) => {
+                self.asm.constant(T1, base.wrapping_add(window.offset));
+                T1
+            }
+        };
+        let miss = self.expect_control(miss);
         let table = self.data_table(window.write, window.as_user, miss);
-        self.probe(window.size, u32::from(window.align_mask), table, miss);
+        let span = Span {
+            address,
+            base: window.base,
+            size: window.size,
+            align_mask: u32::from(window.align_mask),
+            // Several instructions use the host address.
+            apart: Apart::Serve,
+        };
+        let distance = self.locate(span, table, lookup, miss);
+        let host = WINDOWS[window.slot];
         self.asm
-            .shifted_x(Shifted::Add, WINDOWS[window.slot], T2, T1, Shift::Lsl, 0);
+            .shifted_x(Shifted::Add, host, distance, address, Shift::Lsl, 0);
     }
 
     /// The labels for an instruction that might need the runtime. The code
@@ -378,20 +515,21 @@ impl Emitter {
         let retry = self.asm.new_label();
         let resume = self.asm.new_label();
         if let Some(retreat) = self.route.retreat {
-            self.expect_control(retreat);
             return Service {
-                slow: retreat,
+                slow: self.expect_control(retreat),
                 retry,
                 resume,
             };
         }
         let slow = self.asm.new_label();
+        let stores = self.copies.ahead();
         self.push_stub(Stub::Service {
             entry: slow,
             site,
             retry,
             resume,
             standard_fp: self.standard_fp,
+            stores,
         });
         Service {
             slow,
@@ -406,12 +544,7 @@ impl Emitter {
         if self.route.retreat.is_none() {
             return slow;
         }
-        let entry = self.asm.new_label();
-        self.push_stub(Stub::Jump {
-            entry,
-            target: slow,
-        });
-        entry
+        self.jump_stub(slow)
     }
 
     pub(super) fn write_back(&mut self, access: &Access) {
@@ -430,7 +563,9 @@ impl Emitter {
     /// Transfers one register of the access. Uses [`T2`].
     pub(super) fn transfer_access(&mut self, op: Transfer, rt: Reg, access: &Access) {
         match access.place {
-            Place::Translated => self.asm.transfer_indexed(op, rt, T2, T1),
+            Place::Distant { distance, address } => {
+                self.asm.transfer_indexed(op, rt, distance, address);
+            }
             Place::Host { register, offset } if op.reaches(offset) => {
                 self.asm.transfer_near(op, rt, register, offset);
             }
@@ -452,8 +587,9 @@ impl Emitter {
                     .add_immediate_x(AddImmediate::Add, T2, register, field);
                 (T2, 0)
             }
-            Place::Translated => {
-                self.asm.shifted_x(Shifted::Add, T2, T2, T1, Shift::Lsl, 0);
+            Place::Distant { distance, address } => {
+                self.asm
+                    .shifted_x(Shifted::Add, T2, distance, address, Shift::Lsl, 0);
                 (T2, 0)
             }
         }
@@ -514,10 +650,21 @@ impl Emitter {
     /// so the tag of an access that crosses a page cannot match. Uses
     /// [`T0`] and [`T2`].
     pub(super) fn probe(&mut self, size: u32, align_mask: u32, table: Reg, slow: Label) {
+        self.check_alignment(align_mask, slow);
+        self.find_page(size, table, slow);
+    }
+
+    /// Goes to `slow` if the address in [`T1`] has one of the bits of
+    /// `align_mask`. Uses [`T0`].
+    pub(super) fn check_alignment(&mut self, align_mask: u32, slow: Label) {
         if align_mask != 0 {
             self.logical_constant(LogicalImmediate::And, T0, T1, align_mask);
             self.asm.cbnz(T0, slow);
         }
+    }
+
+    /// [`Self::probe`] without the check of the alignment.
+    pub(super) fn find_page(&mut self, size: u32, table: Reg, slow: Label) {
         let last = if size > 1 {
             let field = add_immediate(size - 1).expect("a transfer is below 4 KiB");
             self.asm.add_immediate(AddImmediate::Add, T2, T1, field);
@@ -529,7 +676,8 @@ impl Emitter {
             .ubfx(T2, last, A32_PAGE_SHIFT, A32_TLB_ENTRIES.ilog2());
         self.asm
             .shifted_x(Shifted::Add, T2, table, T2, Shift::Lsl, 4);
-        self.asm.pair(Pair::LdpX, T0, T2, T2, 0);
+        let entries = A32TranslationTable::ENTRIES_OFFSET as i32;
+        self.asm.pair(Pair::LdpX, T0, T2, T2, entries);
         self.asm
             .shifted_x(Shifted::Eor, T0, T0, T1, Shift::Lsr, A32_PAGE_SHIFT as u8);
         self.asm.cbnz_x(T0, slow);

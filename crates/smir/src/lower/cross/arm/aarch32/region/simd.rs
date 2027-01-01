@@ -17,11 +17,13 @@ pub enum SimdOp {
     /// writes only extension registers, core registers and FPSCR.
     Helper,
     /// Loads consecutive words (VLDR, VLDM, VPOP and VLD1). They consist of
-    /// elements of `1 << element` bytes, each in the byte order of data.
+    /// elements of `1 << element` bytes, each in the byte order of data. Other
+    /// code is likely to use registers of `unit` words of them.
     LoadWords {
         first: u8,
         words: u8,
         element: u8,
+        unit: u8,
         address: Address,
     },
     /// Stores consecutive words (VSTR, VSTM, VPUSH and VST1).
@@ -29,6 +31,7 @@ pub enum SimdOp {
         first: u8,
         words: u8,
         element: u8,
+        unit: u8,
         address: Address,
     },
     /// Writes one word, or two consecutive words, from core registers.
@@ -92,6 +95,20 @@ pub enum SimdOp {
     /// Advanced SIMD data processing. The helper runs it if the host has no
     /// equivalent.
     Vector(Vector),
+}
+
+/// The registers of a list of words. `unit_at` tells how many words a register
+/// can have at the next four words.
+pub(super) fn parts(list: View, unit_at: impl Fn(View) -> u8) -> impl Iterator<Item = View> {
+    let mut done = 0;
+    std::iter::from_fn(move || {
+        let words = (list.words - done).min(4);
+        let first = list.first + done;
+        let words = words.min(unit_at(View { first, words }));
+        let words = 1 << words.checked_ilog2()?;
+        done += words;
+        Some(View { first, words })
+    })
 }
 
 /// The registers of a structure load or store.

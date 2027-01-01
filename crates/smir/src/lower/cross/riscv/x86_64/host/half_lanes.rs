@@ -2,7 +2,8 @@
 //!
 //! The eight lanes of a register become binary32 lanes of a 256-bit register,
 //! where an operation rounds as described in [`super::half`]. Every sequence
-//! clears the upper halves of the registers at its end.
+//! clears the upper halves of the registers at its end. A host without AVX2 has
+//! the sequences of [`super::half_groups`] in their place.
 
 use super::encoding::{Op, RSP, Rm, op};
 use super::half::{VCVTPH2PS, VCVTPS2PH};
@@ -49,6 +50,9 @@ impl Assembler {
     }
 
     pub(super) fn half_lanes(&mut self, operation: Farith, dst: Simd, a: Simd, b: Simd) {
+        if !self.features.modern {
+            return self.half_groups(operation, dst, a, b);
+        }
         let code = eight_singles(float_opcode(operation));
         self.widen_all(4, a);
         self.widen_all(5, b);
@@ -61,6 +65,9 @@ impl Assembler {
     }
 
     pub(super) fn half_lanes_root(&mut self, dst: Simd, a: Simd) {
+        if !self.features.modern {
+            return self.half_groups_root(dst, a);
+        }
         self.widen_all(4, a);
         self.two(eight_singles(0x51), dst, Rm::Reg(4));
         self.narrow_all(dst, dst);
@@ -76,6 +83,9 @@ impl Assembler {
     }
 
     pub(super) fn half_lanes_compare(&mut self, predicate: u8, dst: Simd, a: Simd, b: Simd) {
+        if !self.features.modern {
+            return self.half_groups_compare(predicate, dst, a, b);
+        }
         self.compare_half_lanes(predicate, a, b);
         self.code.vex(VEXTRACTF128, 4, 0, Rm::Reg(5), &[1]);
         self.three(PACKSSDW, dst, 4, Rm::Reg(5));
@@ -83,6 +93,9 @@ impl Assembler {
     }
 
     pub(super) fn half_lanes_check_nan(&mut self, a: Simd, b: Simd, target: Label) {
+        if !self.features.modern {
+            return self.half_groups_check_nan(a, b, target);
+        }
         self.compare_half_lanes(UNORDERED, a, b);
         self.two(MOVMSKPS.long(), A, Rm::Reg(4));
         self.clear_upper_halves();
@@ -102,6 +115,9 @@ impl Assembler {
         b: Simd,
         c: Simd,
     ) {
+        if !self.features.modern {
+            return self.half_groups_fused(negate_product, negate_addend, dst, a, b, c);
+        }
         let combine = if negate_addend { 0x5c } else { 0x58 };
         let combine = op(packed(Fsz::D), 1, combine).long();
         for high in [false, true] {
@@ -218,6 +234,9 @@ impl Assembler {
 
     /// Convert 16-bit integers, which binary32 represents exactly.
     pub(super) fn half_lanes_from_integers(&mut self, signed: bool, dst: Simd, src: Simd) {
+        if !self.features.modern {
+            return self.half_groups_from_integers(signed, dst, src);
+        }
         const VPMOVSXWD: Op = op(0x66, 2, 0x23).long();
         const VPMOVZXWD: Op = op(0x66, 2, 0x33).long();
         let extend = if signed { VPMOVSXWD } else { VPMOVZXWD };

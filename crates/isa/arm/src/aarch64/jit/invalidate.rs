@@ -10,6 +10,9 @@
 //! instructions execute. Every store to a code page, atomic and exclusive ones
 //! included, invalidates as well, so that code which omits the maintenance does
 //! not run stale regions here.
+//!
+//! Native code for AArch32 state has a set of its own in `jit.compat_notes`, which
+//! every function here tells about the change.
 
 use super::*;
 
@@ -52,6 +55,12 @@ impl AArch64Cpu {
 
     /// Discard the code of the physical page `page`, if there is any.
     pub(crate) fn jit_invalidate_code_page(&mut self, page: u64) {
+        self.jit.compat_notes.note_changed_page(page);
+        self.jit_discard_code_page(page);
+    }
+
+    /// Discard the A64 code of the physical page `page`, if there is any.
+    fn jit_discard_code_page(&mut self, page: u64) {
         if !self.jit.code_pages.contains(&page) {
             return;
         }
@@ -66,6 +75,7 @@ impl AArch64Cpu {
 
     /// Discard all compiled code.
     pub(crate) fn jit_invalidate_all_code(&mut self) {
+        self.jit.compat_notes.note_changed_code();
         self.jit.unlink_regions();
         self.jit.stale_code = StaleCode::All;
     }
@@ -77,8 +87,9 @@ impl AArch64Cpu {
         let pages = self.jit.code_pages.iter().copied();
         let changed: Vec<u64> = pages.filter(|page| range.contains(page)).collect();
         for page in changed {
-            self.jit_invalidate_code_page(page);
+            self.jit_discard_code_page(page);
         }
+        self.jit.compat_notes.note_changed_range(start, len);
         // An instruction that did not compile before may be another one now.
         self.jit.ineligible.clear();
     }
@@ -86,6 +97,7 @@ impl AArch64Cpu {
     /// Compare all compiled code with memory before it runs again, because the
     /// code can have changed without a report.
     pub fn recheck_native_code(&mut self) {
+        self.jit.compat_notes.note_changed_code();
         self.jit.forget_code_checks();
     }
 
@@ -101,14 +113,15 @@ impl AArch64Cpu {
     /// Note a completed guest write of `width` bytes at physical address `pa`.
     #[inline]
     pub(crate) fn jit_note_write(&mut self, pa: u64, width: usize) {
+        self.jit.compat_notes.note_store(pa, width);
         if self.jit.code_pages.is_empty() {
             return;
         }
         let first = pa & !0xfff;
         let last = pa.wrapping_add(width as u64).wrapping_sub(1) & !0xfff;
-        self.jit_invalidate_code_page(first);
+        self.jit_discard_code_page(first);
         if last != first {
-            self.jit_invalidate_code_page(last);
+            self.jit_discard_code_page(last);
         }
     }
 

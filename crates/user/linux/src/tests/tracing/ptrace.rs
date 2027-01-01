@@ -358,7 +358,7 @@ fn a_tracers_link_ending_detaches_or_kills() {
         send(&mut h, SigInfo::kill(SIGUSR1, code::SI_USER, me, 0));
         h.proc.deliver_signals(0);
         assert!(parked(&h.proc.threads[0]));
-        drop(theirs);
+        theirs.end();
         h.proc.collect_async(None);
         // exit_ptrace: it goes on with the signal it stopped for, and is
         // traced no more.
@@ -374,7 +374,7 @@ fn a_tracers_link_ending_detaches_or_kills() {
         let (mine, theirs) = Link::pair().unwrap();
         h.proc.state.parent_link = Some(mine);
         traced(&mut h, opt::EXITKILL);
-        drop(theirs);
+        theirs.end();
         h.proc.collect_async(None);
         assert!(h.proc.threads[0].pending.contains(SIGKILL) || h.proc.state.exit.is_some());
     });
@@ -433,7 +433,7 @@ fn answers_and_what_follows_them_arrive_together() {
             ret: 0,
             payload: Vec::new()
         }));
-        drop(theirs);
+        theirs.end();
         assert_eq!(h.proc.wake_sleepers(), 1);
         assert_eq!(h.result(0), 0, "the answer that came before the end");
     });

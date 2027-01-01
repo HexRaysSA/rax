@@ -36,6 +36,7 @@ const PREDICTIONS: usize = 4;
 /// The same for a return that is one of the host and makes no comparison as a rule.
 const RECURSIVE_PREDICTIONS: usize = 8;
 /// Whether the lowerer makes calls and returns inside a region those of the host.
+/// Code for x86-64 hosts takes the same cycles with them and without them.
 const HAS_HOST_CALLS: bool = cfg!(target_arch = "aarch64");
 /// Code that has a region of more instructions than this is not copied into
 /// other regions. They branch to its region instead, so the size of the native

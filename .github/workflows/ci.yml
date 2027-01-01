@@ -37,8 +37,8 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  macos-library:
-    uses: ./.github/workflows/macos-library.yml
+  library:
+    uses: ./.github/workflows/library.yml
 
   # ---------------------------------------------------------------------------
   # Format + lints. Uses the full (default) Linux feature set incl. kvm/smir-jit
@@ -244,14 +244,15 @@ jobs:
         with:
           toolchain: stable
           cache-key: test-core-${{ matrix.name }}
-      # smir_components contains native replay differentials that map and
-      # execute raw host instructions. Serialize every selected test binary so
+      # The library job runs the library tests and smir_components. Several
+      # targets of this slice also map and execute raw host instructions, for
+      # example the smir_jit ones. Serialize every selected test binary so
       # a native signal or state mismatch is attributable to its exact test;
       # nocapture preserves earlier assertion context if a later signal aborts
       # the process. On these macOS 15 hosts user_darwin's native comparisons
       # report themselves skipped; test-user-darwin runs them on macOS 27.
       - name: cargo test (core slice)
-        # Avoid overlapping rustc for the full library and its test harness.
+        # Avoid compiling several large test binaries at the same time.
         # A failure does not end the run: the Linux x86-64 runner is the only
         # host with AVX-512, and its results are needed for every binary.
         # Tests named `measure_...` print times and check nothing.
@@ -260,7 +261,6 @@ jobs:
         shell: bash
         run: |
           cargo test --no-fail-fast ${{ matrix.features }} \
-            ${{ runner.os == 'Linux' && '--lib --test smir_components' || '' }} \
             --test ci_actions_pinned \
             --test x86_64 \
             --test asm_instructions \
@@ -984,7 +984,7 @@ jobs:
   ci-success:
     name: CI success
     if: always()
-    needs: [lint, build, test-core, test-capi, test-user-darwin, test-windows-section-api]
+    needs: [lint, build, library, test-core, test-capi, test-user-darwin, test-windows-section-api]
     runs-on: ubuntu-24.04
     steps:
       - name: Verify all matrix jobs succeeded

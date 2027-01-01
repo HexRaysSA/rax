@@ -261,7 +261,7 @@ fn a_region_with_zmm_registers_has_a_frame() {
             assert_eq!(region.has_vector_frame, has_frame);
             let vector_state = region.vector_state();
             assert_eq!(vector_state == X86_VECTOR_STATE_INACTIVE, has_frame);
-            assert_eq!(region.has_linked_entries, has_frame);
+            assert_eq!(region.linked_entry.is_some(), has_frame);
             let entry = region.exec.chain_entry(FUNCTIONS[0], 0, None, vector_state);
             assert!(entry.is_some());
         }

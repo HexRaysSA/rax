@@ -16,11 +16,12 @@
 
 use crate::abi::aarch64::Aarch64GuestRegs;
 use crate::abi::aarch64::x86_64::{A64FpOpCode, encode_fp_precision, pack_fp_desc};
-use crate::ir::ops::{ArmRuntimeOp, OpKind, X86SsePrefix, X86VecMap};
-use crate::ir::types::{FpPrecision, OpWidth, VReg, VecElementType, VecWidth};
+use crate::ir::ops::{ArmRuntimeOp, OpKind, X86SsePrefix};
+use crate::ir::types::{FpPrecision, OpWidth, VReg, VecElementType};
 use crate::lower::LowerError;
 use crate::lower::regalloc::PhysReg;
 use crate::lower::x86_64::X86Cond;
+use crate::lower::x86_64::older_hosts::steps::{Insn, insn};
 
 use super::access::{Outcome, Receiver};
 use super::asm::{
@@ -516,7 +517,7 @@ impl Aarch64X86_64Lowerer {
     ) -> Result<(), LowerError> {
         let sources = [Some(src1), Some(src2), Some(src3)];
         let call = arithmetic_call(A64FpOpCode::FFma, precision, sources)?;
-        let shape = FloatShape::scalar(precision).filter(|_| self.host.fma);
+        let shape = FloatShape::scalar(precision).filter(|_| self.host.has_fused_operations());
         let Some(shape) = shape else {
             return self.emit_float_call(guest_pc, dst, call);
         };
@@ -530,7 +531,8 @@ impl Aarch64X86_64Lowerer {
 
     /// Set `accumulator` to `first * second + accumulator`, or with the product
     /// or the accumulator negated first. Returns the jumps for which the result
-    /// does not hold. The host has FMA. Uses `X3`, `X4` and `ACC`.
+    /// does not hold. The host [has code](super::HostFeatures::has_fused_operations)
+    /// for it. Uses `X3`, `X4` and `ACC`.
     pub(super) fn emit_float_fused(
         &mut self,
         shape: FloatShape,
@@ -545,16 +547,11 @@ impl Aarch64X86_64Lowerer {
             + 2 * u8::from(negate_accumulator)
             + 4 * u8::from(negate_product)
             + u8::from(shape.extent == Extent::Scalar);
-        self.asm().emit_vex_rrr(
-            X86VecMap::Map0F38,
-            X86SsePrefix::OpSize,
-            VecWidth::V128,
-            shape.double,
-            opcode,
-            accumulator,
-            first,
-            second,
-        );
+        let fused = Insn {
+            wide: shape.double,
+            ..insn(2, 1, opcode)
+        };
+        self.emit_modern(self.host.fma, fused, [accumulator, first, second], None);
         self.emit_result_checks(shape, accumulator, true)
     }
 
@@ -611,8 +608,9 @@ impl Aarch64X86_64Lowerer {
             width,
         };
         // F32 represents every F16 value.
-        let half =
-            precision == FpPrecision::F16 && self.host.f16c && self.controls.has_ieee_halves();
+        let half = precision == FpPrecision::F16
+            && self.host.converts_halves()
+            && self.controls.has_ieee_halves();
         let shape = if half {
             FloatShape::scalar(FpPrecision::F32)
         } else {

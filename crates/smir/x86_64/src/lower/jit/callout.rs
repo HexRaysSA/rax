@@ -4,6 +4,7 @@
 //! what differs between the calls and continues at the return address.
 
 use super::super::{X86_64Lowerer, X86Emitter};
+use super::Boundary;
 use super::shared::SharedCode;
 use crate::regalloc::PhysReg;
 use crate::{
@@ -186,7 +187,7 @@ impl X86_64Lowerer {
     /// region that holds the state pointer.
     pub(super) fn emit_epilogue_from_frame_pointer(&mut self) {
         self.publish_frame_retirement();
-        self.emit_region_registers(true);
+        self.emit_region_registers(Boundary::Exit);
         let mut emitter = X86Emitter::new(&mut self.code);
         emitter.emit_lea(PhysReg::Rsp, PhysReg::Rbp, 0);
         emitter.emit_pop(PhysReg::Rbp);

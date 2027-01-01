@@ -2,7 +2,7 @@
 //! parts, such as the save area of XSAVE. The checks of the pages take place
 //! once for all parts.
 
-use super::{AccessType, LAPIC_BASE, LAPIC_SIZE, MemoryAccessKind, Mmu};
+use super::{AccessType, LAPIC_BASE, LAPIC_SIZE, MemoryAccessKind, Mmu, crossing_next};
 use rax_state::snapshot::SystemRegisters;
 
 const PAGE_SIZE: usize = 0x1000;
@@ -172,10 +172,11 @@ impl Mmu {
     }
 
     /// Whether the `len` bytes at `vaddr` do not wrap, nobody watches them, and
-    /// no access to them raises #AC. The size does not tell the alignment of
-    /// every operand, so the strictest one with that size decides.
+    /// no access to them raises #AC. Outside 64-bit mode, the address behind
+    /// 4 GiB - 1 is 0. The size does not tell the alignment of every operand, so
+    /// the strictest one with that size decides.
     fn can_access_as_plain_ram(&self, vaddr: u64, len: usize, sregs: &SystemRegisters) -> bool {
-        if vaddr.checked_add(len as u64 - 1).is_none() {
+        if crossing_next(vaddr, vaddr, len as u64 - 1, sregs) < vaddr {
             return false;
         }
         #[cfg(feature = "smir-jit")]

@@ -1,6 +1,6 @@
-# The serial Intel library run exceeded six hours before completing VM tests.
+# The serial library run exceeds six hours on Intel macOS and on ARM64 Linux.
 # Split only libtest, keeping the integration binaries free of name filters.
-name: macOS library
+name: Library
 on:
   workflow_call:
     inputs:
@@ -22,45 +22,64 @@ jobs:
         platform:
           - { name: macos-intel, os: macos-15-intel, features: "x86_64-suite" }
           - { name: macos-arm64, os: macos-15, features: "x86_64-suite,smir-jit" }
-        partition: [checkpoints, remaining]
+          - { name: linux-x64, os: ubuntu-24.04, features: "x86_64-suite,smir-jit" }
+          - { name: linux-arm64, os: ubuntu-24.04-arm, features: "x86_64-suite,smir-jit" }
+        partition: [heavy, remaining]
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
       - uses: ./.github/actions/setup-rust
         with:
           cache-key: library-${{ matrix.platform.name }}-${{ matrix.partition }}
+      - name: Reserve headroom for Linux library test compilation
+        if: runner.os == 'Linux'
+        run: bash tools/ci/linux-library-memory.sh
       - name: Run complementary library partitions
         shell: bash
         env:
-          RAX_JIT_TRACE: "1"
           CARGO_BUILD_JOBS: "1"
         run: |
           profile_flag=""
           if [ "${{ inputs.profile }}" = "release" ]; then profile_flag="--release"; fi
           # Each positional filter matches a substring. Negate exactly the
           # same list on the other runner, including for newly added tests.
-          heavy=(
-            runtime::tests::aarch64_cluster::
-            runtime::tests::backend_context::
-            runtime::interrupts::pc::
-            runtime::tests::execution::
-          )
+          if [ "$RUNNER_OS" = Linux ]; then
+            # Comparisons of native code with the interpreter in the ISA crates.
+            heavy=(
+              jit::tests::
+            )
+          else
+            # Tracing keeps x86 regions from entering each other, which tests
+            # of the library count on Linux.
+            export RAX_JIT_TRACE=1
+            heavy=(
+              runtime::tests::aarch64_cluster::
+              runtime::tests::backend_context::
+              runtime::interrupts::pc::
+              runtime::tests::execution::
+            )
+          fi
           filters=("${heavy[@]}")
           if [ "${{ matrix.partition }}" = "remaining" ]; then
-            # Tests named `measure_...` print times and check nothing.
-            filters=(--skip measure_)
+            filters=()
             for group in "${heavy[@]}"; do filters+=(--skip "$group"); done
           fi
+          # Tests named `measure_...` print times and check nothing.
+          filters+=(--skip measure_)
           witness="$RUNNER_TEMP/rax-library.out"
-          cargo test --locked $profile_flag --no-default-features --features all-guests,all-personalities,"${{ matrix.platform.features }}" \
-            --lib -- --include-ignored --test-threads=1 --nocapture "${filters[@]}" | tee "$witness"
+          # A failure does not end the run: the Linux x86-64 runner is the only
+          # host with AVX-512, and its results are needed for every binary.
+          status=0
+          cargo test --locked --no-fail-fast $profile_flag --no-default-features --features all-guests,all-personalities,"${{ matrix.platform.features }}" \
+            --lib -- --include-ignored --test-threads=1 --nocapture "${filters[@]}" | tee "$witness" || status=$?
           grep -E '^test result: ok\. [1-9][0-9]* passed' "$witness"
           # A renamed module would otherwise move its tests to the other runner.
-          if [ "${{ matrix.partition }}" = "checkpoints" ]; then
+          if [ "${{ matrix.partition }}" = "heavy" ]; then
             for group in "${heavy[@]}"; do grep -q "^test $group" "$witness"; done
           fi
           # The heavy groups name library modules only, so one runner takes the
           # whole SMIR component binary.
           if [ "${{ matrix.partition }}" = "remaining" ]; then
             cargo test --locked $profile_flag --no-default-features --features all-guests,all-personalities,"${{ matrix.platform.features }}" \
-              --test smir_components -- --include-ignored --test-threads=1 --nocapture
+              --test smir_components -- --include-ignored --test-threads=1 --nocapture || status=$?
           fi
+          exit "$status"

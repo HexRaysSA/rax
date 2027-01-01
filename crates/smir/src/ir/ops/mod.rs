@@ -39,6 +39,7 @@ pub use arm_host_access::{ARM_ZERO_BLOCK_BYTES, ArmHostAccess, ArmWriteback};
 pub use arm_pauth::ArmPauthOp;
 pub(crate) use arm_pauth::architectural_state as arm_boundary_state;
 pub use arm_runtime::{ArmCpuField, ArmRuntimeOp};
+pub(crate) use arm_sequence::ARM_SEQUENCE_FIELDS;
 pub use arm_sequence::{
     ARM_SEQUENCE_ADDRESS, ARM_SEQUENCE_CPU, ARM_SEQUENCE_TAGS, ARM_SEQUENCE_TEMPORARIES,
     ArmElementAccess, ArmSequence, ArmSequenceAccess, ArmStep,

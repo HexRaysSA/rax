@@ -115,8 +115,8 @@ impl<'a, M: Masm> Engine<'a, M> {
             Kind::FloatMulAdd(..) | Kind::FloatWiden(WideFloat::MulAdd(..))
         );
         self.m.has_vectors()
-            && (self.m.has_fma() || !is_fused)
-            && (self.inline.half || !work.uses_half())
+            && (self.inline.fma_lanes || !is_fused)
+            && (self.inline.half_lanes || !work.uses_half())
     }
 
     /// Load the operand all registers share into `V1`.

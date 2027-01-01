@@ -187,9 +187,9 @@ fn native_code_unmasks_interrupts_that_are_not_pending() {
 }
 
 /// A page of a device, which the setup leaves unmapped.
-const DEVICE: u64 = 0x9000;
+pub(super) const DEVICE: u64 = 0x9000;
 /// `AttrIndx` 1 of a page descriptor.
-const DEVICE_MEMORY: u64 = 1 << 2;
+pub(super) const DEVICE_MEMORY: u64 = 1 << 2;
 /// Skips the instruction that faulted and counts in X1.
 pub(super) const SKIP: [u32; 5] = [
     0xd538_4022, // mrs x2, elr_el1
@@ -336,6 +336,56 @@ fn an_embedder_gets_the_fault_of_a_refused_access() {
         });
         assert_eq!(native.1, direct.1, "{warm_steps} steps before");
         assert_same_state(&native.0, &direct.0, "embedder");
+    }
+}
+
+/// The handler of a software breakpoint finds the type of the branch to it in
+/// SPSR.BTYPE, whether the branch and the breakpoint have the same region or not.
+#[test]
+fn a_breakpoint_keeps_the_type_of_the_branch_to_it() {
+    const BLR_X6: u32 = 0xd63f_00c0;
+    const BR_X6: u32 = 0xd61f_00c0;
+    const BR_X16: u32 = 0xd61f_0200;
+    const B: u32 = 0x1400_0004; // b .+16
+    let handler = [
+        0xd538_4002, // mrs x2, spsr_el1
+        0x9276_0442, // and x2, x2, #0xc00
+        0x8b02_0021, // add x1, x1, x2
+        0xd538_4022, // mrs x2, elr_el1
+        0x9100_1042, // add x2, x2, #4
+        0xd518_4022, // msr elr_el1, x2
+        ERET,
+    ];
+    let setup_at = |el| {
+        let mut setup = Setup::at(el);
+        setup.features |= ArmFeatures::BTI;
+        setup
+    };
+    for (branch, branch_type) in [(BLR_X6, 2), (BR_X6, 1), (BR_X16, 1), (B, 0)] {
+        let program = [
+            branch,
+            0xd100_0694, // sub x20, x20, #1
+            0xb5ff_ffd4, // cbnz x20, .-8
+            0x1400_0003, // b .+12
+            0xd420_0000, // brk #0
+            RET,
+        ];
+        let stop = CODE + 24;
+        for el in [0, 1] {
+            for budgets in [&[1000][..], &[1], &[2, 3, 7]] {
+                let context = format!("{branch:#010x} at EL{el} with budgets of {budgets:?}");
+                let cpu = compare_calls(&context, setup_at(el), &program, stop, budgets, |cpu| {
+                    for offset in [FROM_LOWER, FROM_SAME] {
+                        write_handler(cpu, offset, &handler);
+                    }
+                    for register in [6, 16] {
+                        cpu.set_x(register, CODE + 16);
+                    }
+                    cpu.set_x(30, CODE + 4);
+                });
+                assert_eq!(cpu.get_x(1), ROUNDS * (branch_type << 10), "{context}");
+            }
+        }
     }
 }
 

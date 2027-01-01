@@ -213,9 +213,10 @@ static void descriptor_kinds(void) {
     uint64_t v;
     read(e, &v, 8);
     struct itimerspec soon = {{0, 0}, {0, 20000000}};
+    /* Read the clock first: the program can lose its CPU after the timer starts. */
+    double t0 = now();
     timerfd_settime(t, 0, &soon, 0);
     struct epoll_event ev[4];
-    double t0 = now();
     int n = epoll_wait(ep, ev, 4, 2000);
     CHECK("timerfd-wakes", n == 1 && ev[0].data.u64 == 2 && now() - t0 > 0.01);
     read(t, &v, 8);
@@ -250,8 +251,8 @@ static void waiting(void) {
     struct epoll_event e[2];
     /* A blocking wait ends when another thread writes. */
     pthread_t th;
-    pthread_create(&th, 0, write_later, &p[1]);
     double t0 = now();
+    pthread_create(&th, 0, write_later, &p[1]);
     int n = epoll_wait(ep, e, 2, 5000);
     CHECK("wait-wakes", n == 1 && e[0].data.u64 == 4 && now() - t0 > 0.02);
     pthread_join(th, 0);
@@ -266,12 +267,13 @@ static void waiting(void) {
                                 now() - t0 > 0.02);
     ts.tv_nsec = 1000000000;
     CHECK_ERR("pwait2-bad-time", syscall(SYS_epoll_pwait2, ep, e, 2, &ts, 0, 8), EINVAL);
-    /* A handler interrupts the wait: EINTR even with SA_RESTART. */
+    /* A handler interrupts the wait: EINTR even with SA_RESTART. The timer
+     * repeats, because its first signal can come before the wait. */
     struct sigaction sa = {0};
     sa.sa_handler = on_usr2;
     sa.sa_flags = SA_RESTART;
     sigaction(SIGUSR2, &sa, 0);
-    struct itimerspec it = {{0, 0}, {0, 30000000}};
+    struct itimerspec it = {{0, 30000000}, {0, 30000000}}, off = {0};
     timer_t tm;
     struct sigevent sev = {0};
     sev.sigev_notify = SIGEV_SIGNAL;
@@ -279,15 +281,18 @@ static void waiting(void) {
     timer_create(CLOCK_MONOTONIC, &sev, &tm);
     timer_settime(tm, 0, &it, 0);
     CHECK_ERR("eintr", epoll_wait(ep, e, 2, 5000), EINTR);
-    CHECK("eintr-handler", hits == 1);
+    timer_settime(tm, 0, &off, 0);
+    CHECK("eintr-handler", hits >= 1);
     /* epoll_pwait's mask blocks it for the wait. */
     sigset_t block;
     sigemptyset(&block);
     sigaddset(&block, SIGUSR2);
+    hits = 0;
+    it.it_interval.tv_nsec = 0;
     timer_settime(tm, 0, &it, 0);
     t0 = now();
     CHECK("pwait-mask", epoll_pwait(ep, e, 2, 100, &block) == 0 && now() - t0 > 0.08 &&
-                            hits == 2);
+                            hits == 1);
     CHECK_ERR("pwait-mask-size", syscall(SYS_epoll_pwait, ep, e, 2, 0, &block, 4), EINVAL);
     timer_delete(tm);
     close(p[0]);

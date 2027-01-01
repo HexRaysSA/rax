@@ -26,8 +26,8 @@ use super::census::differential::{
 };
 use super::census::encodings::{Map, generate, has_relative_target, has_vector_index};
 use super::census::length;
-use super::census::machine::{Direct, Machine, Mode};
-use super::host::{HostLevel, REDUCED, compile_region, forget_regions, run_regions};
+use super::census::machine::{Direct, Machine, Mode, set_apx};
+use super::host::{HostLevel, REDUCED, compile_region, forget_regions, run_regions, with_sparing};
 use super::random_operands::{host_name, on_level, randomize, setting, with_random_registers};
 use crate::cpu::X86_64Vcpu;
 use crate::flags;
@@ -286,7 +286,7 @@ impl Pool {
         let pc = self.scout.load(insn);
         let cpu = &mut self.scout.cpu;
         if !self.apx {
-            cpu.set_apx_enabled(false);
+            set_apx(cpu, false);
         }
         let before = reads(cpu);
         let environment = format!("{:?} {}", cpu.sregs, cpu.xcr0);
@@ -332,13 +332,19 @@ impl Pool {
                 continue;
             }
             let mut code = Vec::new();
-            let is_string = insn
+            let opcode = insn
                 .iter()
-                .find(|byte| !matches!(byte, 0x66 | 0x67 | 0x48 | 0xF2 | 0xF3))
-                .is_some_and(|byte| matches!(byte, 0xA4..=0xA7 | 0xAA..=0xAF));
-            if is_string {
+                .find(|byte| !matches!(byte, 0x66 | 0x67 | 0x48 | 0xF2 | 0xF3));
+            let most_elements = match opcode {
+                // MOVS and STOS, which should not reach the code.
+                Some(0xA4 | 0xA5 | 0xAA | 0xAB) => Some(12),
+                // CMPS, LODS and SCAS, which native code executes in blocks.
+                Some(0xA6 | 0xA7 | 0xAC..=0xAF) => Some(100),
+                _ => None,
+            };
+            if let Some(most) = most_elements {
                 // MOV ECX, count.
-                code.extend([0xB9, below(&mut self.random, 12) as u8, 0]);
+                code.extend([0xB9, below(&mut self.random, most) as u8, 0]);
                 if !self.target.code.is_16_bit() {
                     code.extend([0, 0]);
                 }
@@ -613,7 +619,7 @@ impl Environment {
             sregs.cr4 |= CR4_SMAP;
         }
         cpu.kernel_gs_base = self.other_gs_base;
-        cpu.set_apx_enabled(self.apx);
+        set_apx(cpu, self.apx);
         cpu.regs.rip = pc - self.bases[0];
         if self.alignment_checks {
             cpu.sregs.cr0 |= CR0_AM;
@@ -670,10 +676,19 @@ struct Code {
 }
 
 impl Program {
+    /// Whether regions keep registers of the guest in the state where they can.
+    fn spares(&self) -> bool {
+        self.environment.state >> 50 & 1 != 0
+    }
+
     /// Code at the linear address `pc`. The loop starts with the pointers:
     ///
     /// `MOV BYTE [counter], n; L: pointers; body; DEC BYTE [counter]; JNZ L; HLT;
     /// callee; RET released; HLT`.
+    ///
+    /// Additions in front of the body name R8 to R15 if the program
+    /// [spares](Self::spares) registers, because only regions without a free register
+    /// do so.
     fn assemble(&self, target: Target, pc: u64) -> Code {
         let mode = target.code;
         let word = if mode.is_16_bit() { 2 } else { 4 };
@@ -705,6 +720,12 @@ impl Program {
         }
         // CLD.
         bytes.push(0xFC);
+        if mode == Mode::Long && self.spares() {
+            // ADD R8, R9; ADD R10, R11; ADD R12, R13; ADD R14, R15.
+            for register in [0, 2, 4, 6] {
+                bytes.extend([0x4D, 0x01, 0xC8 | register << 3 | register]);
+            }
+        }
         let mut undefined = Vec::new();
         let (mut calls, mut patched, mut patches) = (Vec::new(), None, Vec::new());
         let mut emit = |bytes: &mut Vec<u8>, items: &[Item]| {
@@ -910,6 +931,11 @@ fn has_successors(region: &super::JitRegion) -> bool {
     return region.max_slice_insns.is_some();
 }
 
+/// Whether the status flag of an exception is set that MXCSR does not mask.
+fn reports_unmasked_exception(mxcsr: u32) -> bool {
+    mxcsr & !(mxcsr >> 7) & 0x3F != 0
+}
+
 /// Run a slice of native code. Returns the retired instructions and the reason
 /// for the end, or `None` for a region that returned by itself. `chained` counts
 /// the instructions of regions that can follow one another.
@@ -928,6 +954,12 @@ fn run_slice(
             cpu.jit_run_region_native_with_budget(&region, iterations);
             if let Some(exit) = cpu.jit_callout_exit.take() {
                 return (cpu.insn_count - before, Some(RetirementStop::Exit(exit)));
+            }
+            if reports_unmasked_exception(cpu.mxcsr) {
+                // The run drops a fault that the guest has no handler for, but the
+                // instruction has changed MXCSR. The interpreter repeats it.
+                let run = cpu.run_retirement_budget_inner(1).unwrap();
+                return (cpu.insn_count - before, Some(run.stop));
             }
         }
         (6..=9, Some(region)) if has_successors(&region) => {
@@ -985,6 +1017,8 @@ fn is_gather_or_scatter(code: &[u8]) -> bool {
 struct Outcome {
     retired: u64,
     chained: u64,
+    /// Regions that keep registers in the state.
+    spared: u64,
     reached_end: bool,
 }
 
@@ -997,7 +1031,7 @@ fn run(
     let code = program.assemble(target, pc);
     pair.start(target, program, pc, &code.bytes);
     let mut random = Random(program.environment.slices);
-    let (mut retired, mut chained) = (0, 0);
+    let (mut retired, mut chained, mut spared) = (0, 0, 0);
     let entry = pc - program.environment.bases[0];
     loop {
         let cpu = &mut pair.native.cpu;
@@ -1010,7 +1044,9 @@ fn run(
         }
         let from = cpu.regs.rip;
         let delivered = cpu.exception_entries;
-        let (mut count, mut stop) = run_slice(cpu, &mut random, &mut chained);
+        let slice = || run_slice(cpu, &mut random, &mut chained);
+        let ((mut count, mut stop), regions) = with_sparing(program.spares(), slice);
+        spared += regions;
         // Native code of an AArch64 host delivers exceptions itself.
         let delivered = cpu.exception_entries - delivered;
         cpu.kick.take(kick_bits::IRQ);
@@ -1069,6 +1105,7 @@ fn run(
             return Ok(Outcome {
                 retired,
                 chained,
+                spared,
                 reached_end: at_end && is_running,
             });
         }
@@ -1120,6 +1157,7 @@ fn compare_programs(target: Target, host: &str) {
     let mut pair = Pair::new(target);
     let mut pc = first;
     let (mut retired, mut chained, mut complete, mut failures) = (0, 0, 0, Vec::new());
+    let mut spared = 0;
     for index in 0..count {
         if pc + 2 * SPACING > last {
             pair = Pair::new(target);
@@ -1143,6 +1181,7 @@ fn compare_programs(target: Target, host: &str) {
             Ok(outcome) => {
                 retired += outcome.retired;
                 chained += outcome.chained;
+                spared += outcome.spared;
                 complete += u64::from(outcome.reached_end);
                 if !outcome.reached_end {
                     pair = Pair::new(target);
@@ -1168,7 +1207,7 @@ fn compare_programs(target: Target, host: &str) {
     }
     println!(
         "[random-programs] {} host={host} seed={seed} programs={count} complete={complete} \
-         retired={retired} chained={chained}",
+         retired={retired} chained={chained} spared={spared}",
         target.name()
     );
     assert!(
@@ -1181,6 +1220,9 @@ fn compare_programs(target: Target, host: &str) {
     // Verification compares regions one by one and does not chain them.
     let chains = std::env::var_os("RAX_JIT_VERIFY").is_none();
     assert!(chained > count || !chains, "{chained}");
+    // Regions for AArch64 hosts hold all registers.
+    let can_spare = target.code == Mode::Long && cfg!(target_arch = "x86_64");
+    assert!(spared > count / 10 || !can_spare, "{spared}");
 }
 
 #[test]
@@ -1348,7 +1390,7 @@ fn mode64_mixed_loops_match_the_interpreter_without_avx() {
 
 #[cfg(target_arch = "aarch64")]
 #[test]
-fn mode64_mixed_loops_match_the_interpreter_without_afp() {
+fn mode64_mixed_loops_match_the_interpreter_on_armv8() {
     compare_reduced_mode64();
 }
 

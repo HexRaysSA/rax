@@ -431,7 +431,7 @@ fn a_device_ends_the_machine_or_refuses_an_access() {
 /// optimization.
 #[test]
 #[ignore = "measures speed"]
-fn driver_loop_time() {
+fn measure_driver_loops() {
     const INSTRUCTIONS: u64 = 1_000_000;
     for (driver, call) in drivers_and_calls() {
         let times = [true, false].map(|native| {

@@ -234,6 +234,29 @@ The third condition makes the change invisible to other processors under x86-TSO
 
 Cycles relative to the same build without the change: the matrix product 0.98, the others within the noise of 0.7%. The lowerers for the other guests do not forward stores.
 
+### 10.2 What more forwarding could gain
+
+A load behind a store of the same register, or behind a load of it, is another candidate. The memory models limit it. `S` is the store, `L` the load that would take its value, and both access the same bytes:
+
+- **x86-TSO** keeps loads in order. If another load `K` lies between `S` and `L`, it can return a value that another processor has stored after it had replaced `S`. `L` must then return the replacement as well. Forwarding is only correct without any load between the two.
+- **RVWMO** (load value axiom, and rules 2, 4, 5 and 9 of the preserved program order) and **Arm** (Arm ARM B2.3) let a hart or PE read its own store early, and `K` may lie between the two. It must not access the same bytes, which the lowerer has to prove, and neither a fence nor an acquire operation nor a dependency may order `K` before `L`.
+- For every guest, the page must be plain memory. MMIO, a watchpoint, a recorder and tagged memory have to see the access. A machine cannot promise that at compile time (see above), so only the fast copy of a loop (section 14) or a region with a lookup for the same page can.
+
+A data-flow analysis over the executed code of the programs of section 15 gives upper bounds, in percent of all guest instructions. The first number of a cell counts the loads of a value that the program has stored, if no store in between can have replaced it. The second number is the part of them whose value is still in a register. All other programs have at most 0.5%, also if every pointer in between is assumed to point elsewhere:
+
+| Guest | Sorting | `libm` | Matrix |
+|---|---|---|---|
+| x86-64 | 2.4 / 0 | 1.1 / 0.3 | 4.6 / 1.2 |
+| AArch64 | 0 / 0 | 1.3 / 0.6 | 0.8 / 0.8 |
+| RV64 | 4.8 / 2.4 | 2.8 / 0.8 | 0 / 0 |
+
+No program loads a value again that it has just loaded, also not across blocks: Clang has removed those loads. The most promising cases, written by hand, do not pay:
+
+- The comparison function of the RV64 sorting program loads two saved registers in its epilogue. Without these loads, a call takes 1.44 ns instead of 1.53 ns, which is at most 1.7% of the program. Two loads through other pointers lie between the stores and the loads, so this requires a single hart or a proof about the pointers.
+- The product of matrices for x86-64 guests takes the same time or up to 4% more with a register in place of each remaining load. The host forwards the store itself and has other work in the meantime.
+
+So there is no pass for scalar values, and only x86-64 guests on AArch64 hosts have the copy of section 10.1.
+
 ## 11. Validation
 
 `crates/smir/src/ir/validate.rs` checks the structure of a function. In builds with debug assertions the pipeline runs `FunctionShape::check` after every group of passes that changed something and panics with the name of the pass. A transformed function must
@@ -384,13 +407,13 @@ Not every compiler for native code uses this optimizer:
 
 ## 13. Accesses with one address translation
 
-Compiled code accesses a stack frame or an object through one base register with small displacements. `access_runs` (`analysis/accesses.rs`) finds these accesses for a lowerer. It follows the registers of a block as a root value plus a constant, so a moved stack pointer or a copied base keeps its root. Status and system registers can change without a write to their name, so every read of one starts a new root. It collects the accesses with the same root as long as their range stays below a limit. The caller names the operations that end every run.
+Compiled code accesses a stack frame or an object through one base register with small displacements. `access_runs` (`analysis/accesses.rs`) finds these accesses for a lowerer. It follows the registers of a block as a root value plus a constant, so a moved stack pointer or a copied base keeps its root. Status and system registers can change without a write to their name, so every read of one starts a new root. It collects the accesses with the same root as long as their range stays below a limit. An access that is too far away starts another run of the same root, and the latest four runs of a root stay open, so that a function that alternates between two parts of its frame or of an object has one run for each. A base plus a scaled index is a root of its own, and the accesses to constant addresses in one page have a common root. A lowerer that has no use for these two excludes them. The caller names the operations that end every run.
 
 In the regions of the fixtures, an earlier access of the same block has the same root within 4 KiB for 40% of the RISC-V, 25% of the AArch64 and 24% of the x86-64 accesses. A limit of 64 bytes keeps between 71% and 91% of them.
 
 The operations can also be those of a chain of blocks that follow each other without another way in. The lowerer for x86 guests on AArch64 hosts needs that, because its blocks have one instruction each. A lowerer can exclude accesses that have a translation already, such as those of [a page loop](#14-loops-with-translations-from-in-front-of-them). A load among them still replaces its destination, so an access through the new address joins no run of the old one.
 
-Four lowerers translate the range of a run once, of at most 256 bytes, and keep the result in a register or a stack slot: the one for RISC-V (`crates/smir/src/lower/cross/riscv/engine/runs.rs`), the one for AArch64 guests on AArch64 hosts, in linked regions (`crates/smir/src/lower/aarch64/shared_probes.rs`), the one for AArch64 guests on x86-64 hosts (`crates/smir/src/lower/cross/arm/aarch64/x86_64/translation.rs`), and the one for x86 guests on AArch64 hosts (`crates/smir/src/lower/aarch64/x86/windows.rs`). The first three keep the host address and share the bookkeeping in `crates/smir/src/lower/runs.rs`. The last one keeps the distance between guest and host addresses, for up to two runs at a time. The other accesses of the run then need a test of this register instead of a TLB probe. The probe takes 7 instructions for RISC-V on AArch64, 9 for RISC-V on x86-64, 8 for AArch64, and 7 for x86 on AArch64. If the range crosses a page, a page has no entry, or a callback ran in between, each access translates its own address. An access still faults at its own instruction, after everything before it has taken effect.
+Four lowerers translate the range of a run once, of at most 256 bytes, and keep the result in a register or a stack slot: the one for RISC-V (`crates/smir/src/lower/cross/riscv/engine/runs.rs`), the one for AArch64 guests on AArch64 hosts, in linked regions (`crates/smir/src/lower/aarch64/shared_probes.rs`), the one for AArch64 guests on x86-64 hosts (`crates/smir/src/lower/cross/arm/aarch64/x86_64/translation.rs`), and the one for x86 guests on AArch64 hosts (`crates/smir/src/lower/aarch64/x86/windows.rs`). All of them keep the host address. The first three share the bookkeeping in `crates/smir/src/lower/runs.rs`. The last one also takes runs with an index and with constant addresses, and has up to two runs at a time. A third one would gain nothing. An instruction of a Cortex-M guest that transfers a list of registers has one access for each of them. They are one run in the two lowerers for AArch64 guests, which the Cortex-M compiler uses ([section 27](#27-the-last-page-of-each-base-register) has its measurements). The other accesses of the run then need a test of this register instead of a TLB probe. The probe takes 7 instructions for RISC-V on AArch64, 9 for RISC-V on x86-64, 8 for AArch64, and 7 for x86 on AArch64. If the range crosses a page, a page has no entry, or a callback ran in between, each access translates its own address. An access still faults at its own instruction, after everything before it has taken effect.
 
 A run that contains a store uses the entries for writes for its loads as well, so a runtime must not add such an entry for a page that cannot be read. The runtime must also wait for native code to end before it gives the memory of an invalidated entry another use.
 
@@ -429,9 +452,11 @@ These lowerers use the analysis:
 
 The lowerer for AArch64 guests keeps one copy of a loop with a callback that can drop translations: an exclusive access or an instruction that the interpreter executes. It also keeps one copy of a loop whose way back is a jump to an address in a register, as in the dispatch of a bytecode interpreter. Such a loop rarely has enough iterations to pay for a guard. With `a` instructions in an iteration, a guard admits `(budget - retired - pass) >> ceil(log2(a))` iterations, so the region stops at the same instruction as without the second copy.
 
+The guard of an RV64 loop admits `slice >> ceil(log2(a))` iterations, where `slice` is the number of instructions left until the next look at the budget and the requests. So the blocks of the fast copy count their instructions without a comparison, unless an access in the loop has no translation from the guard: its callback could make the slice shorter. Without the additional branch in each block, strings take 0.89 of the instructions and 0.80 of the cycles on an AArch64 host (0.91 and 0.62 under Rosetta), pixels 0.95 and 0.93, and the matrix product 0.96 and 0.97.
+
 On an x86-64 host, the retirement count of an AArch64 region also counts the iterations. The guard stores the limit `min(retired + n * a, budget - pass + 1)` for `n` iterations of at least `a` instructions. An iteration of the fast copy ends with a comparison of the count and the limit, and only at the limit with those of the budget and the requests. Each translation competes with the guest registers for a host register, and is otherwise in the state.
 
-The lowerer for x86-64 guests has no free registers, so its translations are in `Aarch64GuestRegs::page_loop`, and an access of the fast copy loads one of them. If all accesses of a stream have the same base register and the loop does not change it, the translation contains that register. It also contains the displacement that most accesses of the stream have, because a host address is a register plus either a register or a displacement. An instruction whose operand needs an alignment, such as `MOVAPS`, takes part if the step of its stream keeps the alignment, and the guard checks it once. Together, an access of the fast copy is a load of the translation and a load or store. An access that completes cannot let the guest see its flags, so the fast copy does not record PF, AF and the other flags that only an exit would read. The register that counts the instructions left also counts the iterations: the guard stores the value below which it falls at the end of a page, or `slice` if that is higher, where `slice` is the largest number of instructions between two checks of the budget. If the shortest iteration has at most 32 instructions, the guard also takes this value out of the register, so that the end of an iteration only tests the sign. Every edge out of the fast copy and every call of the interpreter puts it back. A longer iteration compares with the value in memory instead, because the two instructions at each exit would cost more than they save. Only an instruction that the interpreter executes and a change of EFLAGS.AC can drop a translation. A loop has one copy if it always does one of both, for example with INVLPG, a write of CR3 or POPF. If a single execution of an instruction needs the interpreter, such as a load that crosses into another page, the slow copy continues behind it. Code outside 64-bit mode has one copy because its addresses wrap at 32 bits.
+The lowerer for x86-64 guests has few free registers, so its translations are in `Aarch64GuestRegs::page_loop`, and an access of the fast copy loads one of them unless a register has it already (section 14.2). If all accesses of a stream have the same base register and the loop does not change it, the translation contains that register. It also contains the displacement that most accesses of the stream have, because a host address is a register plus either a register or a displacement. An instruction whose operand needs an alignment, such as `MOVAPS`, takes part if the step of its stream keeps the alignment, and the guard checks it once. Together, an access of the fast copy is a load or store, and at most one load of the translation. An access that completes cannot let the guest see its flags, so the fast copy does not record PF, AF and the other flags that only an exit would read. The register that counts the instructions left also counts the iterations: the guard stores the value below which it falls at the end of a page, or `slice` if that is higher, where `slice` is the largest number of instructions between two checks of the budget. If the shortest iteration has at most 32 instructions, the guard also takes this value out of the register, so that the end of an iteration only tests the sign. Every edge out of the fast copy and every call of the interpreter puts it back. A longer iteration compares with the value in memory instead, because the two instructions at each exit would cost more than they save. Only an instruction that the interpreter executes and a change of EFLAGS.AC can drop a translation. A loop has one copy if it always does one of both, for example with INVLPG, a write of CR3 or POPF. If a single execution of an instruction needs the interpreter, such as a load that crosses into another page, the slow copy continues behind it. Code outside 64-bit mode has one copy because its addresses wrap at 32 bits.
 
 On an x86-64 host, the translations of an x86-64 region are in its native frame. An access of the fast copy adds one of them to its address with `LEA`, which changes no flag, and executes the guest instruction with that operand. The retirement count also counts the iterations, as in an AArch64 region: the guard sets the limit of the loop edges (section 20) to the instructions of the shortest way through the loop, multiplied by the iterations that stay in their pages. An iteration on a longer way ends the fast copy earlier. For the slow copy, the guard sets it to a few iterations of the longest way. An SSE instruction whose operand needs an alignment of 16 bytes takes part if the step of its stream is a multiple of 16. The guard then checks the alignment once (`Stream::alignment`). If the code of a vector instruction turns out not to use its translation, the lowerer starts again without it.
 
@@ -447,6 +472,58 @@ Cycles per guest instruction on an Apple M-series processor, relative to the sam
 The last row contains two more changes. Vector instructions now use the registers that a region does not need for the guest ([memory operands](10-lowering-and-codegen.md#11-memory-helper-mode)), and blocks with floating-point instructions add their number to the retirement count together instead of one after the other. The matrix product executes 3.2 host instructions for a guest instruction instead of 22.8. Its cycles fall further. The likely reason is the retirement count: each instruction added 1 to a word of memory, so it waited for the store of the one in front of it.
 
 The host instructions of the CRC of an AArch64 guest on an x86-64 host fall to 0.53. Its cycles do not, because each step waits for the table value of the one before it.
+
+### 14.1 Loops of A32 and T32 regions
+
+The region compiler for 32-bit Arm guests has no SMIR, so it has [an analysis of its own](../../../crates/smir/src/lower/cross/arm/aarch32/region/page_loops/mod.rs) over its decoded operations. It follows R0 to R14 through an iteration as sums of their values at the start, and knows the range of a loaded byte, a bit field and a masked value. `LDM`, `STM`, `LDRD`, `STRD`, `VLDM`, `VLD1` and their counterparts take part like a single load. A loop can have three streams, which take the host locations of the [shared probes](../../architecture/smir.md#aarch32-and-thumb-regions) of its blocks.
+
+- **Place.** The [layout](../../../crates/smir/src/lower/cross/arm/aarch32/region/layout.rs) puts the guard and the fast copy in front of the blocks of the loop, which stay in the order of their addresses. The end of an iteration of the slow copy counts down and tries the guard again. The count depends on the reason for which the guard has refused: 1 for a missing translation, 32 if only the last page of a table has none, and 1024 for a misaligned address or a table that lies in two pages with a gap between their host addresses.
+- **Counting.** An iteration charges its instructions to the budget. The guard takes everything out of the budget that the iterations of the fast copy do not need at least, and each way out of the copy puts the rest back. So one subtraction and one test of its sign serve as the check of the budget and of the page ends. With `a` instructions in the shortest iteration, `b` in the longest one and `h` in the first block, the guard leaves `n * a + h` for `n + 1` iterations, if the budget has `n * a + b`. If not, `n` becomes `(budget - b) >> ceil(log2(a))`. If all iterations have the same length, the first block charges all of it (`h = a`) and the other blocks charge nothing. Otherwise each block charges its own instructions.
+- **Rounds.** If all iterations have the same length, the fast copy has up to four of them one after another, as long as they have at most 48 instructions together. The first of these rounds charges the budget for all. Between two rounds, the branch of the guest is inverted and leaves the loop, so that the code runs on without a jump. A way out of the loop returns what the rest of the rounds would have used. If the guard allows fewer iterations than there are rounds, code out of line returns the length of one iteration after the other until the budget is not negative, and goes on in the round from which the rest runs. So the fast copy runs all iterations that the guard allows, and the next guard is not needed earlier than with one round.
+- **Host addresses.** The location of a stream holds the difference between the host and the guest addresses, which an access adds to its address. If the step of the stream is constant and more than one access has an offset, it holds the host address of the stream instead, which each iteration moves on. On x86-64 hosts the locations are in memory, so only a stream that does not move has a host address there.
+- **Ways to the slow copy.** An instruction of the fast copy that needs the runtime goes to the same instruction of the slow copy before it has any effect. This includes operands that the host cannot process, so the fast copy never calls the runtime and its translations stay valid. A call, an exclusive access or another end of a block that needs more than a branch exists only in the slow copy.
+
+Cycles per guest instruction relative to the build without the second copies, with the smallest value of five and four rounds in turns on an Apple M4 Max with other work on it:
+
+| Guest | Host | CRC | Sorting | Strings | Tree | n-body | `libm` | Hash table | Bytecode | Copies | Matrix | Pixels |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| A32 | AArch64 | 0.97 | 0.88 | 0.65 | 1.00 | 0.99 | 0.95 | 0.98 | 1.01 | 0.91 | 0.69 | 1.07 |
+| T32 | AArch64 | 0.98 | 0.90 | 0.65 | 0.99 | 1.03 | 0.94 | 0.99 | 0.97 | 0.95 | 0.68 | 1.04 |
+| A32 | x86-64, Rosetta | 0.97 | 1.06 | 0.93 | 1.00 | 0.94 | 1.01 | 0.98 | 0.98 | 0.99 | 0.81 | 0.98 |
+| T32 | x86-64, Rosetta | 0.97 | 1.07 | 0.84 | 0.98 | 0.90 | 0.99 | 0.98 | 1.03 | 0.99 | 0.63 | 0.88 |
+
+The host instructions fall to 0.80 on the AArch64 host and to 0.85 on the x86-64 host on average. Rosetta places the translated code differently for each build, which alone changes the cycles of a loop by up to 8%.
+
+`random_a32_loops_match_the_interpreter` and `random_t32_loops_match_the_interpreter` of `rax-isa-arm` compare 24,000 random loops with the interpreter. Their addresses lie next to page boundaries, protected pages and the code, and each loop runs in slices of random length. `a_loop_ends_in_every_round` leaves the rounds at each place, and starts in each of them. The table is from the time before the rounds; section 26 has their gain.
+
+### 14.2 Translations in registers for x86-64 guests on AArch64 hosts
+
+The 16 guest registers, the operands of a vector instruction and the state leave no host register for a whole loop in general. Two rules avoid most of the loads anyway (`lower/aarch64/x86_simd/held_pin.rs`):
+
+- **Resident translations.** The two translations with the most accesses stay in `X29` and `X22` during the fast copy. The guard loads them, and nothing stores them, because the state has them too. The code generators take these registers last for temporary values. Whether they have is not a promise of theirs: `emit_region` looks at every instruction word of the finished loop, and lowers the region again without the resident translations of a loop that writes one of their registers. The routines of x87 instructions count as writes of both.
+- **Held translations.** `X30` holds the translation that an access has loaded last. If the next access of straight code needs the same one and no word in between can have written `X30`, it does not load it again. A branch ends this, because code out of line can return into the middle of an instruction after a call that has used `X30`.
+
+Host instructions and cycles relative to the build before each rule (nine and seven rounds on an Apple M4 Max; the programs that are missing have no such loops):
+
+| | CRC | Sorting | Strings | n-body | Copies | Matrix | Pixels |
+|---|---|---|---|---|---|---|---|
+| Held, instructions | 1.00 | 1.00 | 1.00 | 0.96 | 1.00 | 0.91 | 1.00 |
+| Held, cycles | 1.00 | 1.00 | 1.00 | 0.97 | 1.00 | 0.84 | 1.00 |
+| Resident, instructions | 0.81 | 0.97 | 0.88 | 0.97 | 0.96 | 0.97 | 0.93 |
+| Resident, cycles | 1.00 | 0.96 | 1.00 | 0.99 | 1.01 | 0.97 | 1.00 |
+
+Kernels with little work for each access gain more from the resident translations: a copy of 1 KiB with SSE takes 14.9 ns instead of 23.2 ns, base64 386 ns instead of 562 ns, and a histogram of bytes 258 ns instead of 419 ns.
+
+### 14.3 Pages that follow each other in the host
+
+A translation covers one page, or several whose frames follow each other in the host. A table that crosses a page boundary therefore keeps its loop in the slow copy, or lets each window (section 13) over the boundary fail, if a program has touched the two pages at different times. `rax-user` now reserves the frames of 64 KiB of guest addresses together when the first page of them is touched (`crates/user/core/src/mm/arena/neighbours.rs`), so that the pages of an allocation, of the stack and of the data of a program follow each other. A reserved frame takes no memory of the host before the guest touches a page whose frame lies in the same host page. A host with pages of 16 KiB therefore takes up to four times the memory for a program that touches only every fourth page. The frames come from the lower half of the arena, so that large extents keep their room. While more than 16 frames are free again, pages get those, one by one as before.
+
+| Cycles, AArch64 host | Tree | Hash table | Copies | Matrix | Pixels |
+|---|---|---|---|---|---|
+| x86-64 | 0.95 | 0.92 | 1.00 | 1.00 | 1.00 |
+| AArch64 | 1.00 | 1.00 | 0.97 | 0.94 | 0.98 |
+
+For x86-64 guests on an x86-64 host, the tree takes 0.85 of the cycles and the hash table 0.87 below Rosetta. A table CRC whose table lies in two pages takes 0.57. RV64 guests do not change. In a virtual machine, the page tables of the guest choose the frames, and a loop over such a table still takes up to 1.8 times as long as one within a page.
 
 ## 15. What the hot native code consists of
 
@@ -540,7 +617,7 @@ The same measurement after the sixth series of changes (Apple M4 Max with other 
 | Matrix | 3.14 / 0.33 | 26.55 / 3.45 | 6.12 / 0.71 | 10.16 / 1.05 |
 | Pixels | 2.23 / 0.26 | 10.18 / 1.12 | 1.96 / 0.22 | 14.88 / 3.08 |
 
-Sorting for RV64 guests is 4% to 5% slower than before on both hosts. The region compiler for 32-bit Arm guests does not use SMIR, so these changes do not reach it.
+Sorting for RV64 guests was 4% to 5% slower than before on both hosts; section 32 has the reason and the repair, and section 35 the numbers after sections 27 to 33. The region compiler for 32-bit Arm guests does not use SMIR, so these changes do not reach it. Sections 14.1 and 26 describe its own and have its numbers.
 
 ## 16. Transfers between x86-64 regions on x86-64 hosts
 
@@ -673,7 +750,7 @@ An access with an inline lookup waits for the entry of the TLB, because the entr
 - **Calls and joins.** A recursive function mostly loads the pointer to the next object in front of the call and tests it behind. After a wrong guess, that load limits the speed. The search in a tree gains 6% on RISC-V from the loads that decide a branch behind the only way to it, and 23% from those of all ways.
 - **Pages without order.** `rax-user` allocates frames in the order of the first access, so neighbouring pages mostly have the same distance. The pages of other programs, and of a guest with an operating system, can have any frame. For x86-64 and RISC-V guests, the code out of line counts its executions. If fewer instructions than a limit retire for each, the vCPU or hart compiles its regions again without expected distances (`runtime/distances.rs`). The limit is 128 for x86-64 guests. With it, a hash table and a tree of 50 pages without order take the same time as without expected distances, and otherwise the hash table takes 7% more cycles. It is 32 for RISC-V guests, whose tree without order takes 5% fewer cycles.
 
-An AArch64 guest has another lookup, which does not wait for the address: it compares the page with the last one of the same base register. So only the accesses that go to another page most of the time look for their entry in the TLB (`crates/isa/arm/src/aarch64/jit/scattered.rs`), and of these, the loads that decide a branch expect their distance. Native code reports the changes of a page. If fewer than 64 instructions retire for each on an AArch64 host, or 28 on an x86-64 host, every access with a noticeable share of them (1 of 32) counts as scattered. Such an access does not record its page for others, so the other fields of the same object change the page more often afterwards and follow in one of the next reports. Expected distances were better than none for pages without order as well: 0.90 of the cycles for the tree and 0.96 for the hash table.
+An AArch64 guest has another lookup, which does not wait for the address: it compares the page with the last one of the same base register. So only the accesses that go to another page most of the time look for their entry in the TLB (`crates/isa/arm/src/aarch64/jit/scattered.rs`), and of these, the loads that decide a branch expect their distance. Native code reports the changes of a page. If fewer than 64 instructions retire for each on an AArch64 host, or 28 on an x86-64 host, every access with a noticeable share of them (1 of 32) counts as scattered. Such an access does not record its page for others, so the other fields of the same object change the page more often afterwards. Their changes alone can be rarer than the limit. As soon as a CPU has a scattered access, the limit is therefore 512 instructions, or 256 on an x86-64 host. With the low limit alone, one access in the search of a tree changes its page each time, and the tree takes 15% more cycles on the x86-64 host. With the high limit from the start, the small copies take 7% more. (The compiler for A32 and T32 has [limits of its own](#26-regions-of-32-bit-arm-guests).) Expected distances were better than none for pages without order as well: 0.90 of the cycles for the tree and 0.96 for the hash table.
 
 Host instructions and cycles relative to the build before (three to five rounds on an Apple M4 Max; the programs of section 15):
 
@@ -706,7 +783,7 @@ A scratch register keeps its value after an instruction that only computes (`low
 
 The inner loop of a multiplication of large numbers names all 31 registers in 39 instructions. It takes 15.7 cycles instead of 20.5, and 104 host instructions instead of 117, 50 of which are for the counters of the test program and its return to the runtime after every 4,096 guest instructions. The host needs 8.3 cycles for the same loop without an emulator.
 
-The choice of the registers in memory is the same for the whole region. If a region has several loops that together name too many registers, each loop can have registers in memory that would have a place in it alone. Two loops of 16 instructions with separate registers take between 0 and 4 cycles more for each round than two loops with the same registers.
+The choice of the registers in memory is the same for the whole region. If a region has several loops that together name too many registers, each loop can have registers in memory that would have a place in it alone. Two loops of 16 instructions with separate registers take between 0 and 4 cycles more for each round than two loops with the same registers. In the programs of section 15, a choice for each loop could gain little. All accesses to guest registers in memory, with those to X30 that calls need in any case, are 5.7% of the host instructions in sorting, 1.3% in `libm`, 1.2% in the copies and less than 0.1% in the other eight. The weight of section 32 saves 2% of the instructions in sorting, but no cycles.
 
 ## 25. Calls and returns of recursive functions inside a region
 
@@ -725,3 +802,263 @@ On an AArch64 host, the calls of a function that calls itself, directly or throu
 | RV64 | 1.22 | 0.85 | 0.80 |
 
 The other programs of section 15 have no hot recursion and keep their time, with cycles within the noise. With `BL` and `RET` for every function of an AArch64 guest that returns to several places, sorting took 4% more cycles, because the lookup is longer than the first comparisons.
+
+RISC-V regions have such calls on x86-64 hosts as well, as `CALL` and `RET` with a table of the same form (`lower/cross/riscv/engine/return_tables.rs`). The tree takes 1.45 of the instructions and 0.88 of the cycles under Rosetta (seven rounds). The other programs do not change. For AArch64 guests on x86-64 hosts, the same change costs 1.29 of the instructions of the tree and saves no cycles, so these regions keep the comparisons.
+
+## 26. Regions of 32-bit Arm guests
+
+The [compiler for A32 and T32 regions](12-cross-target-lowering.md#12-a32-and-thumb-guests-on-both-hosts) does not use SMIR, so the passes of this document do not reach it. Section 14.1 describes its page loops. This section has its other optimizations, in the order in which they were added. All paths are in `crates/smir/src/lower/cross/arm/aarch32/region/`.
+
+- **Delayed stores of extension registers** (`copy_state.rs`, `copies.rs`). A result of VFP or Advanced SIMD stays in a host register and is stored when something needs it in memory ([architecture page](../../architecture/smir.md#aarch32-and-thumb-regions)). Before, each result was stored at once, and an instruction that read a D register after two writes of its halves waited for both stores.
+- **Shorter code on x86-64 hosts** (`x86_64/`). A result is computed in the host register of its destination instead of in EAX. LEA adds registers and constants without a copy and leaves EFLAGS alone. A lookup shifts the address once and masks the offset of the entry. The pointer to the extension registers is loaded where the code first needs it.
+- **Conditional instructions without a branch** (`selects.rs`). A row of data-processing instructions with one condition has no branch around it if the selects take at most one host instruction more. `CSEL`, `CSINC`, `CSINV` and `CSNEG` select on AArch64, and `CMOV` on x86-64. On x86-64, only moves and sums have this form, because other instructions change EFLAGS. If the next instruction has the opposite condition and the same destination, the first one runs under any condition. That requires that the second one cannot fault, since a fault has to leave the old value.
+- **Calls and returns** (`calls.rs`). On AArch64 hosts, `BL` and `BLX` of the guest are `BL` or `BLR`, and `BX LR`, `MOV PC, LR` and loads of the PC from the stack are `RET`. The target still comes from the [jump cache](../../architecture/smir.md#aarch32-and-thumb-regions); only the prediction of the host changes. The prediction is right if the block at the return address starts directly behind the call, so the driver places it, or a jump to it, there. A target that is only in the second part of the jump cache takes the same number of calls and returns. On x86-64 hosts, `CALL` and `RET` need the stack. The first instruction behind a `CALL` drops the return address again, and a return pushes the address from the jump cache in front of its `RET`. So the stack of the host never grows, whatever the guest does with its return address. These instructions cost more than two jumps that are predicted well: with a `CALL` for every function, `libm` took 1% to 5% more cycles. So only functions of a region that can call themselves, directly or through others, have them there.
+- **Expected host addresses** (`deciding_loads.rs`, AArch64 hosts). A load whose value decides a branch takes the distance between guest and host addresses from the last load that used the same base register, as [section 22](#22-loads-that-expect-their-host-address) describes for A64 guests, and compares it with the entry of the translation table. The distances are in `A32NativeState::distances`. Register offsets into tables at constant addresses share one of them. In contrast to A64 guests, the runtime does not compile loads again whose expectation is often wrong: with the pages of a hash table in arbitrary order in the host, the table took 1% more cycles than without expectations, and the tree still 15% fewer. A load that compares its address with the last page of its base register needs no expectation, so only the scattered loads (see below) have one.
+- **Accesses to two pages** (`crossings.rs`). A lookup misses if an access crosses into another page. A routine of the region then looks for both pages. If they have the same distance to the host, the access runs natively. In a loop over an array that is not aligned to the size of its vectors, one access in each page is of this kind.
+- **Last page of each base register** (`recent_pages.rs`). Each translation table starts with 31 more entries, one for each of 15 base registers and 16 for constant addresses. An access compares its address with the entry of its base register. That needs fewer instructions than a lookup, and the place of the entry does not depend on the address. In another page, code out of line looks into the table and replaces the entry. It also counts, and reports every 8191st change to the runtime. If the program changes pages more often than once in 1024 instructions (256 on x86-64 hosts), the reported accesses are *scattered*. The runtime [compiles their regions again](../../../crates/isa/arm/src/aarch32/jit/scattered.rs) once the changes have cost as much time as that takes, and they look into the table at once from then on. The C library copies memory with dozens of instructions that change their page equally often, so an access does not need a noticeable share of all changes for that.
+- **Copies for pages apart from each other** (`crossings.rs`). An access to two pages with different distances goes through a buffer of 64 bytes in the state. A load goes on with the bytes of both pages there. For a store, the code out of line repeats the instructions of the access with the buffer as their destination. The routines copy words, halfwords or bytes, depending on the alignment, so that an aligned word stays in one piece. Longer accesses are left to the runtime, which takes about 400 cycles for each.
+- **One look at the budget for several blocks** (`budget.rs`). Each block used to take its instructions out of the budget and to look at the sign. Now only some blocks do, the *heads*. A head takes the longest way to the next heads at once, at most 32 instructions unless its block is longer. If a shorter way leads to the same block, to a head or out of the region, the code returns the difference there. A conditional branch does this on a way of its own, out of line. The other blocks inherit what is taken from the way that most likely runs most often, so that this way changes nothing. Every loop has a head, and so do the code behind a loop, a return address and the code behind an instruction that can leave the region through a register or an exception. There the budget is exact. Each service site knows how many instructions the budget is ahead, so the time that a device sees and the instruction at which the budget ends stay the same. From outside, a block without a check is entered through code that takes what the block finds taken otherwise.
+- **Rounds of page loops** ([section 14.1](#141-loops-of-a32-and-t32-regions)). They save the check of the budget and the jump back for three of four iterations. Longer code gains no more: with up to eight rounds, no program was faster by more than the noise.
+- **Condition flags without a store** (`flag_plan.rs`, x86-64 hosts). N, Z, C and V are bytes of the state there, and an instruction took up to four `SETcc` to set them. Most of them have no reader but an exit, because the next comparison replaces them. Such a flag is not stored. The plan remembers its origin instead: the registers and constants of a comparison, the result of a sum or of a logical instruction, a bit of a shifted register, or a constant. The exits, the calls of the runtime and the other ways on which something reads the flag in memory compute it from there, out of line. A flag is stored at once if a register of its origin changes first. A condition uses EFLAGS if nothing has changed them, or repeats the comparison in front of the branch, which the processor fuses with it. `ADC` and `SBC` take the carry from EFLAGS, inverted with `CMC` where the two architectures differ, or from the shifted bit. At the start of a loop, the flags of the last iteration can be missing in memory while those of the code in front of the loop are not. The loop then has a second check of the budget for its first iteration, or a second copy of its first block if that reads the flags. AArch64 hosts hold NZCV in their own flags and need none of this.
+- **Registers of a loop** (`placement.rs`, x86-64 hosts). The host has no registers for R8 to R11, which most code names least often. A loop that names one of them more often than a register that has one exchanges their places: one store and one load on each way into the loop, and the same on each way out. Calls of the runtime, exits and other regions find all registers in their usual places, so the ways there and back have these two instructions as well, mostly out of line. An instruction of a loop counts eight times as often as one in front of it, and an exchange has to save more than its ways cost. A loop in a loop can have its own exchanges. Regions that change the mode have none, and neither have loops with only one half of an exclusive pair. AArch64 hosts have registers for R0 to R14.
+
+Cycles per guest instruction relative to the build before (three rounds in turns on an Apple M4 Max with other work on it; one value for both instruction sets if they differ by less than 0.02):
+
+| | CRC | Sorting | Strings | Tree | n-body | `libm` | Hash table | Bytecode | Copies | Matrix | Pixels |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| Delayed stores, AArch64 | 1.00 | 1.00 | 1.00 | 1.00 | 0.50 | 0.60 | 1.00 | 1.00 | 0.95 | 0.48, T32 0.50 | 0.62, T32 0.64 |
+| Delayed stores, x86-64 | 1.00 | 1.00 | 1.00 | 1.00 | 0.98 | 0.97, T32 0.99 | 1.00 | 1.00 | 0.99 | 0.83 | 0.68 |
+| Shorter code, x86-64 | 0.75 | 0.98, T32 1.00 | 0.99, T32 0.97 | 0.93 | 0.99, T32 0.97 | 0.96 | 0.86, T32 0.84 | 0.95 | 1.00, T32 0.98 | 0.88 | 1.00 |
+| Selects, AArch64 | 1.00 | 0.74 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 |
+| Selects, x86-64 | 1.00 | 0.93, T32 0.86 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 |
+| Calls and returns, AArch64 | 1.00 | 1.00 | 1.00 | 0.76 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 |
+| Expected host addresses, AArch64 | 1.00 | 1.00 | 1.00 | 0.70 | 1.00 | 1.00 | 0.88 | 1.00 | 1.00 | 1.00 | 1.00 |
+| Accesses to two pages, AArch64 | 1.00 | 1.00 | 0.95 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 0.88 | 1.00 | 0.34, T32 0.32 |
+| Accesses to two pages, x86-64 | 1.00 | 1.00 | 0.94, T32 0.98 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 0.87, T32 0.84 | 1.00 | 0.44, T32 0.42 |
+| Last page of each base register, AArch64 | 1.00 | 0.83 | 1.00 | 0.94 | 1.00 | 0.90 | 1.00 | 0.61 | 0.99 | 1.00 | 1.00 |
+| Last page of each base register, x86-64 | 1.00 | 1.00 | 1.00 | 0.99 | 1.00 | 0.98 | 1.00 | 0.84, T32 0.75 | 1.02 | 1.00 | 1.00 |
+| Pages apart from each other, AArch64 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 0.79 | 1.00 | 0.88 |
+| Pages apart from each other, x86-64 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 0.71 | 1.00 | 0.93 |
+| Budget and rounds, AArch64 | 1.00 | 0.99 | 0.83 | 0.99, T32 0.97 | 1.00 | 1.00 | 0.99 | 1.00 | 0.95 | 0.89 | 0.95 |
+| Budget and rounds, x86-64 | 0.99 | 0.99, T32 0.97 | 0.77 | 1.00 | 1.00 | 0.99 | 0.99 | 1.00 | 1.00, T32 0.97 | 0.91 | 1.00 |
+| Condition flags, x86-64 | 1.00 | 0.93, T32 0.98 | 0.49 | 1.00 | 1.00 | 0.94, T32 0.97 | 0.91 | 1.00 | 0.80 | 0.81 | 1.02 |
+| Registers of loops, x86-64 | 1.00 | 0.91 | 1.00 | 1.00 | 0.99, T32 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 |
+| Calls and returns, x86-64 | 1.00 | 1.00 | 1.00 | 0.71, T32 0.67 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 |
+
+1.00 stands for programs whose hot code is the same; their measured cycles differ by up to 2% on AArch64 and 8% under Rosetta. The image filter executes 0.90 of the instructions without the stores of its flags. Its time depends on the place of its loop in memory: 0 to 7 bytes in front of the loop move it between 0.995 and 1.033.
+
+Host instructions and cycles for one guest instruction after all of these, and the cycles relative to the build without them (five rounds on an Apple M4 Max with other work on it):
+
+| | A32 on AArch64 | T32 on AArch64 | A32 on x86-64, Rosetta | T32 on x86-64, Rosetta |
+|---|---|---|---|---|
+| CRC | 1.34 / 1.19, 0.99 | 1.34 / 1.20, 1.00 | 2.33 / 1.45, 0.72 | 2.34 / 1.46, 0.73 |
+| Sorting | 3.14 / 0.48, 0.53 | 2.97 / 0.46, 0.55 | 7.62 / 1.27, 0.82 | 7.10 / 1.08, 0.74 |
+| Strings | 1.54 / 0.25, 0.50 | 1.55 / 0.25, 0.50 | 2.65 / 0.33, 0.32 | 2.68 / 0.32, 0.29 |
+| Tree | 4.26 / 1.05, 0.48 | 4.47 / 1.13, 0.49 | 9.02 / 1.54, 0.67 | 9.69 / 1.54, 0.61 |
+| n-body | 2.23 / 0.40, 0.50 | 2.20 / 0.40, 0.51 | 12.91 / 1.53, 0.86 | 12.51 / 1.49, 0.89 |
+| `libm` | 2.76 / 0.42, 0.59 | 2.73 / 0.42, 0.58 | 9.66 / 1.41, 0.88 | 9.46 / 1.37, 0.87 |
+| Hash table | 2.09 / 0.79, 0.86 | 2.58 / 0.83, 0.87 | 4.47 / 1.11, 0.75 | 4.92 / 1.18, 0.77 |
+| Bytecode | 4.62 / 0.54, 0.59 | 4.57 / 0.56, 0.62 | 9.92 / 1.16, 0.67 | 10.59 / 1.21, 0.69 |
+| Copies | 2.68 / 0.61, 0.61 | 2.95 / 0.65, 0.57 | 6.19 / 1.06, 0.47 | 6.46 / 1.03, 0.42 |
+| Matrix | 1.29 / 0.14, 0.31 | 1.30 / 0.14, 0.32 | 4.48 / 0.46, 0.45 | 4.49 / 0.47, 0.34 |
+| Pixels | 1.47 / 0.18, 0.21 | 1.47 / 0.18, 0.19 | 5.99 / 0.84, 0.27 | 5.99 / 0.85, 0.24 |
+
+The tree and the bytecode interpreter have up to 8% more or fewer instructions from run to run on an x86-64 host, because the runtime selects their scattered accesses while they run.
+
+The tests in `crates/isa/arm/src/aarch32/jit/tests/` compare random programs with the interpreter: `copies.rs` for the copies in loops, `selects.rs` for rows of conditional instructions, `calls.rs` for functions that call each other and return in every way and for a function that calls itself in loops, and `deciding_loads.rs` for searches through objects. `crossings.rs` has accesses to two pages that are contiguous in the host, apart from each other or not both accessible. `scattered.rs` checks which accesses the runtime has compiled again. `flags.rs` mixes instructions that set flags with conditional branches, carries, `MRS` and accesses that fault, and `flag_neighbors.rs` also with all other kinds of instructions. `changing_memory.rs` exchanges pages, changes code and requests stops between the slices of a loop. `placement.rs` does so in loops inside of loops, with calls, exclusive pairs and accesses to a device. The unit tests of `budget.rs` follow 80,000 ways through random graphs with the number of instructions that the code has taken. The random programs end at every budget, and they run with some accesses that look into the table at once and others that compare their page, and with pages in arbitrary order in the host.
+
+## 27. The last page of each base register
+
+An access of an AArch64 guest compares its page with the last one that it found through the same base register (section 22). x86-64 and RV64 guests on AArch64 hosts now do so as well. The runtime keeps 32 entries in front of each inline TLB (`crates/smir/src/abi/recent_pages.rs`), each with a page and the distance to its host address. The place of an entry does not depend on the address, so an access needs neither the index of a TLB entry nor a wait for that entry. If the address is in another page, code out of line looks into the TLB, replaces the entry and counts the change. A page that is not in the TLB leads to the runtime as before, so every fault and every write to code is seen at the same access.
+
+- **Scattered accesses** change their page most of the time, and the detour costs more than it saves. The rule of section 22 finds them (`runtime/page_changes.rs`). For these two guests an access is scattered if fewer than 512 instructions retire for each change and it has at least one of 32 changes.
+- **Objects that change at every arrival.** A function such as `memcpy` gets other pointers from each call. The CPU notes the pages in the registers when it arrives at an address that is about to get a region (`runtime/arrivals.rs`). If a register has another page in one of eight arrivals, the accesses through it look into the TLB at once (`optimize/moving_objects.rs`), except in a loop behind the entry, which mostly stays in one page.
+- **Constant objects.** A register that a function loads with the address of a constant points at something else in the next function. For RV64 guests, these accesses share the entries of registers that seldom hold an address (`optimize/constant_objects.rs`).
+- **Invalidation.** Whoever removes a translation from the TLB removes it here, also if the TLB entry has another page by now.
+
+Host instructions and cycles relative to the build before (five rounds on an Apple M4 Max). The rows for RV64 also contain the weights of section 32 and a common check for the budget and the requests, as in section 19: a loop edge compares the retirement count with one limit, which is at most 16,384 instructions ahead.
+
+| | CRC | Sorting | Strings | Tree | n-body | `libm` | Hash table | Bytecode | Copies | Matrix | Pixels |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| x86-64, instructions | 1.00 | 0.97 | 1.00 | 0.92 | 0.94 | 0.92 | 1.00 | 0.89 | 0.98 | 0.97 | 1.00 |
+| x86-64, cycles | 1.00 | 0.93 | 1.01 | 1.00 | 0.92 | 0.88 | 1.01 | 0.77 | 0.94 | 0.97 | 0.98 |
+| RV64, instructions | 1.00 | 0.88 | 1.00 | 0.91 | 0.81 | 0.95 | 0.95 | 0.86 | 0.99 | 1.00 | 1.00 |
+| RV64, cycles | 1.00 | 0.92 | 1.02 | 0.97 | 0.75 | 0.98 | 1.00 | 0.84 | 0.97 | 1.01 | 1.01 |
+
+The fast loop of the RV64 string program has the same host code in both builds. Its time changes from run to run between two values, 0.30 ns and 0.39 ns for an iteration, for every alignment of the code, so its 2% are a property of the host. On x86-64 hosts, the comparison with a recent page gains nothing for RV64 guests, and is off.
+
+Cortex-M regions use the lowerers for AArch64 guests and compare with a recent page on both hosts. For a scattered access, fewer than 64 instructions retire for each change on an AArch64 host and fewer than 28 on an x86-64 host (`crates/isa/arm/src/cortex_m/jit/scattered.rs`). Regions with such an access are compiled again when they are reached the next time. Native code gives its report when it returns, which it does after 1,048,576 instructions at the latest. A histogram with 65,536 counters takes 0.76 of the instructions and 0.53 of the cycles with this rule on the AArch64 host, and 0.75 and 0.46 of them under Rosetta. The table has the instructions and cycles relative to the build before, of the programs in `crates/isa/arm/src/cortex_m/adapter/program_tests.rs` (seven rounds on the AArch64 host, nine under Rosetta). The second row also has one lookup for all registers of `PUSH`, `POP`, `LDM` and `STM` (section 13). The lowerer for x86-64 hosts had that before.
+
+| | Kernels | Recursive function | Exclusive accesses | Supervisor calls |
+|---|---|---|---|---|
+| Recent pages, AArch64 | 0.79 / 0.90 | 1.00 / 0.97 | 0.94 / 0.90 | 1.00 / 1.00 |
+| Recent pages and register lists, AArch64 | 0.79 / 0.89 | 0.77 / 0.76 | 0.94 / 0.90 | the same code |
+| Recent pages, x86-64 | 0.93 / 0.97 | 1.00 / 0.99 | 1.01 / 0.99 | 1.00 / 1.01 |
+
+## 28. Accesses that cross a page
+
+A lookup covers one page, so an access to two of them misses even if the TLB has both. A loop over vectors without alignment has one such access in each page that it walks. The callback saves all registers, and to read the floating-point status, the host waits for every operation in front of it. Together this costs as much as hundreds of hits. The code of a miss therefore looks for both pages before it calls the runtime, for AArch64 and x86-64 guests on both hosts:
+
+- **Pages with the same distance** to the host are in one piece there as well. The instruction of the fast path performs the access.
+- **Pages apart from each other.** A load takes the end of the first page and the start of the second one and puts them together. A store writes the largest aligned blocks up to the end of the first page and from the start of the second one. No byte outside of the access is written, and none twice, because another processor may store there in between. Each element that has to be a single access of the guest is aligned, and in one block.
+- **Rights.** Both entries are those that a hit would use, so a page with code, with a watchpoint or without the right leads to the runtime. The access has had no effect then.
+- **The end of the addresses.** Outside 64-bit mode, an x86 access behind 4 GiB - 1 continues at address 0. The runtime performs it, because 64-bit code of the same program can have given the TLB the page at 4 GiB.
+
+The code is in `page_crossings.rs` of the four lowerers, `lower/aarch64/split_vectors.rs` and `lower/x86_64/page_crossings.rs`. Relative to the build before, only these programs change (three to five rounds, the x86-64 host under Rosetta):
+
+| Guest | Host | Copies: instructions, cycles | Matrix | Pixels |
+|---|---|---|---|---|
+| AArch64 | AArch64 | 0.99, 0.97 | 0.65, 0.61 | 0.68, 0.62 |
+| x86-64 | AArch64 | 0.80, 0.85 | 1.00, 1.00 | 1.00, 1.00 |
+| AArch64 | x86-64 | 0.95, 1.00 | 0.90, 0.88 | 0.87, 0.80 |
+| x86-64 | x86-64 | 0.85, 0.79 | 1.00, 1.00 | 1.00, 1.00 |
+
+## 29. Narrow results and vector parts of x86-64 guests on AArch64 hosts
+
+- **Extension behind a narrow result.** An instruction with an 8-bit or 16-bit result keeps the other bits of its register, so the host inserts the result. Compilers often put a `MOVZX` or `MOVSX` of the same register behind it, which replaces those bits. The first instruction then writes 32 bits, and the extension is all that remains (`lower/aarch64/x86/narrow.rs`). The conditions: nothing observes the register between the two, and nobody reads a flag that depends on the width. The low bits of sums, differences and logical operations depend on the low bits of the operands only, and so do PF and AF. The loop of the bitwise CRC takes 0.92 of the instructions and 0.89 of the cycles.
+- **Comparison with zero.** `CMP r8, 0` leaves the value as its result, and neither CF nor OF can be set. So it has the flags of `TEST r8, r8` and takes one instruction instead of three. The strings take 0.87 of the instructions and 0.95 of the cycles, `strlen` 0.94.
+- **Replaced vector parts.** An instruction on an XMM or YMM register writes the upper parts of the register to the state. Code that computes in one register replaces them right away. A pass over the finished words of a region removes a store if straight code stores to the same word again and nothing in between can read it, branch or fault (`lower/aarch64/x86_simd/dead_stores.rs`). The programs of section 15 do not change. Kernels with AVX2 take 3% to 16% fewer cycles, for example `tolower` over a buffer 45.8 ns instead of 54.4 ns for 1 KiB.
+
+These patterns also occur in the ten hottest regions of each program, but an upper bound for the gain is below 1% of the host instructions, or the instructions are not on the way that limits the speed: AF of a result that is a constant (at most 0.5%), the sources of flags of a comparison that no one reads (1.3%) and the address of a table in front of the dispatch of the bytecode interpreter (2.8% of the instructions, no cycles). A constant that needs two instructions takes 1% to 6% of the host instructions. It has no input, so it delays nothing, and a register for it is not free.
+
+## 30. Guest registers that an x86-64 region keeps in memory on x86-64 hosts
+
+A region lends the host registers of guest registers that it does not name to its lookups ([memory helper mode](10-lowering-and-codegen.md#11-memory-helper-mode)). A region that names all of R8 to R15 has none to lend, and each access then keeps guest registers on the host stack, about nine instructions more. If the region names more than four of them, it now keeps those that it uses least in the state (`crates/smir/x86_64/src/lower/jit/host_operand/spared.rs`). `block_weights` (section 32) tells how often a block runs. A register stays in the host if an instruction with a fixed encoding names it.
+
+The lowerer has code for operands in the state, because RSP, RBP and R16 to R31 have no host register. The region is therefore lowered with register `n + 16` in place of register `n`, and its entries and exits move the values. This needs a guest without APX: then no program sees the words of R16 to R31. The regions change when a guest gets APX, and the state never leaves native code with a guest value there.
+
+Together with the links of section 31 for indirect calls, sorting takes 0.84 of the instructions and 0.76 of the cycles under Rosetta (seven rounds; 0.93 and 0.87 without those links). The other programs are within the noise.
+
+## 31. What stays in the host between two linked regions on x86-64 hosts
+
+Two regions with a [link](11-runtime-and-jit.md#5-x86-64-trampoline) exchange the guest registers in their host registers. Two more things stay now:
+
+- **MXCSR.** A region that computes with SSE or AVX loads the MXCSR of the guest and restores that of the host at its end. `LDMXCSR` and `STMXCSR` cost more than the rest of the transfer. A region that has loaded the guest value now jumps to an entry of the next one that expects it there (`X86ChainEntry::mxcsr_address`). If the next region does not use it, that address leads to a routine that restores the host value first. Every way out of native code, and every call of the runtime, still finds the MXCSR of the host. Linked regions of AArch64 guests do the same: the exceptions that are not in FPSR yet stay in MXCSR, and the next region adds them. Both regions have the same FPCR, because the jump table belongs to one.
+- **Frame of an indirect call.** `CALL` through a register or memory ends a region with a link, like a direct call. Before, it left through `rax_smir_chain`, which removes the frame and creates the next one.
+
+| x86-64 host, Rosetta | `libm`: instructions, cycles | Sorting |
+|---|---|---|
+| x86-64 guest | 0.77, 0.30 | see section 30 |
+| AArch64 guest | 0.91, 0.64 | 1.00, 1.00 |
+
+`libm` consists of small functions with a few floating-point instructions each. The other programs do not change.
+
+## 32. The loop through the entry of a region
+
+A lowerer gives host registers to the values that the program uses most often, and takes the number of loops around a block as its measure. If a region begins in the middle of a loop, this says little: the hottest regions of the RV64 sorting program start behind a call inside a loop of a merge sort. They contain other loops with the same depth, which seldom run at that time, and these took the registers. This is why sorting was slower for RV64 guests after the sixth series of changes.
+
+A region begins where the CPU has arrived often. So the loop through its entry is the one that runs now, and `optimize/entry_loop.rs` counts its blocks 64 times. With a factor of 8, inner loops that seldom run still took registers away, and more than 64 changed nothing. The lowerer for RV64 guests uses this weight on both hosts, and the choice of the spared registers of x86-64 guests (section 30).
+
+The sorting program takes 0.92 of the cycles for RV64 guests on an AArch64 host, together with section 27. The two lowerers for AArch64 guests do not use the weight. On an AArch64 host, sorting takes 0.98 of the instructions with it, but 1.01 of the cycles (13 rounds, quartiles 0.98 and 1.03), and on an x86-64 host 0.98 and 1.01 (seven rounds). No other program gained more than the variation between two runs.
+
+Three other ideas for the RV64 sorting program did not help:
+
+- Regions of at most 128, 256 or 1024 instructions: 1.49, 1.43 and 1.34 of the instructions and 1.41, 1.40 and 1.22 of the cycles.
+- A region that ends where another one starts, so that no code is compiled twice: 1.56 of the instructions and 1.39 of the cycles, because every transfer moves the registers.
+- Loops that enter their fast copy only after a few iterations: 1.14 of the instructions and 1.09 of the cycles.
+
+## 33. Idioms of C libraries
+
+The programs of section 15 have few loops of the kind that C libraries, codecs and hash functions consist of. A second set of about 60 kernels, built for each guest and for the host, shows how far native code is from the code that a compiler makes for the host. The table has the time relative to the native build for 1 KiB of data on an AArch64 host, where a range covers the guests:
+
+| Group | Ratio | Rest |
+|---|---|---|
+| CRC and hashes: table CRC, Adler-32, SHA-256, ChaCha, xxHash | 1.04 to 1.8 | the ratio of SHA-256 is that of guests without its instructions |
+| `memset`, `memcpy`, xor of two buffers | 1.3 to 2.7 | 15.8 for `memcpy` of RV64 without vectors |
+| `memcmp`, `strlen`, `memchr`, `strchr` | 15 to 26 | musl compares bytes, the host has vector code |
+| Base64, translation through a table, histogram, `tolower` | 0.9 to 1.7 | 4.2 for base64 with AVX2 |
+| Byte swap, population count, bit scan, bit tests | 1.1 to 6.5 | 8.4 for a byte swap of RV64 without Zbb |
+| Sums, sums of differences, dot products, maximum | 1.1 to 8 | the guest code has vectors of 16 bytes and more steps |
+| Multiplication, addition and division of large numbers | 1.0 to 2.3 | |
+| Words, variable-length integers, decimal numbers | 1.8 to 2.4 | indirect branches and wrong guesses of the host |
+
+The large ratios come from the code of the guest, which has no vectors where the host build has them. Its translation has the same steps. A recognizer for such loops would have to prove that the bytes behind the end of a string can be read, or that no fault lies within a loop, and would find only one version of each library. These things were searched in the hottest regions of all kernels:
+
+- **Found and changed**: the pins of small loops (section 14.2), several open runs and indexed addresses (section 13), the parts of vector registers (section 29) and the frames of tables (section 14.3).
+- **Found without a gain**: `SETcc` with an addition of the carry in the addition of large numbers, pairs of AES instructions that AArch64 could fuse, and constants of two halves. They take instructions, but the host has other work in that time.
+- **Not found**: horizontal sums, byte shuffles and multiply-add pairs that take more than the direct host form. `PSHUFB`, `PMADDUBSW`, `PMADDWD`, `PSADBW`, `PCLMULQDQ`, `CRC32` and the AES instructions run without a call of the runtime.
+
+## 34. What was measured and is not used
+
+| Idea | Result |
+|---|---|
+| Copies of small functions in their callers | Calls take 1% to 5% of the guest instructions, in the tree, sorting, `libm` and the copies only. Regions of AArch64 and RV64 guests already contain their callees, so the copy would save a call and a return, which the host predicts. The tree and sorting call themselves or a comparison through a pointer. `BL` to the start of the own region of an x86-64 guest takes 6% to 8% fewer instructions in the tree and the same cycles. |
+| Calls and returns through the host for AArch64 guests on x86-64 hosts (section 25) | The tree takes 1.29 of the instructions and 1.00 of the cycles, sorting 1.00 and 1.00, bytecode 1.01 and 1.02 |
+| Calls and returns through the host for Cortex-M guests on AArch64 hosts (section 25) | Kernels 1.01 of the cycles, a recursive function 0.99, supervisor calls 1.05. The recursive function returns to one place only, so its return was a predictable jump before. |
+| Unrolled loops of SMIR regions | The fast copy of a loop has no check to remove except the count of iterations, one `SUB` and one branch. The host executes them beside the work. The A32 and T32 compiler gains from [rounds](#141-loops-of-a32-and-t32-regions), because its iterations also charge a budget. |
+| A lower bound for requests of other threads (section 19) | `rax-user` on a busy AArch64 host, medians of seven runs for each guest: a signal to a computing thread takes 27 to 95 us, and 38 to 131 us without native code. `munmap` beside a computing thread takes 9 to 39 us (five runs). 16,384 instructions take about 3 us, so almost all of this time passes outside of native code. |
+| Expected host addresses for RV64 guests on x86-64 hosts (section 22) | 2% more cycles in the tree, so they stay off |
+
+## 35. The programs after sections 27 to 33
+
+The measurement of section 15 again: host instructions and cycles for one guest instruction (Apple M4 Max with other work on it, five to seven rounds on the AArch64 host and three to five under Rosetta). The cycles vary by about 2% between two such measurements, and by up to 5% for sorting and the bytecode interpreter. The builds also contain other work of that time.
+
+| AArch64 host | x86-64 guest | AArch64 guest | RV64 guest |
+|---|---|---|---|
+| CRC | 1.47 / 1.33 | 1.39 / 0.94 | 1.34 / 0.95 |
+| Sorting | 4.99 / 0.79 | 3.68 / 0.60 | 3.86 / 0.62 |
+| Strings | 2.08 / 0.35 | 2.45 / 0.35 | 2.29 / 0.34 |
+| Tree | 5.17 / 1.16 | 4.53 / 1.09 | 3.89 / 0.78 |
+| n-body | 2.08 / 0.30 | 2.09 / 0.34 | 3.64 / 0.47 |
+| `libm` | 3.73 / 0.59 | 2.74 / 0.40 | 2.65 / 0.38 |
+| Hash table | 2.30 / 1.09 | 2.61 / 1.46 | 2.67 / 1.27 |
+| Bytecode | 6.05 / 0.71 | 6.42 / 0.75 | 3.54 / 0.39 |
+| Copies | 3.70 / 0.71 | 4.63 / 0.90 | 1.91 / 0.31 |
+| Matrix | 1.79 / 0.21 | 1.83 / 0.25 | 2.80 / 0.31 |
+| Pixels | 1.24 / 0.21 | 1.40 / 0.18 | 1.50 / 0.18 |
+
+| x86-64 host, Rosetta | x86-64 guest | AArch64 guest | RV64 guest |
+|---|---|---|---|
+| CRC | 3.46 / 1.91 | 4.41 / 1.30 | 1.68 / 0.97 |
+| Sorting | 14.14 / 2.43 | 8.20 / 1.34 | 6.49 / 1.05 |
+| Strings | 4.41 / 0.50 | 4.52 / 0.78 | 2.68 / 0.38 |
+| Tree | 8.49 / 1.75 | 6.74 / 1.54 | 6.22 / 1.02 |
+| n-body | 3.03 / 0.39 | 13.01 / 1.45 | 9.14 / 1.15 |
+| `libm` | 8.88 / 1.66 | 10.63 / 2.81 | 6.70 / 0.88 |
+| Hash table | 4.20 / 1.35 | 6.54 / 2.14 | 3.35 / 1.48 |
+| Bytecode | 18.33 / 2.95 | 10.75 / 1.31 | 5.62 / 0.65 |
+| Copies | 8.99 / 1.38 | 9.36 / 1.90 | 3.25 / 0.60 |
+| Matrix | 3.13 / 0.33 | 23.62 / 2.85 | 5.85 / 0.65 |
+| Pixels | 2.23 / 0.26 | 8.68 / 0.89 | 1.80 / 0.21 |
+
+Cycles relative to the build in front of these changes, which ran in the same rounds:
+
+| Guest | Host | CRC | Sorting | Strings | Tree | n-body | `libm` | Hash table | Bytecode | Copies | Matrix | Pixels |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| x86-64 | AArch64 | 0.89 | 0.88 | 0.97 | 0.93 | 0.87 | 0.91 | 0.92 | 0.76 | 0.72 | 0.79 | 0.99 |
+| AArch64 | AArch64 | 1.00 | 0.99 | 1.00 | 0.97 | 0.95 | 0.92 | 0.98 | 1.02 | 0.93 | 0.53 | 0.60 |
+| RV64 | AArch64 | 1.00 | 0.91 | 0.81 | 0.95 | 0.79 | 0.98 | 1.00 | 0.83 | 0.93 | 0.97 | 0.95 |
+| x86-64 | x86-64 | 1.00 | 0.77 | 1.00 | 0.83 | 0.99 | 0.30 | 0.85 | 0.99 | 0.77 | 0.97 | 1.00 |
+| AArch64 | x86-64 | 0.99 | 0.98 | 0.98 | 0.98 | 0.95 | 0.62 | 0.96 | 0.99 | 0.92 | 0.83 | 0.78 |
+| RV64 | x86-64 | 1.00 | 0.93 | 0.60 | 0.76 | 0.44 | 1.00 | 0.98 | 0.90 | 0.93 | 0.94 | 0.95 |
+
+Section 26 has the numbers for 32-bit Arm guests, and section 36 those for AArch64 guests on the x86-64 host after a later change. The rows for AArch64 guests, and the CRC and `libm` for RV64 guests on the x86-64 host (nine rounds), have the medians of the ratios of each round. `libm` for RV64 guests executes 1.02 of the instructions there. The bytecode interpreter for AArch64 guests was between 0.99 and 1.02 in four measurements, and executes 0.997 of the instructions.
+
+## 36. NZCV of AArch64 guests on x86-64 hosts
+
+An instruction that sets NZCV leaves it in RFLAGS, where conditions read it, with the inverted carry of a subtraction as part of the condition. The next lookup or sum changes RFLAGS. Whatever leaves the region afterwards publishes NZCV, so each access that may fault and each loop edge with a budget needed it in memory: `LAHF`, `SETO` and a store for almost every comparison, although hardly any of these exits is ever taken. `lower/cross/arm/aarch64/x86_64/flag_plan.rs` leaves these stores out of linked regions in four steps:
+
+- **Repeated comparisons** (`flag_sources.rs`). As long as the registers that an instruction compared have their values, the code of an exit compares them again, out of line. A register that a constant has been added to counts as well: the exit compares it with the distance taken back. A condition behind a lookup compares again in front of its branch. The analysis follows the comparison through the blocks. Where the operands are lost before an exit, the flags are stored right behind the comparison, as before. So they are if the CPU executes an instruction, because that reads and writes the state.
+- **Markers.** The flags at the head of a loop come from the comparison in front of it in the first iteration, and from the one at its end in the others. Each edge then stores a number for its comparison, one `MOV`, in the word of NZCV. An exit finds the number and repeats the comparison that belongs to it, or finds NZCV. A head has up to three numbers, and none if its code tests NZCV.
+- **Conditional comparisons** (`conditional_compare.rs`). `CCMP` and `CCMN` are comparisons behind a condition on the earlier NZCV, and an exit repeats both, up to three in a row. In front of a conditional branch, the jump around the comparison leads to the target that its constant NZCV selects.
+- **Copies of loops.** The guard of a page loop (section 14) has no code for NZCV. Edges to it store what the slow copy needs, and only on the way to the next page.
+
+Host instructions and cycles for one guest instruction under Rosetta, before and after (five rounds on an Apple M4 Max with other work on it):
+
+| | Before | After | Instructions | Cycles |
+|---|---|---|---|---|
+| CRC | 4.41 / 1.30 | 2.29 / 1.32 | 0.52 | 1.01 |
+| Sorting | 8.20 / 1.34 | 7.29 / 1.22 | 0.89 | 0.91 |
+| Strings | 4.52 / 0.78 | 3.17 / 0.41 | 0.70 | 0.53 |
+| Tree | 6.74 / 1.51 | 6.74 / 1.51 | 1.00 | 1.00 |
+| n-body | 13.01 / 1.46 | 12.42 / 1.33 | 0.95 | 0.91 |
+| `libm` | 10.66 / 2.82 | 10.58 / 2.76 | 0.99 | 0.98 |
+| Hash table | 6.55 / 2.16 | 4.84 / 1.67 | 0.74 | 0.78 |
+| Bytecode | 10.74 / 1.32 | 10.84 / 1.31 | 1.01 | 0.99 |
+| Copies | 9.29 / 1.87 | 7.17 / 1.12 | 0.77 | 0.60 |
+| Matrix | 23.62 / 2.84 | 23.20 / 2.73 | 0.98 | 0.96 |
+| Pixels | 8.67 / 0.89 | 7.85 / 0.89 | 0.91 | 1.00 |
+
+The loop of the CRC waits for a chain of loads from its table, so fewer instructions do not make it faster. Its cycles were between 1.010 and 1.013 in three measurements. Up to 13 bytes of padding in front of the loop gave between 1.013 and 1.024, and `NOP`s in it changed nothing. The gain of the hash table comes from the markers and the conditional comparisons; it takes 0.96 of the cycles without them. Three further steps together gained less than 1% and are not in the code: a comparison that waits until the end of its block, accesses of a fast copy that leave RFLAGS alone, and a test for equality that adds the distance to the constant.
+
+`condition_flags.rs` in `crates/isa/arm/src/aarch64/jit/tests/regions/` compares random programs with the interpreter, whose registers change between comparison and exit, and loops that fault in each of their iterations. The unit tests of `flag_plan.rs` check where the analysis keeps NZCV.

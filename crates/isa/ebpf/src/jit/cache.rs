@@ -9,7 +9,8 @@ use rax_smir::ir::types::SourceArch;
 use rax_smir::lift::LiftContext;
 use rax_smir::lift::ebpf::EbpfLifter;
 use rax_smir::lower::cross::ebpf::{
-    EbpfFrameWindow, EbpfLowerOptions, EbpfMemoryModel, EbpfSite, lower_for_host,
+    EbpfFrameWindow, EbpfLowerOptions, EbpfMemoryModel, EbpfSite, host_has_large_system_extensions,
+    lower_for_host,
 };
 use rax_smir::runtime::executable_memory::ExecutableMemory;
 
@@ -244,7 +245,7 @@ impl CodeCache {
         Self {
             cold: warm_up,
             warm_up,
-            large_system_extensions: has_large_system_extensions(),
+            large_system_extensions: host_has_large_system_extensions(),
             ..Self::default()
         }
     }
@@ -463,14 +464,4 @@ fn merge_ranges(ranges: &mut Vec<(u64, u64)>) {
         }
         joins
     });
-}
-
-#[cfg(target_arch = "aarch64")]
-fn has_large_system_extensions() -> bool {
-    std::arch::is_aarch64_feature_detected!("lse")
-}
-
-#[cfg(not(target_arch = "aarch64"))]
-fn has_large_system_extensions() -> bool {
-    false
 }

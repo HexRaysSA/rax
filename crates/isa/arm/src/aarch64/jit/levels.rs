@@ -40,7 +40,7 @@ const ERETAA: u32 = 0xd69f_0bff;
 const ERETAB: u32 = 0xd69f_0fff;
 
 /// Whether `word` is `SVC`, for every immediate.
-fn is_supervisor_call(word: u32) -> bool {
+pub(super) fn is_supervisor_call(word: u32) -> bool {
     word & 0xffe0_001f == 0xd400_0001
 }
 
@@ -50,6 +50,11 @@ pub(super) fn is_call(word: u32) -> bool {
         word & 0xffe0_001f,
         0xd400_0001 | 0xd400_0002 | 0xd400_0003 | 0xd420_0000
     )
+}
+
+/// Whether `word` is `BRK`, for every immediate. Its exception saves PSTATE.BTYPE.
+pub(super) fn is_breakpoint(word: u32) -> bool {
+    word & 0xffe0_001f == 0xd420_0000
 }
 
 /// Whether `word` takes an exception or returns from one, which can change the
@@ -376,9 +381,10 @@ impl AArch64Cpu {
     }
 
     /// Forget that the level has changed, at the end of a burst that has not
-    /// `changed` it. The next one then does not prepare for changes.
+    /// `changed` it. The next one then does not prepare for changes. A return to
+    /// AArch32 state is always for the runtime, and so is probably the next one.
     pub(super) fn jit_end_levels(&mut self, changed: bool) {
-        self.jit.levels.is_wanted = changed;
+        self.jit.levels.is_wanted = changed && self.aarch32.is_none();
     }
 
     /// Note a change of the exception level that the runtime makes for a region.
@@ -406,7 +412,9 @@ impl AArch64Cpu {
     pub(super) fn jit_open_levels(&mut self) {
         let opens = self.jit.levels.is_wanted && self.changes_levels_natively();
         self.jit.levels.is_closed = !(opens && self.provide_level_tables());
-        if self.config.features.contains(ArmFeatures::SME) {
+        // That was also for both modes of the current level, unless EL1 uses `SP_EL0`.
+        let has_modes = opens && self.sp_sel == (self.current_el == 1);
+        if self.config.features.contains(ArmFeatures::SME) && !has_modes {
             self.jit_provide_mode_links(true);
         }
     }

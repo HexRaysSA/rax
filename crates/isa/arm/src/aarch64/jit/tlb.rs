@@ -28,7 +28,8 @@
 //!   faults.
 //! - Pages with a Device memory type are never populated, even when RAM backs
 //!   them: a misaligned access to them faults, which the inline path does not
-//!   check.
+//!   check. The callbacks and the interpreter find their physical addresses in
+//!   [`DevicePages`].
 //! - Write-TLB entries are never populated for physical pages in
 //!   `jit.code_pages`. `jit_register_code_page` adds a page and at once drops
 //!   every write-TLB entry, because any virtual page may map to it, so stores to
@@ -40,6 +41,11 @@
 //!   Those pages have a table of their own instead, which native code does not
 //!   read: the helpers and the interpreter take the physical address from it and
 //!   store through the shared memory.
+//! - On x86-64 hosts, the table for stores also has the pages with open granules
+//!   ([`A64OpenPage`]). Only exclusive accesses of native code find them, whose
+//!   stores need no report. They leave the table together with its other entries,
+//!   because everything else that forbids stores through a pointer concerns them
+//!   as well.
 //! - The threads of a process have CPUs without such a cluster. Their memory
 //!   decides which pages have a write-TLB entry, and takes the entries back
 //!   before another thread reserves one of them. See
@@ -47,7 +53,8 @@
 //! - The interpreter uses the TLBs only during `step_system_accelerated`. In
 //!   single steps, with `RAX_NO_JIT` and in user mode it translates every
 //!   access. A user address space changes without telling the CPU, which drops
-//!   the entries only when it next enters native code.
+//!   the entries only when it next enters native code. The callbacks of that code
+//!   use them as it does.
 //! - `SCTLR`, `TCR` and `MAIR` writes, changes of the translation regime, `TLBI`
 //!   operations for everything and `clear_jit_cache` drop every entry. The other
 //!   `TLBI` operations drop what they name. A write of `TTBR0` or the ASID
@@ -57,11 +64,16 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::address_spaces::Half;
+use super::device_pages::DevicePages;
+use super::interpreted::LeftAccess;
 use super::*;
 use crate::aarch64::memory::mmu::MemoryType;
 use rax_core::sync::kick_bits;
-use rax_memory::atomic_ram::{atomic_load_le_ptr, atomic_store_le_ptr};
+use rax_memory::atomic_ram::{
+    atomic_load_le_ptr, atomic_store_le_ptr, load_quadword, store_quadword,
+};
 use rax_model_arm::aarch64::control::sctlr;
+use rax_smir::abi::aarch64::open_pages::A64OpenPage;
 use rax_smir::abi::aarch64::recent_pages::A64FastTlbTable;
 use rax_smir::abi::aarch64::tagged_pages::{A64_TAG_GRANULE, A64TaggedPage};
 use rax_smir::abi::aarch64::{A64FastTlbEntry, Aarch64GuestRegs};
@@ -134,6 +146,11 @@ impl Table {
         self.native.insert_tagged(page);
     }
 
+    fn insert_open(&mut self, page: A64OpenPage) {
+        self.note_inserted(page.page);
+        self.native.insert_open(page);
+    }
+
     fn note_inserted(&mut self, va_page: u64) {
         debug_assert_eq!(va_page & 0xfff, 0);
         if self.inserted.len() <= FEW_PAGES && !self.inserted.contains(&va_page) {
@@ -198,6 +215,7 @@ pub(super) struct LevelTlb {
     /// Physical addresses of pages whose stores have to reach the memory system.
     /// Native code does not use this table, but its callbacks do.
     observed: Table,
+    devices: DevicePages,
     fetch: Table,
     /// Whether an entry of the [`Half`] was inserted since all were dropped.
     used: [bool; 2],
@@ -209,6 +227,7 @@ impl LevelTlb {
             read: Table::new(),
             write: Table::new(),
             observed: Table::new(),
+            devices: DevicePages::EMPTY,
             fetch: Table::new(),
             used: [false; 2],
         }
@@ -230,6 +249,7 @@ impl LevelTlb {
         for table in self.tables() {
             table.clear();
         }
+        self.devices.clear();
         self.used = [false; 2];
     }
 
@@ -241,6 +261,7 @@ impl LevelTlb {
         for table in self.tables() {
             table.retain(|page| Half::of(page) != half);
         }
+        self.devices.retain(|page| Half::of(page) != half);
         self.used[half as usize] = false;
     }
 
@@ -264,6 +285,11 @@ impl LevelTlb {
             } else {
                 table.retain(|page| !(first..=last).contains(&page));
             }
+        }
+        if first == last {
+            self.devices.remove(first);
+        } else {
+            self.devices.retain(|page| !(first..=last).contains(&page));
         }
     }
 }
@@ -310,6 +336,24 @@ impl A64FastTlb {
     /// Whether native code at `el` can store to the `bytes` bytes at `va` itself.
     pub(super) fn has_native_store(&self, el: u8, va: u64, bytes: usize) -> bool {
         self.level(el).write.checked_address(va, bytes).is_some()
+    }
+
+    /// Whether the TLB of `el` has an entry for the first byte of `access`. The access
+    /// may still need another tag, a second page or a different alignment.
+    pub(super) fn has_page_of(&self, el: u8, access: LeftAccess) -> bool {
+        let level = self.level(el);
+        let table = if access.is_write {
+            &level.write
+        } else {
+            &level.read
+        };
+        let has_tagged = table.native.tagged_page(access.address).is_some();
+        has_tagged || table.address(access.address, 1).is_some()
+    }
+
+    /// Let native code at `el` make exclusive accesses to the open granules of `page`.
+    pub(super) fn insert_open_page(&mut self, el: u8, page: A64OpenPage) {
+        self.level_mut(el, page.page).write.insert_open(page);
     }
 
     /// Drop the entries of the current address space. This and the following
@@ -374,10 +418,22 @@ impl A64FastTlb {
         self.level(el).read.address(va, 1)
     }
 
+    /// Whether native code at `el` has an entry for the open granules in the page of `va`.
+    #[cfg(test)]
+    pub(crate) fn has_open_page(&self, el: u8, va: u64) -> bool {
+        self.level(el).write.native.open_page(va).is_some()
+    }
+
     /// Host address of the byte at `va` for writes at `el`.
     #[cfg(test)]
     pub(crate) fn lookup_write(&self, el: u8, va: u64) -> Option<u64> {
         self.level(el).write.address(va, 1)
+    }
+
+    /// Physical address of the byte at `va` in a known Device page of `el`.
+    #[cfg(test)]
+    pub(crate) fn lookup_device(&self, el: u8, va: u64, write: bool) -> Option<u64> {
+        self.level(el).devices.address(va, 1, write)
     }
 
     /// Physical address of the byte at `va` for observed writes at `el`.
@@ -393,6 +449,8 @@ pub(crate) struct MissedPages {
     read: AtomicU64,
     write: AtomicU64,
     fetch: AtomicU64,
+    /// The last access to a known Device page, for the statistics.
+    device: AtomicU64,
 }
 
 impl Default for MissedPages {
@@ -401,7 +459,30 @@ impl Default for MissedPages {
             read: AtomicU64::new(NO_MISS),
             write: AtomicU64::new(NO_MISS),
             fetch: AtomicU64::new(NO_MISS),
+            device: AtomicU64::new(NO_MISS),
         }
+    }
+}
+
+impl MissedPages {
+    pub(super) fn forget_data(&self) {
+        for slot in [&self.read, &self.write, &self.device] {
+            slot.store(NO_MISS, Ordering::Relaxed);
+        }
+    }
+
+    /// The address of the last data access that missed, and whether it was a store.
+    /// The store counts if an instruction had both.
+    pub(super) fn data(&self) -> Option<(u64, bool)> {
+        [(&self.write, true), (&self.read, false)]
+            .into_iter()
+            .map(|(slot, is_write)| (slot.load(Ordering::Relaxed), is_write))
+            .find(|&(address, _)| address != NO_MISS)
+    }
+
+    /// Whether an access found its page among the Device pages.
+    pub(super) fn has_device(&self) -> bool {
+        self.device.load(Ordering::Relaxed) != NO_MISS
     }
 }
 
@@ -521,13 +602,8 @@ impl AArch64Cpu {
     /// Physical address of `va_page` for a data access, or `None` if the
     /// translation faults or gives the page a Device memory type.
     pub(super) fn jit_translate_normal_page(&self, va_page: u64, write: bool) -> Option<u64> {
-        self.translate_normal_page_at(self.current_el, va_page, write)
-    }
-
-    /// As [`Self::jit_translate_normal_page`], with the permissions of `el`.
-    fn translate_normal_page_at(&self, el: u8, va_page: u64, write: bool) -> Option<u64> {
         let (mapping, size) = self
-            .translate_address_span(va_page, write, false, el > 0)
+            .translate_address_span(va_page, write, false, self.current_el > 0)
             .ok()?;
         if matches!(mapping.attributes.mem_type, MemoryType::Device(_)) {
             return None;
@@ -549,7 +625,8 @@ impl AArch64Cpu {
     /// translating the address again for each check. The verifier keeps the TLB
     /// empty so that every store reaches its undo log.
     pub(super) fn jit_cache_missed_pages(&mut self, va: u64, length: usize, write: bool) {
-        if self.jit.verify_mem_undo.is_some() {
+        self.jit_count(|stats| stats.access_calls += 1);
+        if self.jit.verify_mem_undo.is_some() || self.device_address(va, length, write).is_some() {
             return;
         }
         self.populate_jit_fast_tlb(va, write);
@@ -575,6 +652,37 @@ impl AArch64Cpu {
         }
     }
 
+    /// Provide the page of an access that native code has `left` to the CPU. Returns
+    /// whether the TLB has the page now and did not before, so that native code can try
+    /// the access again. If the page was there, native code left the access for another
+    /// reason, for which it would do so again. An access to two pages needs both, and is
+    /// not tried again.
+    pub(super) fn jit_provide_left_page(&mut self, left: LeftAccess, unprivileged: bool) -> bool {
+        let LeftAccess {
+            address, is_write, ..
+        } = left;
+        let last = address.wrapping_add(left.bytes.saturating_sub(1));
+        if self.jit.verify_mem_undo.is_some() || (address ^ last) >> 12 != 0 {
+            return false;
+        }
+        let level = if unprivileged {
+            self.unprivileged_tlb_level()
+        } else {
+            Some(self.current_el)
+        };
+        let Some(el) = level else {
+            return false;
+        };
+        if self.jit.fast_tlb.has_page_of(el, left) {
+            return false;
+        }
+        self.jit_cache_page(address, is_write, unprivileged);
+        if is_write && self.jit_note_missed_store(address) {
+            self.jit_cache_page(address, is_write, unprivileged);
+        }
+        self.jit.fast_tlb.has_page_of(el, left)
+    }
+
     /// Add the page of `va` to the TLB of `el`, whose translation regime is the
     /// current one. The caller has established [`Self::tlb_covers_data`].
     fn tlb_insert_data(&mut self, el: u8, va: u64, write: bool) {
@@ -590,6 +698,7 @@ impl AArch64Cpu {
         let table = if write { &level.write } else { &level.read };
         if table.is_complete(va, is_canonical, has_tags)
             || write && level.observed.address(va, 1).is_some()
+            || level.devices.address(va, 1, write).is_some()
         {
             return;
         }
@@ -599,15 +708,24 @@ impl AArch64Cpu {
         // 4 KiB plain-RAM host pointer for that page.
         // The address of the access may still have to be reported with its tag.
         let tag = self.tbi_tag.load(Ordering::Relaxed);
-        let translation = self.translate_normal_page_at(el, va_page, write);
+        let translation = self.translate_address_span(va_page, write, false, el > 0);
         self.tbi_tag.store(tag, Ordering::Relaxed);
-        let Some(pa_page) = translation else {
+        let Ok((mapping, size)) = translation else {
             return;
         };
+        self.jit.note_mapping(va_page, &mapping, size);
+        let pa_page = mapping.pa;
         if pa_page & 0xFFF != 0 {
             return;
         }
-        if write && self.jit.code_pages.contains(&pa_page) {
+        if matches!(mapping.attributes.mem_type, MemoryType::Device(_)) {
+            if is_canonical {
+                let level = self.jit.fast_tlb.level_mut(el, va_page);
+                level.devices.insert(va_page, pa_page, write);
+            }
+            return;
+        }
+        if write && self.jit_has_code_of(pa_page) {
             return;
         }
         let observed = write && self.observes_stores(pa_page);
@@ -694,8 +812,9 @@ impl AArch64Cpu {
 
     #[cold]
     fn tlb_insert_missed(&mut self, read: u64, write: u64, fetch: u64) {
+        // A process in AArch32 state has the translation regime of EL0.
         if !self.may_use_caches()
-            || self.aarch32.is_some()
+            || self.aarch32.is_some() && self.current_el != 0
             || self.execution.disabled
             || super::verify::jit_verify_enabled()
         {
@@ -739,12 +858,38 @@ impl AArch64Cpu {
         None
     }
 
+    /// The halfword of a T32 instruction at `pc`, as [`Self::tlb_fetch`].
+    pub(in crate::aarch64) fn tlb_fetch_halfword(&self, pc: u64) -> Option<u16> {
+        if !self.jit.interpreter_uses_tlb {
+            return None;
+        }
+        let level = self.jit.fast_tlb.level(self.current_el);
+        if pc & 1 == 0
+            && let Some(host) = level.fetch.address(pc, 2)
+        {
+            // SAFETY: as in `tlb_fetch`.
+            let halfword = unsafe { atomic_load_le_ptr(host as *const u8, 2, Ordering::Relaxed) };
+            return Some(halfword as u16);
+        }
+        self.jit.missed_pages.fetch.store(pc, Ordering::Relaxed);
+        None
+    }
+
+    /// Whether the interpreter and the callbacks may use the TLBs for data now. The
+    /// callbacks of a process only may while its native code uses them itself.
+    #[inline]
+    fn tlb_is_current(&self) -> bool {
+        let jit = &self.jit;
+        jit.interpreter_uses_tlb
+            || jit.multi_block_active && jit.multi_block_user_mode && jit.fast_tlb.armed
+    }
+
     /// Whether an interpreted data access that is `privileged` or not may use the
     /// TLBs of the current exception level. Unprivileged accesses of the kernel
     /// have other permissions.
     #[inline]
     pub(in crate::aarch64) fn tlb_serves_access(&self, privileged: bool) -> bool {
-        self.jit.interpreter_uses_tlb && privileged == (self.current_el > 0)
+        self.tlb_is_current() && privileged == (self.current_el > 0)
     }
 
     /// Read `width` bytes at `va` if a data access with the permissions of the
@@ -777,23 +922,80 @@ impl AArch64Cpu {
         true
     }
 
+    /// Both halves of the 16 bytes at `va`, a multiple of 16, as one access under
+    /// the conditions of [`Self::tlb_read`].
+    #[inline]
+    pub(in crate::aarch64) fn tlb_read_quadword(&self, va: u64) -> Option<(u64, u64)> {
+        let level = self.jit.fast_tlb.level(self.current_el);
+        let host = level.read.address(va, 16)?;
+        // SAFETY: as in `tlb_fetch`. The entry is for a whole page, so the host
+        // address is as aligned as `va`.
+        Some(unsafe { load_quadword(host as *const u8) })
+    }
+
+    /// Write both halves of the 16 bytes at `va`, a multiple of 16, as one access
+    /// under the conditions of [`Self::tlb_write`]. Returns whether it did.
+    #[inline]
+    pub(in crate::aarch64) fn tlb_write_quadword(&mut self, va: u64, value: (u64, u64)) -> bool {
+        let level = self.jit.fast_tlb.level(self.current_el);
+        let Some(host) = level.write.address(va, 16) else {
+            let block = u128::from(value.0) | u128::from(value.1) << 64;
+            return self.observed_address(va, 16).is_some_and(|address| {
+                self.memory.has_single_quadword(address)
+                    && self.memory.write(address, &block.to_le_bytes()).is_ok()
+            });
+        };
+        // SAFETY: as in `tlb_read_quadword`. The entry permits writes, and its
+        // page holds no compiled code.
+        unsafe { store_quadword(host as *mut u8, value) };
+        true
+    }
+
     /// Physical address of the `width` bytes at `va` if stores to them have to
     /// reach the memory system, succeed at the current exception level and do not
     /// change compiled code. `None` if that is not known without a translation.
     #[inline]
     pub(super) fn observed_address(&self, va: u64, width: usize) -> Option<u64> {
-        if !self.jit.interpreter_uses_tlb {
+        if !self.tlb_is_current() {
             return None;
         }
         let level = self.jit.fast_tlb.level(self.current_el);
         level.observed.address(va, width)
     }
 
+    /// Physical address of the `width` bytes at `va` if a data access to them passes the
+    /// translation at the current exception level and gets a Device memory type from it.
+    /// `None` if that is not known without a translation.
+    #[inline]
+    pub(super) fn device_address(&self, va: u64, width: usize, write: bool) -> Option<u64> {
+        if !self.tlb_is_current() {
+            return None;
+        }
+        let level = self.jit.fast_tlb.level(self.current_el);
+        level.devices.address(va, width, write)
+    }
+
+    /// [`Self::device_address`] for an access that the interpreter makes instead of a
+    /// translation.
+    #[inline]
+    pub(in crate::aarch64) fn tlb_device_address(
+        &self,
+        va: u64,
+        width: usize,
+        write: bool,
+    ) -> Option<u64> {
+        let physical = self.device_address(va, width, write)?;
+        // As the translation does: a fault reports the whole address, which has no tag.
+        self.tbi_tag.store(0, Ordering::Relaxed);
+        self.jit.missed_pages.device.store(va, Ordering::Relaxed);
+        Some(physical)
+    }
+
     /// Whether a TLB shows that a data access to the `width` bytes at `va`
     /// succeeds and only reaches RAM without compiled code.
     #[inline]
     pub(super) fn tlb_admits_access(&self, va: u64, width: usize, write: bool) -> bool {
-        if !self.jit.interpreter_uses_tlb {
+        if !self.tlb_is_current() {
             return false;
         }
         let level = self.jit.fast_tlb.level(self.current_el);
@@ -874,6 +1076,30 @@ mod tests {
         // Untagged EL0 VA still populates cleanly.
         cpu.populate_jit_fast_tlb(0x2008, false);
         assert!(cpu.jit.fast_tlb.lookup_read(0, 0x2000).is_some());
+    }
+
+    /// Only native code learns of the changes of an address space before it runs, and only
+    /// if it may use the entries.
+    #[test]
+    fn the_callbacks_of_a_process_use_the_entries_while_native_code_does() {
+        let mut cpu = AArch64Cpu::new(
+            AArch64Config::default(),
+            Box::new(FlatMemory::new(0, 0x10000)),
+        );
+        cpu.enter_el0();
+        cpu.set_jit_mem(true);
+        cpu.populate_jit_fast_tlb(0x2000, false);
+        for case in 0..8_u32 {
+            let [active, is_process, armed] = [1, 2, 4].map(|bit| case & bit != 0);
+            cpu.jit.multi_block_active = active;
+            cpu.jit.multi_block_user_mode = is_process;
+            cpu.jit.fast_tlb.armed = armed;
+            let expected = active && is_process && armed;
+            assert_eq!(cpu.tlb_serves_access(false), expected, "case {case}");
+            let admitted = cpu.tlb_admits_access(0x2008, 8, false);
+            assert_eq!(admitted, expected, "case {case}");
+            assert!(!cpu.tlb_serves_access(true), "case {case}: privileged");
+        }
     }
 
     /// The entry for a page whose top byte is ignored and whose tags are not compared.
@@ -987,13 +1213,21 @@ mod tests {
         for (name, drop, kept) in cases {
             let mut tlb = A64FastTlb::default();
             for (el, va) in [USER, KERNEL, IDENTITY] {
-                for table in tlb.level_mut(el, va).tables() {
+                let level = tlb.level_mut(el, va);
+                for table in level.tables() {
                     table.insert(va, 0x5000);
                     table.insert_tagged(unchecked_page(va));
+                }
+                for write in [false, true] {
+                    level.devices.insert(va, 0x5000, write);
                 }
             }
             drop(&mut tlb);
             for ((el, va), kept) in [USER, KERNEL, IDENTITY].into_iter().zip(kept) {
+                for write in [false, true] {
+                    let hit = tlb.lookup_device(el, va, write).is_some();
+                    assert_eq!(hit, kept, "{name}: EL{el} device {va:#x}");
+                }
                 for (index, table) in tlb.levels[usize::from(el)].tables().iter().enumerate() {
                     let hit = table.address(va, 8).is_some();
                     assert_eq!(hit, kept, "{name}: EL{el} table {index} {va:#x}");

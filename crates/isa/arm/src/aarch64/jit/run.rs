@@ -15,9 +15,10 @@ use super::compile::MultiBlockRegion;
 use super::exceptions::Refusal;
 use super::fallback::{
     rax_a64_clear_excl, rax_a64_exclusive_pair, rax_a64_load_excl, rax_a64_pair_load,
-    rax_a64_pair_store, rax_a64_store_excl,
+    rax_a64_pair_store, rax_a64_pass_on_monitor, rax_a64_store_excl,
 };
 use super::helper::rax_a64_instruction_helper;
+use super::interpreted::InterpretCause;
 use super::memory::{
     rax_a64_atomic_rmw, rax_a64_cas, rax_a64_cas_pair, rax_a64_mem_load, rax_a64_mem_store,
 };
@@ -131,6 +132,7 @@ impl AArch64Cpu {
         gr.store_excl_fn = rax_a64_store_excl as usize as u64;
         gr.exclusive_pair_fn = rax_a64_exclusive_pair as usize as u64;
         gr.clear_excl_fn = rax_a64_clear_excl as usize as u64;
+        gr.pass_on_monitor_fn = rax_a64_pass_on_monitor as usize as u64;
         gr.access_callout_fn = rax_a64_access_callout as usize as u64;
         gr.instruction_helper_fn = rax_a64_instruction_helper as usize as u64;
         gr.page_changes_left = CHANGES_PER_REPORT;
@@ -339,15 +341,18 @@ impl AArch64Cpu {
         max_insns: u64,
         user_mode: bool,
     ) -> JitBurstResult {
-        self.jit_run_burst(initial, max_insns, user_mode, Refusal::EndsBurst)
+        let mode = self.jit_mode_tag();
+        self.jit_run_burst(initial, mode, max_insns, user_mode, Refusal::EndsBurst)
     }
 
     /// Fast region chaining executor: runs up to `A64_JIT_MAX_CHAIN_HOPS`
     /// consecutive cached multi-block regions in one marshalled burst without
     /// re-marshalling `Aarch64GuestRegs` between `BL`/`BLR`/`BR`/`RET`/branches.
+    /// `mode` is that of the CPU, for which `initial` has been found.
     pub(super) fn jit_run_burst(
         &mut self,
         initial: Arc<MultiBlockRegion>,
+        mut mode: JitModeTag,
         max_insns: u64,
         user_mode: bool,
         refusal: Refusal,
@@ -369,9 +374,6 @@ impl AArch64Cpu {
         let mut fp_marshalled = initial.uses_fp;
         self.marshal_into_pooled(&mut gr, fp_marshalled);
         gr.ctx = (self as *mut AArch64Cpu) as u64;
-
-        let mut mode = self.jit_mode_tag();
-        let mut fp_ctrls = self.fp_access_controls();
 
         self.jit.multi_block_active = true;
         self.jit.multi_block_user_mode = user_mode;
@@ -438,7 +440,6 @@ impl AArch64Cpu {
                 has_changed_level |= level_changes != 0;
                 self.pc = gr.pc;
                 mode = self.jit_mode_tag();
-                fp_ctrls = self.fp_access_controls();
                 self.jit_count(|stats| stats.level_changes += level_changes);
             }
 
@@ -503,12 +504,12 @@ impl AArch64Cpu {
                 break;
             } else {
                 found = self.jit.multi_cache.get(&(gr.pc, mode)).cloned();
-                let changed = if found.is_none() && !user_mode {
+                let changed = if found.is_none() {
                     self.jit_change_level(&mut gr)
                 } else {
                     None
                 };
-                has_changed_level |= changed.is_some();
+                has_changed_level |= changed.is_some() && !user_mode;
                 changed
             };
             if let Some(continues) = interpreted {
@@ -521,7 +522,6 @@ impl AArch64Cpu {
                     break;
                 }
                 mode = self.jit_mode_tag();
-                fp_ctrls = self.fp_access_controls();
                 self.jit_provide_for_level(&mut gr);
                 levels_are_prepared = false;
                 if !self.jit_burst_may_reach(gr.pc) {
@@ -539,7 +539,7 @@ impl AArch64Cpu {
             }
             if remaining < next.max_slice_insns
                 || !self.jit_stack_allows(&next, gr.sp)
-                || !next.fp_access.permitted(fp_ctrls)
+                || !mode.permits(next.fp_access)
                 || !self.validate_multi_region_pages(&next, user_mode)
             {
                 break;
@@ -580,7 +580,15 @@ impl AArch64Cpu {
         budget: u64,
         sampled_jump: bool,
     ) -> Option<(u64, Option<Result<CpuExit, ArmError>>)> {
-        if budget <= 1 || !a64_jit_globally_enabled() || !self.jit_state_allows_entry() {
+        if !a64_jit_globally_enabled() {
+            return None;
+        }
+        if budget <= 1 || !self.jit_state_allows_entry() {
+            self.jit_count_cause(if budget <= 1 {
+                InterpretCause::Budget
+            } else {
+                InterpretCause::State
+            });
             return None;
         }
         self.jit_drain_smc();
@@ -593,12 +601,18 @@ impl AArch64Cpu {
             } else {
                 None
             }
-        })?;
-        if budget < region.max_slice_insns {
+        });
+        let Some(region) = region.filter(|region| budget >= region.max_slice_insns) else {
+            self.jit_count_refusal(mode, budget);
             return None;
-        }
+        };
         let res = self.with_direct_stores(|cpu| cpu.jit_run_fast_chain(region, budget, true));
+        if res.gave_up {
+            let pc = self.pc;
+            self.jit_count(|stats| stats.given_up = Some(pc));
+        }
         if res.attempts == 0 && res.fallback_exit.is_none() {
+            self.jit_count_refusal(mode, budget);
             return None;
         }
         // Without `Refusal::IsExecuted`, every attempt has retired.

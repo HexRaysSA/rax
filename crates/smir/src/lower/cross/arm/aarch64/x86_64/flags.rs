@@ -2,13 +2,16 @@
 //!
 //! An operation that sets NZCV leaves it in RFLAGS. The next operations test it
 //! there as long as they do not change RFLAGS themselves. The slot in the guest
-//! state is written before RFLAGS changes, and only if NZCV is still needed.
+//! state is written before RFLAGS changes, and only if NZCV is still needed and a
+//! repeated comparison cannot give it, see [`flag_plan`](super::flag_plan).
 
 use crate::ir::types::{Condition, DispSize, OpWidth, VReg};
 use crate::lower::LowerError;
 use crate::lower::regalloc::PhysReg;
 use crate::lower::x86_64::{BitTestRegOp, X86Cond};
 
+use super::flag_plan::{EdgeStore, KnownFlags};
+use super::flag_sources::FlagSource;
 use super::region::Fused;
 use super::{
     A64_NZCV_OFFSET, ACC, Aarch64X86_64Lowerer, B0, HI, NZCV_C, NZCV_N, NZCV_V, NZCV_Z, RHS, STATE,
@@ -62,7 +65,7 @@ impl HostCondition {
 
 /// The x86 condition for `cond` on flags of `form`. `None` means that no single
 /// instruction tests it.
-fn host_condition(cond: Condition, form: FlagForm) -> Option<HostCondition> {
+pub(super) fn host_condition(cond: Condition, form: FlagForm) -> Option<HostCondition> {
     use HostCondition::{Both, Either, One};
     use X86Cond as X;
     Some(match (form, cond) {
@@ -107,7 +110,7 @@ fn prefers_swapped(cond: Condition) -> bool {
 }
 
 /// Whether `cond` holds for the NZCV value `nzcv`, with N in bit 3.
-fn condition_holds(cond: Condition, nzcv: u8) -> bool {
+pub(super) fn condition_holds(cond: Condition, nzcv: u8) -> bool {
     let [v, c, z, n] = [0, 1, 2, 3].map(|bit| nzcv >> bit & 1 != 0);
     match cond {
         Condition::Eq => z,
@@ -163,10 +166,108 @@ impl Aarch64X86_64Lowerer {
         self.nzcv_needed_before(self.operation + 1)
     }
 
-    /// Whether NZCV as it is before `operation` is needed by it or later.
+    /// Whether the slot has to hold NZCV as it is before `operation`, for this
+    /// operation or a later one.
     pub(super) fn nzcv_needed_before(&self, operation: usize) -> bool {
-        self.block_plan()
-            .is_none_or(|plan| plan.needs_nzcv_before(operation))
+        let flags = self.region.flags.blocks.get(&self.block);
+        flags.is_none_or(|flags| flags.stored_before(operation))
+    }
+
+    /// What gives NZCV in front of the current operation if the slot may lack it.
+    fn known_flags(&self) -> Option<&KnownFlags> {
+        let flags = self.region.flags.blocks.get(&self.block)?;
+        flags.known_before(self.operation)
+    }
+
+    /// Whether RFLAGS can be given up before the terminator, which is the current
+    /// operation.
+    pub(super) fn ends_without_nzcv(&self) -> bool {
+        let flags = self.region.flags.blocks.get(&self.block);
+        flags.is_some_and(|flags| !flags.is_used_at_end())
+    }
+
+    /// Whether the slot may lack NZCV as it is before the current operation.
+    pub(super) fn lacks_stored_nzcv(&self) -> bool {
+        match self.host_nzcv {
+            Some(flags) => !flags.stored,
+            None => self.known_flags().is_some(),
+        }
+    }
+
+    /// Whether code that runs rarely can find NZCV at the current operation although
+    /// neither RFLAGS nor the slot has it.
+    pub(super) fn can_compare_again(&self) -> bool {
+        self.known_flags().is_some()
+    }
+
+    /// Repeat the comparison from before the current operation if neither RFLAGS nor the
+    /// slot has NZCV. Uses `ACC` and `RHS`.
+    fn restore_host_nzcv(&mut self) -> Result<(), LowerError> {
+        if self.host_nzcv.is_some() {
+            return Ok(());
+        }
+        let source = match self.known_flags() {
+            Some(KnownFlags::Comparison(source)) => source.clone(),
+            Some(KnownFlags::Marked(_)) => {
+                return Err(LowerError::Internal(
+                    "AArch64 operation tests NZCV that a marker stands for".into(),
+                ));
+            }
+            None => return Ok(()),
+        };
+        let form = self.emit_flag_source(&source)?;
+        self.set_host_nzcv(form);
+        Ok(())
+    }
+
+    /// Write NZCV to its slot unless it is there, also if RFLAGS has lost it. Changes
+    /// `ACC`, `RHS` and RFLAGS.
+    pub(super) fn complete_stored_nzcv(&mut self) -> Result<(), LowerError> {
+        if self.host_nzcv.is_none()
+            && let Some(KnownFlags::Marked(sources)) = self.known_flags()
+        {
+            let sources = sources.clone();
+            return self.emit_replace_marker(&sources);
+        }
+        self.restore_host_nzcv()?;
+        self.store_host_nzcv();
+        Ok(())
+    }
+
+    /// Replace the marker in the slot, if it has one, by NZCV from its comparison, which
+    /// is one of `sources`. Changes `ACC`, `RHS` and RFLAGS.
+    fn emit_replace_marker(&mut self, sources: &[FlagSource]) -> Result<(), LowerError> {
+        let mut ends = Vec::with_capacity(sources.len());
+        for (index, source) in sources.iter().enumerate() {
+            let other = self.emit_test_marker(index);
+            let form = self.emit_flag_source(source)?;
+            self.emit_store_host_flags(form);
+            ends.push(self.emit_jmp_placeholder());
+            self.patch_rel32_to_current(other)?;
+        }
+        self.patch_all_to_current(&ends)
+    }
+
+    /// Store what an edge to another block has to. Changes `ACC`, `RHS` and RFLAGS for
+    /// NZCV and nothing for a marker.
+    pub(super) fn emit_edge_store(&mut self, store: EdgeStore) -> Result<(), LowerError> {
+        match store {
+            EdgeStore::Nothing => {}
+            EdgeStore::Nzcv => self.complete_stored_nzcv()?,
+            EdgeStore::Marker(index) => self.emit_store_marker(index),
+        }
+        Ok(())
+    }
+
+    /// Give the slot the NZCV from before the current operation, whose code publishes
+    /// the guest state here. Changes `ACC`, `RHS` and RFLAGS.
+    pub(super) fn publish_nzcv_before_exit(&mut self) -> Result<(), LowerError> {
+        if !self.nzcv_needed_before(self.operation) && !self.can_compare_again() {
+            return Err(LowerError::Internal(
+                "AArch64 operation leaves without NZCV".into(),
+            ));
+        }
+        self.complete_stored_nzcv()
     }
 
     /// Prepare for an operation that changes RFLAGS: store NZCV if it is needed
@@ -266,17 +367,13 @@ impl Aarch64X86_64Lowerer {
         }
     }
 
-    /// Whether the slot lacks the NZCV that RFLAGS holds.
-    pub(super) fn nzcv_only_in_host_flags(&self) -> bool {
-        matches!(self.host_nzcv, Some(HostNzcv { stored: false, .. }))
-    }
-
     /// Produce a condition on RFLAGS that holds if `cond` holds for NZCV. Uses
-    /// `ACC` and `RHS` if NZCV has to be read from its slot.
+    /// `ACC` and `RHS` unless RFLAGS holds NZCV.
     pub(super) fn emit_condition(&mut self, cond: Condition) -> Result<HostCondition, LowerError> {
         if cond == Condition::Always {
             return Ok(HostCondition::Always);
         }
+        self.restore_host_nzcv()?;
         if let Some(flags) = self.host_nzcv {
             if let Some(found) = host_condition(cond, flags.form) {
                 return Ok(found);

@@ -21,6 +21,8 @@ mod helper_ops;
 mod host_operand;
 mod jit;
 #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+mod linked_mxcsr;
+#[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
 mod local_call;
 mod memory;
 #[cfg(feature = "smir-jit")]

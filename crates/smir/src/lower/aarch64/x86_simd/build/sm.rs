@@ -98,9 +98,6 @@ impl Builder {
                 width,
                 key_schedule,
             } => {
-                if !self.features.aes {
-                    return Err(NoInline);
-                }
                 let groups = width.bytes() as usize / 16;
                 let state = self.read_vector(*src1)?;
                 let keys = self.read_vector(*src2)?;

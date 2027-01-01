@@ -9,7 +9,7 @@
 
 use super::config::{Fingerprint, TranslationState};
 use rax_smir::abi::aarch32::links::{A32_LINKED_STATUS, A32Change, A32LinkTable, A32StateLink};
-use rax_smir::abi::aarch32::region::{A32_TLB_ENTRIES, A32TlbEntry, A32TranslationTable};
+use rax_smir::abi::aarch32::region::A32TranslationTable;
 
 /// Bits of an [origin](Links::origin) for the number of the state. The two bits
 /// below have the change.
@@ -32,9 +32,7 @@ impl ClosedTable {
 
 impl Default for ClosedTable {
     fn default() -> Self {
-        ClosedTable(Box::new(A32TranslationTable {
-            entries: [A32TlbEntry::EMPTY; A32_TLB_ENTRIES],
-        }))
+        ClosedTable(Box::new(A32TranslationTable::EMPTY))
     }
 }
 
@@ -65,6 +63,10 @@ pub(super) struct Links {
 // they lead to are owned by the same cache through boxes, so they do not move and
 // go to the other thread with it. Only the native code of this cache follows them.
 unsafe impl Send for Links {}
+// SAFETY: a shared reference to `Links` follows none of these pointers. It gives
+// their addresses at most, and native code needs the exclusive reference of the
+// cache.
+unsafe impl Sync for Links {}
 
 impl Default for Links {
     fn default() -> Self {

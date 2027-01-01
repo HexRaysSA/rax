@@ -8,8 +8,9 @@ use super::alternate_floats::on_every_host;
 use super::encodings::{Side, difference, element};
 use super::vectors::is_native_vector;
 use super::*;
-use crate::aarch64::execute::math::{FPCR_AH, FPCR_FIZ, FPCR_NEP};
+use crate::aarch64::execute::math::{FPCR_AH, FPCR_AHP, FPCR_FIZ, FPCR_NEP};
 use crate::aarch64::jit::tests::walker::Random;
+use crate::aarch64::jit::words::converts_scalable_halves;
 use rax_model_arm::aarch64::scalar_float::upper_elements;
 use rax_smir::abi::aarch64::Aarch64GuestRegs;
 
@@ -290,13 +291,13 @@ fn functions_of_the_runtime_match_the_interpreter() {
     }
 }
 
-/// The CPU knows the other elements of a scalar result with NEP, and vectors of
-/// 256 bits.
+/// The CPU knows the other elements of a scalar result with NEP outside of
+/// streaming mode, and vectors of 256 bits.
 #[test]
 fn the_runtime_leaves_other_modes_to_the_cpu() {
     let mut side = Side::with_every_extension(SCTLR_M, true);
     for (word, ..) in RUNTIME_CASES {
-        side.prepare(word, 1, u64::from(word));
+        prepare(&mut side, word, u64::from(word), [0; 3]);
         for (fpcr, executes) in [
             (0, true),
             (FPCR_FIZ, true),
@@ -354,6 +355,15 @@ fn products_of_brain_floats_round_to_odd() {
     on_every_host(|| compare_native_code(&cases, 4 * ROUNDS, 0xbfd0));
 }
 
+/// Whether this is an AArch64 host without FEAT_BF16, on which the runtime computes
+/// with BF16 numbers. There are replacements for the instructions of the other
+/// extensions.
+fn lacks_brain_floats() -> bool {
+    use rax_core::extensions::aarch64::{Extensions, host};
+
+    cfg!(target_arch = "aarch64") && !host().contains(Extensions::BF16)
+}
+
 /// Compare native code for each instruction of `cases` with the interpreter, with
 /// `rounds` random values of the registers. Some operands of each instruction do
 /// without the CPU.
@@ -365,9 +375,11 @@ fn compare_native_code(cases: &[(u32, u32, [Operand; 3])], rounds: u64, seed: u6
     // Runs of each instruction that did without the CPU.
     let mut without_help = BTreeMap::new();
     for &(word, bits, operands) in cases {
-        // Code for some controls is left to the CPU.
+        // Code for some controls is left to the CPU. The census knows the instructions
+        // that this host has no code for.
         current[0].cpu.fpcr = 0;
-        assert!(is_native_vector(&current[0].cpu, word), "{word:#010x}");
+        let is_native = is_native_vector(&current[0].cpu, word);
+        assert!(is_native || lacks_brain_floats(), "{word:#010x}");
         for _ in 0..rounds {
             let seed = random.next();
             let vectors = operands.map(|operand| vector(random, operand, bits));
@@ -382,8 +394,12 @@ fn compare_native_code(cases: &[(u32, u32, [Operand; 3])], rounds: u64, seed: u6
             let attempts = native.cpu.jit_run_fast_chain(region, 64, false).attempts;
             assert!(attempts > 0, "{word:#010x} did not run");
             // An x86-64 host asks the CPU for special floating-point operands, and
-            // so does every host for some instructions with FIZ, AH or NEP.
-            if cfg!(target_arch = "aarch64") && !native.cpu.alternates_fp() {
+            // so does every host for some instructions with FIZ, AH or NEP, and for
+            // conversions of SVE with AHP. Without FEAT_FP16, a host asks for FZ16 too.
+            let ignores_format = native.cpu.fpcr & FPCR_AHP != 0 && converts_scalable_halves(word)
+                || native.cpu.follows_half_controls(word);
+            let may_need_help = native.cpu.alternates_fp() || ignores_format || !is_native;
+            if cfg!(target_arch = "aarch64") && !may_need_help {
                 assert_eq!(helped(native), before, "{word:#010x} needed the CPU");
             }
             *without_help.entry(word).or_insert(0) += u64::from(helped(native) == before);
@@ -401,11 +417,16 @@ fn compare_native_code(cases: &[(u32, u32, [Operand; 3])], rounds: u64, seed: u6
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-    // Without F16C and FMA, x86-64 has no code for conversions of halves.
-    let has_every_extension = std::env::var_os("RAX_JIT_HOST_BASELINE").is_none();
+    // With SSE2 alone, x86-64 has no code for conversions of halves.
+    let has_code_for_all = if cfg!(target_arch = "x86_64") {
+        use rax_core::extensions::x86_64::{Extensions, host};
+        host().contains(Extensions::SSE42)
+    } else {
+        !lacks_brain_floats()
+    };
     for (word, count) in without_help {
         assert!(
-            count != 0 || !has_every_extension,
+            count != 0 || !has_code_for_all,
             "{word:#010x} always needed the CPU"
         );
     }

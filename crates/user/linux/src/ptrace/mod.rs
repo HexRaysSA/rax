@@ -518,6 +518,14 @@ impl Link {
         }
     }
 
+    /// Ends a link like the exit of its process. A host process that another test starts
+    /// has a copy of the descriptor for a while, so closing it would not be enough.
+    #[cfg(test)]
+    pub(crate) fn end(self) {
+        // SAFETY: the link owns this live socket, and shutdown retains ownership.
+        assert_eq!(unsafe { libc::shutdown(self.fd(), libc::SHUT_RDWR) }, 0);
+    }
+
     /// Retain the offered endpoint until the ancestor acknowledges its copy.
     /// The old route wakes this link if that ancestor disappears first.
     pub(super) fn retain_adoption(&mut self, offered: Link, watch: OwnedFd) {
@@ -1120,7 +1128,7 @@ mod tests {
             got.extend(a.recv());
         }
         assert_eq!(got, all);
-        drop(b);
+        b.end();
         assert!(a.recv().is_empty());
         assert!(a.closed);
     }

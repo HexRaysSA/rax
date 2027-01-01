@@ -247,6 +247,8 @@ impl CoreCheckpoint {
             guest_regs_pool: _,
             code_pages: _,
             stale_code: _,
+            compat: _,
+            compat_notes: _,
             bounded_active: _,
             bounded_ordered: _,
             multi_block_active: _,
@@ -413,7 +415,6 @@ impl CoreCheckpoint {
     /// Further projection/profile admission is still performed offside.
     pub fn install_in_prepared(&self, cpu: &mut AArch64Cpu) -> Result<(), ArmError> {
         self.validate(cpu)?;
-        cpu.clear_jit_cache();
         cpu.x = self.x;
         cpu.sp_el = self.sp_el;
         cpu.pc = self.pc;
@@ -470,6 +471,8 @@ impl CoreCheckpoint {
             .iter()
             .map(|&(address, size, kind)| (address, size as usize, kind))
             .collect();
+        // Native code starts with the restored translation controls.
+        cpu.clear_jit_cache();
         AArch64Cpu::validate_saved_state(cpu.pstate_bits(), &cpu.export_sregs())
     }
 

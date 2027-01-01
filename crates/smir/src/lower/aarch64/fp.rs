@@ -1,19 +1,11 @@
 use super::*;
 
 impl Aarch64Lowerer {
-    #[cfg(target_arch = "aarch64")]
-    pub(super) fn detect_fp16_available() -> bool {
-        std::arch::is_aarch64_feature_detected!("fp16")
-    }
-
-    #[cfg(not(target_arch = "aarch64"))]
-    pub(super) fn detect_fp16_available() -> bool {
-        true
-    }
-
     #[cfg(any(test, feature = "test-instrumentation"))]
     pub fn set_fp16_available_for_test(&mut self, available: bool) {
         self.fp16_available = available;
+        self.code
+            .set_a64_extensions(rax_core::extensions::aarch64::Extensions::FP16, available);
     }
 
     pub(super) fn emit_fp_two_source(

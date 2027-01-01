@@ -13,7 +13,7 @@ use std::sync::atomic::AtomicU64;
 use super::graph::{RegionGraph, RegionLimits, discover};
 use super::source::RegionSource;
 use super::*;
-use crate::aarch64::execute::math::mask_fpcr;
+use rax_model_arm::common::features::ArmFeatures;
 use rax_model_arm::common::fp_access::FpAccessRequirements;
 use rax_smir::hash::FastHashSet;
 use rax_smir::ir::types::BlockId;
@@ -35,6 +35,9 @@ const SIZES: [RegionLimits; 2] = [
         blocks: 16,
     },
 ];
+
+/// Most instructions of one region, and thus of one pass through it.
+pub(super) const LARGEST_REGION: usize = SIZES[0].instructions;
 
 /// Native code for the guest instructions that execution reaches from one
 /// address without an indirect branch. Several CPUs may use it, see
@@ -156,12 +159,13 @@ fn linked_region(graph: &RegionGraph) -> Option<A64LinkedRegion> {
     })
 }
 
-/// Lower `graph` for an x86-64 host. `has_peers` tells whether other CPUs run on
-/// the same memory, and `fpcr` is the FPCR of every entry. The accesses at
-/// `scattered` change their page most of the time.
+/// Lower `graph` for an x86-64 host and a guest with `features`. `has_peers` tells
+/// whether other CPUs run on the same memory, and `fpcr` is the FPCR of every
+/// entry. The accesses at `scattered` change their page most of the time.
 #[cfg(target_arch = "x86_64")]
 fn lower_for_host(
     graph: &RegionGraph,
+    features: ArmFeatures,
     allow_memory: bool,
     has_peers: bool,
     fpcr: u32,
@@ -193,6 +197,7 @@ fn lower_for_host(
     lowerer.set_atomic_helpers(true);
     lowerer.set_atomic_pair_helpers(true);
     lowerer.set_shared_memory(has_peers);
+    lowerer.set_single_pairs(has_peers && features.contains(ArmFeatures::LSE2));
     lowerer.set_fpcr(fpcr);
     lowerer.set_native_exits(graph.exits.clone());
     lowerer.set_budgeted_native_exit_edges(!loop_edges.is_empty());
@@ -218,10 +223,12 @@ fn lower_for_host(
 
 /// Lower `graph` for an AArch64 host. Exclusive accesses use the monitor of the
 /// host if the CPU `has_peers`. The entry loads FPCR. The accesses at `scattered`
-/// change their page most of the time.
+/// change their page most of the time. A pair of registers is as atomic as on the
+/// host.
 #[cfg(target_arch = "aarch64")]
 fn lower_for_host(
     graph: &RegionGraph,
+    _features: ArmFeatures,
     allow_memory: bool,
     has_peers: bool,
     _fpcr: u32,
@@ -372,11 +379,12 @@ impl AArch64Cpu {
         let allow_memory = discovery.allows_memory();
         let (source, mut graph) = discovery.assemble(limits);
         let has_peers = self.jit_has_peers();
-        let fpcr = mask_fpcr(self.fpcr);
+        let features = self.config.features;
+        let fpcr = self.native_fpcr() as u32;
         let scattered = self.jit.translations.scattered_in(&graph.block_ranges);
         let (lowered, reopened) = self.jit_with_closed_caches(|| {
             optimize(&mut graph);
-            lower_for_host(&graph, allow_memory, has_peers, fpcr, &scattered)
+            lower_for_host(&graph, features, allow_memory, has_peers, fpcr, &scattered)
         });
         let LoweredCode {
             code,

@@ -8,6 +8,7 @@ use super::exceptions::{
 };
 use super::*;
 use rax_model_arm::aarch64::control::{hcr, spsr};
+use rax_model_arm::common::cpu::CpuExit;
 use rax_smir::abi::aarch64::Aarch64GuestRegs;
 
 /// Handler of synchronous exceptions from the same exception level, which uses the
@@ -557,14 +558,27 @@ fn a_process_leaves_its_calls_to_the_embedder() {
     let mut cpu = compare_loop("calls", Setup::at(0), &CALLS, &[COUNT_CALL, ERET], |_| {});
     let changes = native_changes(&cpu);
     cpu.jit_want_levels();
-    for round in 0..3 {
+    let mut run = |cpu: &mut AArch64Cpu, retired: u64, stop: u64| {
         cpu.set_pc(CODE + 4);
         cpu.set_x(20, 5);
-        compile_here(&mut cpu);
-        let (retired, exit) = cpu.run_user_jit_burst(100, true).expect("native code");
-        assert_eq!((retired, cpu.get_pc()), (5, CODE), "round {round}");
-        assert!(exit.is_none(), "round {round}");
-        assert_eq!(cpu.current_el, 0, "round {round}");
+        compile_here(cpu);
+        let burst = cpu.run_user_jit_burst(100, true).expect("native code");
+        assert_eq!((burst.0, cpu.get_pc()), (retired, stop));
+        assert_eq!(cpu.current_el, 0);
+        burst.1
+    };
+    for _ in 0..3 {
+        let exit = run(&mut cpu, 5, CODE);
+        assert!(exit.is_none(), "{exit:?}");
+    }
+
+    // No region of a process has a call. The burst ends with it.
+    cpu.jit.takes_exceptions = false;
+    cpu.clear_jit_cache();
+    for _ in 0..3 {
+        let exit = run(&mut cpu, 6, CODE + 4);
+        assert!(matches!(exit, Some(Ok(CpuExit::Svc(0)))), "{exit:?}");
+        assert_eq!(cpu.accelerated_exit_pc(), CODE);
     }
     assert_eq!(native_changes(&cpu), changes);
 }

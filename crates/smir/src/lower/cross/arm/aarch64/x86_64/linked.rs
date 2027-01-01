@@ -9,6 +9,13 @@
 //! host registers that any region may change, at the same places of every frame.
 //! A region that continues another one therefore keeps that frame and only gives
 //! it the size that it needs itself.
+//!
+//! To exchange MXCSR costs more than the rest of a branch between two regions. A
+//! region that computes with the host therefore leaves its MXCSR, with the exceptions
+//! that are not in FPSR yet, and branches to [`SHARED_MXCSR_ENTRY_BYTES`] in front of
+//! the entry of the next one. Regions with one jump table have the same FPCR, so that
+//! one can go on with this MXCSR if it computes as well. Otherwise it publishes the
+//! exceptions there. The entry itself is for regions that have not used MXCSR.
 
 use crate::abi::aarch64::Aarch64GuestRegs;
 use crate::abi::aarch64::jump_table::{
@@ -27,6 +34,9 @@ use super::{A64_CTX_OFFSET, A64_PC_OFFSET, A64_SP_OFFSET, ACC, Aarch64X86_64Lowe
 const ADD_OPCODE: u8 = 0x00;
 /// Opcode of the 8-bit form of CMP.
 const CMP_OPCODE: u8 = 0x38;
+
+/// Bytes from the entry for a region that leaves its MXCSR to the one for others.
+const SHARED_MXCSR_ENTRY_BYTES: usize = 5;
 
 /// What the lowerer knows about the linked region that it compiles.
 pub(super) struct LinkedState {
@@ -88,8 +98,11 @@ impl Aarch64X86_64Lowerer {
         let branch_type_field = linked.region.branch_type_field;
 
         self.emit_accept_nzcv(ACC);
+        if self.shares_mxcsr() {
+            self.emit_load_controls();
+        }
         let started = self.emit_jmp_placeholder();
-        let entry_offset = self.code.position();
+        let entry_offset = self.emit_mxcsr_entries();
         self.asm()
             .emit_mov_rr(PhysReg::Rsp, PhysReg::Rbp, OpWidth::W64);
         self.emit_reserve_frame();
@@ -119,9 +132,38 @@ impl Aarch64X86_64Lowerer {
         }
     }
 
+    /// Emit what the two entries for other regions do with MXCSR. Returns the
+    /// position of the one for a region that has not used it. `ACC` and `RHS` are
+    /// free.
+    fn emit_mxcsr_entries(&mut self) -> usize {
+        const NOP3: [u8; 3] = [0x0F, 0x1F, 0x00];
+        /// LDMXCSR with an address relative to RIP.
+        const LOAD_BYTES: usize = 7;
+
+        let start = self.code.position();
+        if self.shares_mxcsr() {
+            let distance = NOP3.len() + LOAD_BYTES;
+            self.asm().emit_jmp_rel8(distance as i8);
+            self.code.emit_bytes(&NOP3);
+            let entry = self.code.position();
+            debug_assert_eq!(entry - start, SHARED_MXCSR_ENTRY_BYTES);
+            self.emit_load_controls();
+            debug_assert_eq!(self.code.position() - entry, LOAD_BYTES);
+            return entry;
+        }
+        if self.accepts_mxcsr() {
+            self.emit_stub_call(Stub::TakeMxcsr);
+            debug_assert_eq!(self.code.position() - start, SHARED_MXCSR_ENTRY_BYTES);
+        }
+        self.code.position()
+    }
+
     /// Return to the runtime from an entry that must not start the region. The
     /// guest state has not changed.
     pub(super) fn emit_refuse_stub(&mut self) {
+        if self.shares_mxcsr() {
+            self.emit_publish_mxcsr();
+        }
         let linked = self.linked.as_ref();
         let entry_pc = linked.map_or(0, |linked| linked.region.entry_pc);
         self.emit_mov_imm(ACC, entry_pc as i64, OpWidth::W64);
@@ -169,10 +211,16 @@ impl Aarch64X86_64Lowerer {
         const ENTRY_SHIFT: u8 = 4 - 2;
         const ENTRY_MASK: i64 = ((1 << A64_JUMP_TABLE_BITS) - 1) << 4;
         let entry = i32::from(branch_type) * A64_JUMP_TABLE_BYTES as i32;
+        // The runtime takes an armed monitor and expects its own MXCSR for that.
+        let leaves_mxcsr = self.shares_mxcsr() && self.monitor.is_none();
 
         self.asm()
             .emit_mov_mr(STATE, A64_PC_OFFSET, ACC, OpWidth::W64);
-        self.emit_publish_at_exit();
+        if leaves_mxcsr {
+            self.emit_store_guest_registers(true);
+        } else {
+            self.emit_publish_at_exit();
+        }
         let mut e = self.asm();
         e.emit_mov_rm(ACC, STATE, A64_PC_OFFSET, OpWidth::W64);
         e.emit_mov_rr(RHS, ACC, OpWidth::W32);
@@ -202,11 +250,22 @@ impl Aarch64X86_64Lowerer {
             // instruction. The code before this has stored the count.
             self.emit_typed_link(branch_type, None);
         }
-        // JMP [RHS + entry + 8]
-        self.code.emit_u8(0xFF);
-        self.asm().emit_modrm_mem(PhysReg::Rsp, RHS, entry + 8); // digit 4
+        if leaves_mxcsr {
+            let distance = SHARED_MXCSR_ENTRY_BYTES as i32;
+            let mut e = self.asm();
+            e.emit_mov_rm(ACC, RHS, entry + 8, OpWidth::W64);
+            e.emit_lea(ACC, ACC, -distance);
+            e.emit_jmp_reg(ACC);
+        } else {
+            // JMP [RHS + entry + 8]
+            self.code.emit_u8(0xFF);
+            self.asm().emit_modrm_mem(PhysReg::Rsp, RHS, entry + 8); // digit 4
+        }
         self.code
             .patch_i32(missing, (self.code.position() - missing - 4) as i32);
+        if leaves_mxcsr {
+            self.emit_publish_mxcsr();
+        }
         self.emit_publish_nzcv(ACC);
         self.emit_leave();
     }

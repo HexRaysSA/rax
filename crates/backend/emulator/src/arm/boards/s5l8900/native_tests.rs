@@ -225,7 +225,7 @@ fn transfers_run_without_the_interpreter() {
 
 #[test]
 #[ignore = "measurement"]
-fn driver_loop_time() {
+fn measure_driver_loops() {
     const COUNTER: u32 = TIMER1_BASE + 0x84;
     const NOWHERE: u32 = 0x3000_0000;
     /// The vector of an interrupt that is disabled.
@@ -405,6 +405,7 @@ fn a_run_stops_where_the_interrupt_is_taken() {
     let (retired, stop) = pair.run(1000);
     assert_eq!((retired, stop.as_str()), (399, "StateChange"));
     assert_eq!(pair.native.cpu.cpsr.mode, ProcessorMode::Irq as u8);
+    assert!(pair.native.cpu.cpsr.a && pair.native.cpu.cpsr.i);
     assert_eq!(pair.native.cpu.regs[15], 0x18);
     pair.assert_mostly_native();
 }

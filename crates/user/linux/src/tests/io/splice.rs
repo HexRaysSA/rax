@@ -241,14 +241,14 @@ fn transfers_move_what_there_is() {
         );
         h.proc.threads[0].sigpending = false;
         // The end of the pipe's data: 0.
-        h.ok(Sysno::Close, &[w]);
+        h.hang_up(w, r);
         assert_eq!(splice(&mut h, [r, 0, qw, 0, 1, 0]), 0);
         assert_eq!(splice(&mut h, [r, 0, f, 0, 1, 0]), 0);
         // No readers: EPIPE and SIGPIPE, the input untouched.
         handle_sigpipe(&mut h, &a);
         let (r, w) = pipe(&mut h, &a);
         write(&mut h, &a, w, b"x");
-        h.ok(Sysno::Close, &[qr]);
+        h.hang_up(qr, qw);
         assert_eq!(splice(&mut h, [r, 0, qw, 0, 1, 0]), e(EPIPE));
         assert!(sigpipe_pending(&mut h));
         assert_eq!(drain(&mut h, &a, r), b"x");
@@ -342,12 +342,12 @@ fn vmsplice_fills_and_empties_pipes() {
         h.ok(Sysno::Fcntl, &[r, F_SETFL, O_NONBLOCK]);
         assert_eq!(h.start(0, Sysno::Vmsplice, &[r, iov, 1, 0]), None);
         h.proc.threads[0].blocked = None;
-        h.ok(Sysno::Close, &[w]);
+        h.hang_up(w, r);
         assert_eq!(vm(&mut h, r, 1, 0), 0, "the end");
         // No readers: EPIPE and SIGPIPE.
         handle_sigpipe(&mut h, &a);
         let (r, w) = pipe(&mut h, &a);
-        h.ok(Sysno::Close, &[r]);
+        h.hang_up(r, w);
         vecs(&h, &[(src, 2)]);
         assert_eq!(vm(&mut h, w, 1, 0), e(EPIPE));
         assert!(sigpipe_pending(&mut h));
@@ -391,12 +391,12 @@ fn tee_copies_without_consuming() {
         assert_eq!(h.call(Sysno::Tee, &[r, qw, 1, NONBLOCK]), e(EAGAIN));
         assert_eq!(h.start(0, Sysno::Tee, &[r, qw, 1, 0]), None);
         h.proc.threads[0].blocked = None;
-        h.ok(Sysno::Close, &[w]);
+        h.hang_up(w, r);
         assert_eq!(h.call(Sysno::Tee, &[r, qw, 1, 0]), 0, "the end");
         handle_sigpipe(&mut h, &a);
         let (r, w) = pipe(&mut h, &a);
         write(&mut h, &a, w, b"x");
-        h.ok(Sysno::Close, &[qr]);
+        h.hang_up(qr, qw);
         assert_eq!(h.call(Sysno::Tee, &[r, qw, 1, 0]), e(EPIPE));
         assert!(sigpipe_pending(&mut h));
     });

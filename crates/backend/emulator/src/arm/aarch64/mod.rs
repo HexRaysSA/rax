@@ -43,6 +43,7 @@ use rax_isa_arm::aarch64::cpu::Aarch64ClusterCoherency;
 use rax_isa_arm::aarch64::{AArch64Config, AArch64Cpu};
 use rax_memory::FlatTranslation;
 use rax_memory::log::AccessLog;
+use rax_memory::reservations::OpenedGranule;
 use rax_model_arm::common::cpu::{AccessType, ArmCpu, ArmError, CpuExit};
 use rax_model_arm::common::memory::{ArmMemory, MemResult, MemoryError, MmioHandler};
 use rax_platform::arm_virt::{
@@ -378,6 +379,11 @@ impl ArmMemory for GuestBridge {
         false
     }
 
+    /// A record has the value of at most eight bytes.
+    fn has_single_quadword(&self, addr: u64) -> bool {
+        !self.recorder.enabled.load(Ordering::Relaxed) && !self.devices_enabled_for_range(addr, 16)
+    }
+
     fn send_event(&self) -> std::result::Result<(), ArmError> {
         if let Some(cluster) = &self.cluster {
             cluster
@@ -521,6 +527,27 @@ impl ArmMemory for GuestBridge {
     fn has_page_reservation(&self, page: u64) -> bool {
         self.host_page(page, MemoryAccessKind::Read)
             .is_some_and(|host| self.exclusive.domain().has_page_reservation(host as usize))
+    }
+
+    fn readmit_direct_stores(&mut self, page: u64) {
+        if let Some(host) = self.host_page(page, MemoryAccessKind::Read) {
+            self.exclusive.readmit_direct_stores(host as usize);
+        }
+    }
+
+    fn open_granule(&mut self, addr: u64) -> Option<OpenedGranule> {
+        // `host_page` refuses stores to a page with a reservation, which the granule has.
+        let host = self.host_page(addr & !0xFFF, MemoryAccessKind::Read)?;
+        if self.code_pages.is_code_page(host as usize) {
+            return None;
+        }
+        let physical = self.exclusive_physical(addr, 1, MemoryAccessKind::Write);
+        self.exclusive.open_granule(physical.ok()?)
+    }
+
+    fn adopt_open_granule(&mut self, addr: u64, size: u8, version: u64) -> bool {
+        let physical = self.exclusive_physical(addr, usize::from(size), MemoryAccessKind::Read);
+        physical.is_ok_and(|physical| self.exclusive.adopt_open_granule(physical, size, version))
     }
 
     /// Answers for the pages with watched addresses, which have no host pointer.

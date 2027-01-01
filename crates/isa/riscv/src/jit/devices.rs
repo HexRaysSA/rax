@@ -107,9 +107,15 @@ impl JitContext {
     /// Return to the embedder soon after a load that calls for it. Its value has
     /// to reach the register first. Loads only take interrupt requests back, so
     /// this does not delay an interrupt that they cause.
+    ///
+    /// The request ends chains of regions and keeps the hart out of trap handlers,
+    /// and without a budget no other block of this region begins.
     pub fn leave_after_load(&mut self) {
         if std::mem::take(&mut self.ends_slice) {
             self.cpu().kick.raise(kick_bits::IRQ);
+            // SAFETY: `state` points to the register file of this burst. Nothing
+            // else has a reference to it during a callback.
+            unsafe { (*self.state).retirement_budget = 0 };
         }
     }
 }

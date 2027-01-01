@@ -81,7 +81,7 @@ pub use helper_ops::*;
 pub use insn_fallback::X86FallbackBlock;
 #[cfg(all(test, feature = "smir-jit"))]
 pub(crate) use jit::BorrowedOperands;
-pub use jit::{X86_LINKED_ENTRY_DISTANCE, x86_calls_can_end_region};
+pub use jit::{SparedRegisters, x86_calls_can_end_region};
 pub(crate) use jit::{
     make_x86_stack_address, match_x86_stack_address, x86_guest_segment_base_offset,
 };
@@ -1148,13 +1148,25 @@ impl X86_64Lowerer {
         };
         X86Emitter::new(&mut self.code).emit_lea_disp(rsp, base, 0, DispSize::Disp32);
         let frame_size = self.code.position() - 4;
-        self.emit_region_registers(false);
+        self.emit_region_registers(jit::Boundary::Entry);
         self.initialize_frame_retirement();
         frame_size
     }
 
     /// Reuse block facts produced by the native gate for this exact graph.
     pub fn lower_function_with_analysis(
+        &mut self,
+        func: &SmirFunction,
+        analyses: X86BlockAnalyses,
+    ) -> Result<LowerResult, LowerError> {
+        match self.lower_with_spared_registers(func) {
+            Some(result) => Ok(result),
+            None => self.lower_attempts(func, analyses),
+        }
+    }
+
+    /// Lower the function as it is.
+    fn lower_attempts(
         &mut self,
         func: &SmirFunction,
         mut analyses: X86BlockAnalyses,

@@ -2,6 +2,10 @@
 
 use std::collections::HashMap;
 
+#[cfg(any(test, feature = "test-instrumentation"))]
+use rax_core::extensions::aarch64::Extensions;
+use rax_core::extensions::aarch64::WordCheck;
+
 use crate::ir::SmirFunction;
 use crate::ir::types::{BlockId, GuestAddr};
 
@@ -141,6 +145,8 @@ pub struct CodeBuffer {
 
     /// Pending fixups (offset -> label name)
     fixups: Vec<(usize, String, RelocKind)>,
+
+    word_check: WordCheck,
 }
 
 impl CodeBuffer {
@@ -156,6 +162,7 @@ impl CodeBuffer {
             pos: 0,
             labels: HashMap::new(),
             fixups: Vec::new(),
+            word_check: WordCheck::default(),
         }
     }
 
@@ -207,6 +214,23 @@ impl CodeBuffer {
     /// Emit a 32-bit value (little-endian)
     pub fn emit_u32(&mut self, value: u32) {
         self.emit_bytes(&value.to_le_bytes());
+    }
+
+    /// Let [`Self::emit_a64`] take the instructions of `extensions` if the code is for
+    /// a host that has them.
+    #[cfg(any(test, feature = "test-instrumentation"))]
+    pub(crate) fn set_a64_extensions(&mut self, extensions: Extensions, available: bool) {
+        if available {
+            self.word_check.allow(extensions);
+        }
+    }
+
+    /// Emit an A64 instruction. Panics if it needs an extension of the host that
+    /// `RAX_JIT_HOST_BASELINE` or a test has taken away.
+    #[track_caller]
+    pub fn emit_a64(&mut self, word: u32) {
+        self.word_check.check(word);
+        self.emit_u32(word);
     }
 
     /// Emit a 64-bit value (little-endian)

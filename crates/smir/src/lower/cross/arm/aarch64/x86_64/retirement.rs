@@ -200,7 +200,7 @@ impl Aarch64X86_64Lowerer {
     /// Count the instructions of `block` before its terminator. Returns how many
     /// of them the edges of the terminator still have to count.
     pub(super) fn emit_retirement(&mut self, block: &SmirBlock) -> u64 {
-        if !self.nzcv_needed_before(self.operation) {
+        if self.ends_without_nzcv() {
             self.forget_host_nzcv();
         }
         if self.emit_slice_retirement() {

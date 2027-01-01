@@ -48,6 +48,8 @@ pub fn execute<M: ArmMemory>(
     let mut executor = Executor::with_vbar(cpu, memory, vbar);
     executor.exclusive_monitor = monitor.clone();
     let result = executor.execute(insn);
+    // An exception return whose condition fails does not branch.
+    let restores_it = matches!(result, ExecResult::Branch(_)) && thumb_restores_cpsr(insn);
     let outcome = match result {
         ExecResult::Continue => {
             executor.cpu.regs[15] = pc.wrapping_add(u32::from(insn.size));
@@ -80,7 +82,7 @@ pub fn execute<M: ArmMemory>(
         return outcome;
     }
     *monitor = executor.exclusive_monitor.clone();
-    if advances_it && !thumb_restores_cpsr(insn) {
+    if advances_it && !restores_it {
         cpu.cpsr.advance_it_state();
     }
     outcome

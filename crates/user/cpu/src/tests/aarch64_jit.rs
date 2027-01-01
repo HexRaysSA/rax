@@ -169,6 +169,114 @@ fn memory_exit_retires_the_prefix_once_and_retries_the_faulting_instruction() {
 }
 
 #[test]
+fn the_code_between_two_system_calls_is_native() {
+    // No jump goes to the code behind the calls.
+    let program = [
+        0x9100_0400, // ADD X0, X0, #1
+        0xd400_0001, // SVC #0
+        0x8b00_0021, // ADD X1, X1, X0
+        0xf100_045f, // CMP X2, #1
+        0xd400_0021, // SVC #1
+        0x8b02_0022, // ADD X2, X1, X2
+        0x17ff_fffa, // B CODE
+    ];
+    let mut jit = a64(&program);
+    let mut direct = a64(&program);
+    direct.core_mut().set_jit_enabled(false);
+    let mut runs = 0;
+    for round in 0..200 {
+        for (imm, call) in [(0, CODE + 4), (1, CODE + 16)] {
+            for cpu in [&mut direct, &mut jit] {
+                assert_eq!(cpu.run(1000), A64Exit::Svc { imm, pc: call });
+                assert_eq!(cpu.pc(), call + 4, "round {round}");
+                // The system call returns a value.
+                cpu.core_mut().set_x(0, round);
+            }
+            for register in 0..3 {
+                let (value, expected) = (jit.core().get_x(register), direct.core().get_x(register));
+                assert_eq!(value, expected, "round {round}: X{register}");
+            }
+            assert_eq!(jit.core().nzcv_bits(), direct.core().nzcv_bits());
+            let counts = [&jit, &direct].map(|cpu| cpu.core().instruction_count());
+            assert_eq!(counts[0], counts[1], "round {round}");
+        }
+        if round == 99 {
+            runs = jit.core().bounded_native_runs();
+        }
+    }
+    let runs = jit.core().bounded_native_runs() - runs;
+    if std::env::var_os("RAX_JIT_VERIFY").is_some() {
+        // Native code stops where the interpreter repeats it.
+        assert!(runs >= 200, "{runs} runs");
+    } else {
+        assert_eq!(runs, 200);
+    }
+
+    // The budget can end in front of the call and behind it.
+    for budget in [1, 2, 3] {
+        for cpu in [&mut direct, &mut jit] {
+            cpu.core_mut().set_pc(CODE);
+            let call = A64Exit::Svc {
+                imm: 0,
+                pc: CODE + 4,
+            };
+            let expected = if budget == 1 { A64Exit::Yield } else { call };
+            assert_eq!(cpu.run(budget), expected, "budget {budget}");
+            assert_eq!(cpu.pc(), CODE + 4 * budget.min(2), "budget {budget}");
+        }
+    }
+}
+
+/// The interpreter would execute the rest of the slice, and in the next one the rest of
+/// the pass.
+#[test]
+fn a_slice_ends_in_front_of_a_pass_that_is_longer_than_the_rest() {
+    const PASS: u64 = 100;
+    let mut program = vec![0x9100_0400; 99]; // ADD X0, X0, #1
+    program.push(0x17ff_ff9d); // B CODE
+    for bounds in [None, Some((CODE, CODE + 4 * PASS))] {
+        let mut cpu = a64(&program);
+        cpu.core_mut().set_pc_bounds(bounds);
+        let mut total = 0;
+        while total < 200 * PASS {
+            total += cpu.run_retired(1000).1;
+        }
+        let start = cpu.core().get_x(0);
+        let first = total;
+        // The last slices have not used half of their budgets where the rest is short.
+        for (budget, expected, is_early) in [
+            (1000, 1000, false),
+            (150, 100, true),
+            (199, 100, true),
+            (32_768, 32_700, true),
+            (99, 99, false),
+            (1, 1, false),
+            (60, 60, false),
+            (130, 130, false),
+            (110, 110, false),
+        ] {
+            let context = format!("budget {budget} within {bounds:x?}");
+            let run = cpu.run_retired(budget);
+            assert_eq!(run, (A64Exit::Yield, expected), "{context}");
+            assert_eq!(cpu.ended_early(), is_early, "{context}");
+            total += expected;
+            assert_eq!(cpu.pc(), CODE + 4 * (total % PASS), "{context}");
+            let sum = (total - first) / PASS * 99 + total % PASS;
+            assert_eq!(cpu.core().get_x(0) - start, sum, "{context}");
+        }
+
+        // The loop is longer than this range, so its region cannot run there.
+        cpu.core_mut().set_pc(CODE);
+        cpu.core_mut().set_pc_bounds(Some((CODE, CODE + 4 * 60)));
+        for (budget, expected) in [(99, 60), (99, 0)] {
+            assert_eq!(cpu.run_retired(budget), (A64Exit::Yield, expected));
+            assert!(!cpu.ended_early());
+        }
+        assert_eq!(cpu.pc(), CODE + 4 * 60);
+    }
+}
+
+#[test]
 fn discard_native_code_releases_reusable_translations_before_child_execution() {
     // ADD X0,X0,#1; B CODE. Keep only a weak observer of the compiled region.
     let mut cpu = a64(&[0x9100_0400, 0x17ff_ffff]);

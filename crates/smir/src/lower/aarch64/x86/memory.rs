@@ -1,15 +1,16 @@
 //! Effective addresses, plain loads and stores.
 //!
 //! An access first looks up its page in the fast TLB of the MMU, whose entries
-//! only describe plain RAM that the current privilege level may read or write.
+//! only describe plain RAM that the current privilege level may read or write. Most
+//! accesses find the entry among the [recent pages](super::recent_pages).
 //! A miss calls the runtime, which completes the access and fills the entry. If
 //! the runtime declines, for a fault, MMIO or a page with translated code, the
 //! interpreter runs the instruction.
 
+use crate::abi::aarch64::Aarch64GuestRegs;
 use crate::abi::aarch64::x86_guest::{
     X86_HOST_ADDRESS_ALIGNED, X86_HOST_ADDRESS_WRITE, X86A64ExtState,
 };
-use crate::abi::aarch64::{A64_FAST_TLB_BITS, A64FastTlbEntry, Aarch64GuestRegs};
 use crate::ir::ops::{OpKind, SmirOp};
 use crate::ir::types::{
     Address, ArchReg, FenceKind, MemWidth, OpWidth, SignExtend, SrcOperand, VReg, X86Reg,
@@ -22,12 +23,12 @@ use super::asm::{Asm, Label, Logic, SP, ZR};
 use super::state::{EXT_POINTER, guest_gpr};
 use super::windows::{Lookup, WindowLookup};
 use super::{
-    ColdKind, MissedAccess, READ_TLB, RegionEmitter, ResolvedTsoStrategy, S0, S1, S2, STATE,
-    WRITE_TLB, X86_CALLOUT_SEGMENT_FS, X86_CALLOUT_SEGMENT_GS, frame, unsupported,
+    ColdKind, MissedAccess, RegionEmitter, ResolvedTsoStrategy, S0, S1, S2, STATE,
+    X86_CALLOUT_SEGMENT_FS, X86_CALLOUT_SEGMENT_GS, frame, recent_pages, unsupported,
 };
 
-const PAGE_BITS: u32 = 12;
-const PAGE_MASK: u64 = !0xfff;
+pub(super) const PAGE_BITS: u32 = 12;
+pub(super) const PAGE_MASK: u64 = !0xfff;
 
 /// Where the state holds the base of a segment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,6 +40,8 @@ pub(super) enum SegmentBase {
 }
 
 impl SegmentBase {
+    pub(super) const FS: Self = Self::State(Aarch64GuestRegs::X86_FS_BASE_OFFSET as usize);
+    pub(super) const GS: Self = Self::State(Aarch64GuestRegs::X86_GS_BASE_OFFSET as usize);
     pub(super) const ES: Self = Self::extension(0);
     pub(super) const CS: Self = Self::extension(1);
     pub(super) const SS: Self = Self::extension(2);
@@ -50,12 +53,8 @@ impl SegmentBase {
 
     pub(super) fn of(register: VReg) -> Result<Self, LowerError> {
         match register {
-            VReg::Arch(ArchReg::X86(X86Reg::FsBase)) => {
-                Ok(Self::State(Aarch64GuestRegs::X86_FS_BASE_OFFSET as usize))
-            }
-            VReg::Arch(ArchReg::X86(X86Reg::GsBase)) => {
-                Ok(Self::State(Aarch64GuestRegs::X86_GS_BASE_OFFSET as usize))
-            }
+            VReg::Arch(ArchReg::X86(X86Reg::FsBase)) => Ok(Self::FS),
+            VReg::Arch(ArchReg::X86(X86Reg::GsBase)) => Ok(Self::GS),
             VReg::Arch(ArchReg::X86(X86Reg::EsBase)) => Ok(Self::ES),
             VReg::Arch(ArchReg::X86(X86Reg::CsBase)) => Ok(Self::CS),
             VReg::Arch(ArchReg::X86(X86Reg::SsBase)) => Ok(Self::SS),
@@ -112,6 +111,12 @@ impl EffectiveAddress {
         self.base.or(self.index.map(|(index, _)| index))
     }
 
+    /// Index of the [recent page](super::recent_pages) for the address.
+    pub(super) fn recent_place(&self) -> usize {
+        let register = self.object_register().map(usize::from);
+        recent_pages::place(register, self.segment, self.displacement)
+    }
+
     /// The linear address `displacement` bytes behind the one in a host register.
     pub(super) fn displaced(base: u8, displacement: i64) -> Self {
         Self {
@@ -141,13 +146,10 @@ impl EffectiveAddress {
         self.offset_bits = self.offset_bits.min(bits);
     }
 
-    /// Whether the linear address is a 64-bit register plus the displacement.
-    pub(super) fn is_displaced_base(&self) -> bool {
-        self.base.is_some()
-            && self.index.is_none()
-            && self.segment.is_none()
-            && self.offset_bits == 64
-            && !self.linear32
+    /// Whether the linear address is the sum of 64-bit registers and the displacement,
+    /// modulo `2^64`.
+    pub(super) fn is_flat(&self) -> bool {
+        self.segment.is_none() && self.offset_bits == 64 && !self.linear32
     }
 }
 
@@ -242,7 +244,8 @@ impl HostAddress {
         }
     }
 
-    fn sum(base: u8, index: u8) -> Self {
+    /// The sum of two host registers.
+    pub(super) fn sum(base: u8, index: u8) -> Self {
         Self {
             index: Some(index),
             ..Self::register(base)
@@ -506,108 +509,6 @@ impl RegionEmitter<'_> {
         }
     }
 
-    // ---------------------------------------------------------------------
-    // Fast TLB
-    // ---------------------------------------------------------------------
-
-    /// Translate an operand of `1 << size` bytes, or branch to `miss`. The
-    /// result uses `S2` and one of `S0` and the guest register that holds the
-    /// address. `S1` is free afterwards.
-    fn emit_translation(
-        &mut self,
-        address: &EffectiveAddress,
-        size: u32,
-        write: bool,
-        miss: Label,
-    ) -> HostAddress {
-        self.emit_translation_with(address, size, write, miss, false)
-    }
-
-    /// Like [`Self::emit_translation`], which has to follow at `other` for an
-    /// operand without natural alignment.
-    fn emit_aligned_translation(
-        &mut self,
-        address: &EffectiveAddress,
-        size: u32,
-        write: bool,
-        other: Label,
-    ) -> HostAddress {
-        self.emit_translation_with(address, size, write, other, true)
-    }
-
-    fn emit_translation_with(
-        &mut self,
-        address: &EffectiveAddress,
-        size: u32,
-        write: bool,
-        miss: Label,
-        only_aligned: bool,
-    ) -> HostAddress {
-        let linear = self.emit_address(address, S0);
-        self.emit_entry(linear, write, S2);
-        if size == 0 || only_aligned {
-            // The operand does not cross into the next page. A tag has no bits
-            // below the page number, so what is left of the address there tells
-            // whether the operand is aligned. This keeps `S0`.
-            let mask = PAGE_MASK | ((1 << size) - 1);
-            self.asm.eor(true, S1, S1, linear);
-            let encoded = self.asm.try_logic_imm(true, Logic::And, S1, S1, mask);
-            debug_assert!(encoded);
-            self.asm.cbnz(true, S1, miss);
-            if let Some(slot) = self.expected_distance(address).filter(|_| !write) {
-                self.emit_expected_distance(slot);
-            }
-            return HostAddress::sum(S2, linear);
-        }
-        let host = if linear == S0 {
-            self.asm.add(true, S2, S2, S0);
-            HostAddress::register(S2)
-        } else {
-            HostAddress::sum(S2, linear)
-        };
-        self.emit_page_test(linear, 1 << size, miss);
-        host
-    }
-
-    /// Whether most operands of `1 << size` bytes get a shorter test than the
-    /// complete one. With software TSO, the access tests the alignment itself.
-    fn tests_alignment_first(&self, size: u32) -> bool {
-        let is_plain = matches!(
-            self.options.tso,
-            ResolvedTsoStrategy::Relaxed | ResolvedTsoStrategy::HardwareAppleTso
-        );
-        is_plain && size != 0
-    }
-
-    /// Load the entry for the page of a linear address, its tag to `S1`.
-    pub(super) fn emit_entry(&mut self, linear: u8, write: bool, distance: u8) {
-        let asm = &mut self.asm;
-        let tlb = if write { WRITE_TLB } else { READ_TLB };
-        let entry_shift = A64FastTlbEntry::SIZE.trailing_zeros();
-        asm.ubfx(true, S1, linear, PAGE_BITS, A64_FAST_TLB_BITS);
-        asm.addsub(true, false, false, S1, tlb, S1, entry_shift);
-        asm.ldp(S1, distance, S1, 0);
-    }
-
-    /// Branch to `miss` unless `bytes` bytes from `linear` are in the page whose
-    /// tag is in `S1`. `linear` can be `S0`, which this writes.
-    pub(super) fn emit_page_test(&mut self, linear: u8, bytes: u32, miss: Label) {
-        let asm = &mut self.asm;
-        // The entry describes the page of the first byte. Comparing it with the
-        // page of the last byte also rejects operands that cross into the next
-        // page, because that page has a different index.
-        let mut last = linear;
-        if bytes != 1 {
-            let encoded = asm.try_addsub_imm(true, false, false, S0, linear, u64::from(bytes) - 1);
-            debug_assert!(encoded);
-            last = S0;
-        }
-        let encoded = asm.try_logic_imm(true, Logic::And, S0, last, PAGE_MASK);
-        debug_assert!(encoded);
-        asm.eor(true, S1, S1, S0);
-        asm.cbnz(true, S1, miss);
-    }
-
     /// Translate an operand with a window, or branch to `separate`. The result
     /// uses the register of the window. The scratch registers are free
     /// afterwards.
@@ -624,6 +525,10 @@ impl RegionEmitter<'_> {
                     displacement: address.displacement.wrapping_sub(range.offset),
                     ..*address
                 };
+                if let Some(place) = self.recent_place(address) {
+                    self.emit_recent_window(&lowest, range, pointer, place, separate);
+                    return HostAddress::displaced(pointer, lookup.displacement);
+                }
                 let linear = self.emit_address(&lowest, S0);
                 if let Some(slot) = self.expected_distance(address) {
                     self.emit_entry(linear, range.writes, S2);
@@ -657,7 +562,7 @@ impl RegionEmitter<'_> {
             "an address that is no sum of registers has no pin"
         );
         let asm = &mut self.asm;
-        asm.ldr(3, S2, STATE, pin.slot);
+        let mut sum = asm.lowerer.load_x86_pin(pin.slot);
         let displacement = address.displacement.wrapping_sub(pin.displacement);
         let base = address.base.filter(|_| !pin.has_base);
         let base = base.map(|base| (base, 0));
@@ -667,12 +572,13 @@ impl RegionEmitter<'_> {
             if is_last && displacement == 0 && (shift == 0 || shift == size) {
                 return HostAddress {
                     shift,
-                    ..HostAddress::sum(S2, register)
+                    ..HostAddress::sum(sum, register)
                 };
             }
-            asm.addsub(true, false, false, S2, S2, register, shift);
+            asm.addsub(true, false, false, S2, sum, register, shift);
+            sum = S2;
         }
-        HostAddress::displaced(S2, displacement)
+        HostAddress::displaced(sum, displacement)
     }
 
     /// Compute a host address. Returns the register that holds it, which is
@@ -738,6 +644,7 @@ impl RegionEmitter<'_> {
                     record,
                     access,
                     opened: lookup.opened(),
+                    recent: None,
                 });
                 let host = self.emit_window_translation(address, lookup, separate);
                 self.emit_address_result(host, out);
@@ -746,28 +653,47 @@ impl RegionEmitter<'_> {
                 let host = self.emit_pinned_operand(address, size, pin);
                 self.emit_address_result(host, out);
             }
-            _ if self.tests_alignment_first(size) => {
-                let other = self.cold_stub(ColdKind::SeparateAddress {
-                    record,
-                    access,
-                    opened: None,
-                });
-                let host = self.emit_aligned_translation(address, size, true, other);
-                self.emit_address_result(host, out);
+            Lookup::Separate => {
+                let recent = self.recent_place(address);
+                if recent.is_none() && !self.tests_alignment_first(size) {
+                    self.emit_separate_address(record, access, None);
+                } else {
+                    let other = self.cold_stub(ColdKind::SeparateAddress {
+                        record,
+                        access,
+                        opened: None,
+                        recent,
+                    });
+                    let host = self.emit_likely_translation(address, size, true, recent, other);
+                    self.emit_address_result(host, out);
+                }
             }
-            _ => self.emit_separate_address(record, access),
         }
         self.asm.bind(access.resume);
         Ok(())
     }
 
-    pub(super) fn emit_separate_address(&mut self, record: usize, access: ColdAddress) {
+    /// Look up an operand alone. If `recent` is an entry of the recent pages, that
+    /// entry gets its page.
+    pub(super) fn emit_separate_address(
+        &mut self,
+        record: usize,
+        access: ColdAddress,
+        recent: Option<usize>,
+    ) {
         let miss = match access.miss {
             AddressMiss::Interpret => self.cold_address_callout(record, &access),
             _ => self.cold_stub(ColdKind::Address { record, access }),
         };
-        let host = self.emit_translation(&access.address, access.size, access.write, miss);
-        self.emit_address_result(host, access.out);
+        let ColdAddress {
+            address,
+            size,
+            write,
+            out,
+            ..
+        } = access;
+        let host = self.emit_complete_translation(record, &address, size, write, recent, miss);
+        self.emit_address_result(host, out);
     }
 
     /// Queue a stub that lets the interpreter run an instruction whose operand
@@ -838,7 +764,7 @@ impl RegionEmitter<'_> {
             out,
             resume: self.asm.label(),
         };
-        self.emit_separate_address(record, access);
+        self.emit_separate_address(record, access, None);
         self.asm.bind(access.resume);
         Ok(())
     }
@@ -899,6 +825,7 @@ impl RegionEmitter<'_> {
                     record,
                     access,
                     opened: lookup.opened(),
+                    recent: None,
                 });
                 let host = self.emit_window_translation(address, lookup, separate);
                 self.emit_host_load(host, access);
@@ -907,25 +834,37 @@ impl RegionEmitter<'_> {
                 let host = self.emit_pinned_operand(address, size, pin);
                 self.emit_host_load(host, access);
             }
-            _ if self.tests_alignment_first(size) => {
-                let other = self.cold_stub(ColdKind::SeparateLoad {
-                    record,
-                    access,
-                    opened: None,
-                });
-                let host = self.emit_aligned_translation(address, size, false, other);
-                self.emit_host_load(host, access);
+            Lookup::Separate => {
+                let recent = self.recent_place(address);
+                if recent.is_none() && !self.tests_alignment_first(size) {
+                    self.emit_separate_load(record, access, None);
+                } else {
+                    let other = self.cold_stub(ColdKind::SeparateLoad {
+                        record,
+                        access,
+                        opened: None,
+                        recent,
+                    });
+                    let host = self.emit_likely_translation(address, size, false, recent, other);
+                    self.emit_host_load(host, access);
+                }
             }
-            _ => self.emit_separate_load(record, access),
         }
         self.asm.bind(access.resume);
         Ok(())
     }
 
-    /// Load with a lookup for the operand alone.
-    pub(super) fn emit_separate_load(&mut self, record: usize, access: ColdLoad) {
+    /// Load with a lookup for the operand alone, whose page the entry `recent` of the
+    /// recent pages gets.
+    pub(super) fn emit_separate_load(
+        &mut self,
+        record: usize,
+        access: ColdLoad,
+        recent: Option<usize>,
+    ) {
         let miss = self.cold_stub(ColdKind::Load { record, access });
-        let host = self.emit_translation(&access.address, access.size, false, miss);
+        let ColdLoad { address, size, .. } = access;
+        let host = self.emit_complete_translation(record, &address, size, false, recent, miss);
         self.emit_host_load(host, access);
     }
 
@@ -1028,6 +967,7 @@ impl RegionEmitter<'_> {
                     record,
                     access,
                     opened: lookup.opened(),
+                    recent: None,
                 });
                 let host = self.emit_window_translation(address, lookup, separate);
                 self.emit_host_store(host, size, source, Some(access));
@@ -1036,26 +976,43 @@ impl RegionEmitter<'_> {
                 let host = self.emit_pinned_operand(address, size, pin);
                 self.emit_host_store(host, size, source, Some(access));
             }
-            _ if self.tests_alignment_first(size) => {
-                let other = self.cold_stub(ColdKind::SeparateStore {
-                    record,
-                    access,
-                    opened: None,
-                });
-                let host = self.emit_aligned_translation(address, size, true, other);
-                self.emit_host_store(host, size, source, Some(access));
+            Lookup::Separate => {
+                let recent = self.recent_place(address);
+                if recent.is_none() && !self.tests_alignment_first(size) {
+                    self.emit_separate_store(record, access, None);
+                } else {
+                    let other = self.cold_stub(ColdKind::SeparateStore {
+                        record,
+                        access,
+                        opened: None,
+                        recent,
+                    });
+                    let host = self.emit_likely_translation(address, size, true, recent, other);
+                    self.emit_host_store(host, size, source, Some(access));
+                }
             }
-            _ => self.emit_separate_store(record, access),
         }
         self.asm.bind(access.resume);
         Ok(())
     }
 
-    /// Store with a lookup for the operand alone.
-    pub(super) fn emit_separate_store(&mut self, record: usize, access: ColdStore) {
+    /// Store with a lookup for the operand alone, whose page the entry `recent` of the
+    /// recent pages gets.
+    pub(super) fn emit_separate_store(
+        &mut self,
+        record: usize,
+        access: ColdStore,
+        recent: Option<usize>,
+    ) {
         let miss = self.cold_stub(ColdKind::Store { record, access });
-        let host = self.emit_translation(&access.address, access.size, true, miss);
-        self.emit_host_store(host, access.size, access.source, Some(access));
+        let ColdStore {
+            address,
+            size,
+            source,
+            ..
+        } = access;
+        let host = self.emit_complete_translation(record, &address, size, true, recent, miss);
+        self.emit_host_store(host, size, source, Some(access));
     }
 
     /// Store to a translated address in program order.

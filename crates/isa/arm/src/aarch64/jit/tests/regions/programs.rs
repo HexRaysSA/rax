@@ -6,6 +6,7 @@
 //! flags, memory accesses that fault, and region entries and exits at every
 //! position. A failing program is reduced to the instructions that it needs.
 
+use super::alternate_floats::on_every_host;
 use super::encodings::{Side, difference, every_extension};
 use super::tags::tag_data;
 use super::*;
@@ -585,6 +586,64 @@ fn programs_in_streaming_mode_match_the_interpreter() {
             }
         }
     });
+}
+
+/// PSTATE.SM and the controls of FEAT_AFP change between other instructions. Streaming
+/// mode ignores one of these controls.
+#[test]
+fn programs_that_change_their_mode_match_the_interpreter() {
+    let configure = |cpu: &mut AArch64Cpu| {
+        add_extensions(cpu);
+        cpu.enable_alternate_fp();
+    };
+    on_every_host(|| {
+        compare_programs_with(Setup::at(1).sctlr, configure, |random, body| {
+            for word in body.iter_mut() {
+                if is_forbidden(*word) && random.below(8) != 0 {
+                    *word = scalar_arithmetic(random);
+                }
+            }
+            for _ in 0..2 + random.below(6) {
+                let position = random.below(body.len() as u64 + 1) as usize;
+                let before = &body[position.saturating_sub(2)..position];
+                if !before.iter().any(|&word| is_exclusive(word)) {
+                    body.splice(position..position, mode_change(random));
+                }
+            }
+        });
+    });
+}
+
+/// `op s0, s1, s2` or one with the operands of double precision, with other registers.
+fn scalar_arithmetic(random: &mut Random) -> u32 {
+    let operation = random.pick(&[
+        0x1e20_2800, // fadd
+        0x1e20_0800, // fmul
+        0x1e20_1800, // fdiv
+        0x1e20_4800, // fmax
+        0x1f00_0000, // fmadd, with s0 as the addend
+    ]);
+    let is_double = random.below(2) as u32;
+    let mut register = || random.below(8) as u32;
+    operation | is_double << 22 | register() << 16 | register() << 5 | register()
+}
+
+/// A change of PSTATE.SM, PSTATE.ZA or FPCR.
+fn mode_change(random: &mut Random) -> Vec<u32> {
+    let value = random.below(8) as u32;
+    let constant = |value: u32| 0xd280_0000 | value << 5 | 22; // mov x22, #value
+    match random.below(8) {
+        // FIZ, AH and NEP, with none or some of FZ16, RMode, FZ and DN.
+        0..=3 => {
+            let others = random.pick(&[0, 0, 0x8, 0x40, 0x100, 0x1c8, 0x300]);
+            let merge = 0xf2a0_0000 | others << 5 | 22; // movk x22, #others, lsl #16
+            vec![constant(value), merge, 0xd51b_4416] // msr fpcr, x22
+        }
+        4 => vec![constant(value & 3), 0xd51b_4256], // msr svcr, x22
+        5 => vec![0xd503_477f],                      // smstart
+        6 => vec![0xd503_437f],                      // smstart sm
+        _ => vec![0xd503_427f],                      // smstop sm
+    }
 }
 
 /// Whether a CPU with every extension takes an exception for `word` in streaming

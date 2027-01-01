@@ -165,9 +165,15 @@ impl Decoder<'_> {
         }
     }
 
-    /// The address of an element or structure transfer of `bytes`, which has
-    /// to be a multiple of `alignment`.
-    fn element_address(&self, bytes: u8, alignment: u32) -> Option<Address> {
+    /// The address of a transfer of `bytes` in elements of `1 << size` bytes,
+    /// which has to be a multiple of `alignment`. With SCTLR.A, it has to be a
+    /// multiple of the size of an element, too.
+    fn element_address(&self, bytes: u8, size: u8, alignment: u32) -> Option<Address> {
+        let alignment = if self.config.strict_alignment {
+            alignment.max(1 << size)
+        } else {
+            alignment
+        };
         let base = Value::Reg(core_register(self.field(16, 4))?);
         let (offset, index) = match self.field(0, 4) {
             15 => (Offset::Const(0), Index::Offset),
@@ -218,8 +224,8 @@ impl Decoder<'_> {
             return None;
         }
         let alignment = if alignment == 0 { 1 } else { 4 << alignment };
-        let address = self.element_address(streams * registers * 8, alignment)?;
         let size = self.field(6, 2) as u8;
+        let address = self.element_address(streams * registers * 8, size, alignment)?;
         if streams == 1 {
             return self.word_transfer(d * 2, registers * 2, size, address);
         }
@@ -269,7 +275,7 @@ impl Decoder<'_> {
             size,
             target: LaneTarget::All { registers },
         };
-        let address = self.element_address(lane.bytes(), alignment)?;
+        let address = self.element_address(lane.bytes(), size, alignment)?;
         Some(SimdOp::LoadLane { lane, address })
     }
 
@@ -306,7 +312,7 @@ impl Decoder<'_> {
             size,
             target: LaneTarget::One(index),
         };
-        let address = self.element_address(lane.bytes(), alignment)?;
+        let address = self.element_address(lane.bytes(), size, alignment)?;
         Some(if self.bit(21) {
             SimdOp::LoadLane { lane, address }
         } else {
@@ -320,11 +326,18 @@ impl Decoder<'_> {
             Mnemonic::VLDR | Mnemonic::VLDM | Mnemonic::VPOP | Mnemonic::VLD1 => true,
             _ => false,
         };
+        // VLD1 and VST1 have D registers, too, but vectors are often longer.
+        let unit = match self.insn.mnemonic {
+            Mnemonic::VLD1 | Mnemonic::VST1 => 4,
+            _ if element == DOUBLEWORD => 2,
+            _ => 1,
+        };
         Some(if load {
             SimdOp::LoadWords {
                 first,
                 words,
                 element,
+                unit,
                 address,
             }
         } else {
@@ -332,6 +345,7 @@ impl Decoder<'_> {
                 first,
                 words,
                 element,
+                unit,
                 address,
             }
         })

@@ -685,11 +685,8 @@ impl Asm {
     }
 
     /// Whether FEAT_CRC32 is available on the host.
-    pub(super) fn has_crc32() -> bool {
-        #[cfg(target_arch = "aarch64")]
-        return std::arch::is_aarch64_feature_detected!("crc");
-        #[cfg(not(target_arch = "aarch64"))]
-        true
+    pub(super) fn has_crc32(&self) -> bool {
+        self.lowerer.crc_available
     }
 
     /// Complement PSTATE.C. `scratch` is free.
@@ -852,29 +849,40 @@ impl Asm {
 
     /// Load pair of X registers with a signed scaled offset.
     pub(super) fn ldp(&mut self, rt: u8, rt2: u8, rn: u8, offset: usize) {
-        self.pair(0xa940_0000, rt, rt2, rn, offset, 3);
+        self.pair(0xa940_0000, rt, rt2, rn, offset as i32, 3);
     }
 
     /// Store pair of X registers with a signed scaled offset.
     pub(super) fn stp(&mut self, rt: u8, rt2: u8, rn: u8, offset: usize) {
+        self.pair(0xa900_0000, rt, rt2, rn, offset as i32, 3);
+    }
+
+    /// Load pair of X registers from an offset that can be negative.
+    pub(super) fn ldp_signed(&mut self, rt: u8, rt2: u8, rn: u8, offset: i32) {
+        self.pair(0xa940_0000, rt, rt2, rn, offset, 3);
+    }
+
+    /// Store pair of X registers at an offset that can be negative.
+    pub(super) fn stp_signed(&mut self, rt: u8, rt2: u8, rn: u8, offset: i32) {
         self.pair(0xa900_0000, rt, rt2, rn, offset, 3);
     }
 
     /// Load pair of Q registers with a signed scaled offset.
     pub(super) fn ldp_q(&mut self, rt: u8, rt2: u8, rn: u8, offset: usize) {
-        self.pair(0xad40_0000, rt, rt2, rn, offset, 4);
+        self.pair(0xad40_0000, rt, rt2, rn, offset as i32, 4);
     }
 
     /// Store pair of Q registers with a signed scaled offset.
     pub(super) fn stp_q(&mut self, rt: u8, rt2: u8, rn: u8, offset: usize) {
-        self.pair(0xad00_0000, rt, rt2, rn, offset, 4);
+        self.pair(0xad00_0000, rt, rt2, rn, offset as i32, 4);
     }
 
-    fn pair(&mut self, opcode: u32, rt: u8, rt2: u8, rn: u8, offset: usize, scale: u32) {
-        debug_assert!(offset % (1 << scale) == 0 && offset >> scale < 64);
+    fn pair(&mut self, opcode: u32, rt: u8, rt2: u8, rn: u8, offset: i32, scale: u32) {
+        let unit = offset >> scale;
+        debug_assert!(unit << scale == offset && (-64..64).contains(&unit));
         self.word(
             opcode
-                | (((offset >> scale) as u32) << 15)
+                | ((unit as u32 & 0x7f) << 15)
                 | (u32::from(rt2) << 10)
                 | (u32::from(rn) << 5)
                 | u32::from(rt),
@@ -891,39 +899,47 @@ impl Asm {
         self.word(0x089f_fc00 | (size << 30) | (u32::from(rn) << 5) | u32::from(rt));
     }
 
-    /// LSE read-modify-write with acquire and release semantics.
-    pub(super) fn lse_rmw(&mut self, size: u32, op: LseOp, rs: u8, rt: u8, rn: u8) {
-        self.word(
+    /// LSE read-modify-write with acquire and release semantics. Like the two
+    /// instructions below, it is a loop and a barrier on a host without FEAT_LSE.
+    pub(super) fn lse_rmw(
+        &mut self,
+        size: u32,
+        op: LseOp,
+        rs: u8,
+        rt: u8,
+        rn: u8,
+    ) -> Result<(), LowerError> {
+        self.lowerer.emit_atomic_word(
             0x38e0_0000
                 | (size << 30)
                 | (u32::from(rs) << 16)
                 | ((op as u32) << 12)
                 | (u32::from(rn) << 5)
                 | u32::from(rt),
-        );
+        )
     }
 
     /// `CASAL`: compare with `rs`, store `rt`, return the old value in `rs`.
-    pub(super) fn casal(&mut self, size: u32, rs: u8, rt: u8, rn: u8) {
-        self.word(
+    pub(super) fn casal(&mut self, size: u32, rs: u8, rt: u8, rn: u8) -> Result<(), LowerError> {
+        self.lowerer.emit_atomic_word(
             0x08e0_fc00
                 | (size << 30)
                 | (u32::from(rs) << 16)
                 | (u32::from(rn) << 5)
                 | u32::from(rt),
-        );
+        )
     }
 
     /// `CASPAL` on the register pairs `rs:rs+1` and `rt:rt+1`.
-    pub(super) fn caspal(&mut self, x: bool, rs: u8, rt: u8, rn: u8) {
+    pub(super) fn caspal(&mut self, x: bool, rs: u8, rt: u8, rn: u8) -> Result<(), LowerError> {
         debug_assert!(rs % 2 == 0 && rt % 2 == 0);
-        self.word(
+        self.lowerer.emit_atomic_word(
             0x0860_fc00
                 | (u32::from(x) << 30)
                 | (u32::from(rs) << 16)
                 | (u32::from(rn) << 5)
                 | u32::from(rt),
-        );
+        )
     }
 
     pub(super) fn dmb_ish(&mut self) {

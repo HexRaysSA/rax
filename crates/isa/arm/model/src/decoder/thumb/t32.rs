@@ -684,6 +684,11 @@ impl ThumbDecoder {
             } as i64;
 
             let mnemonic = if link_bit == 1 && exchange_bit == 0 {
+                // The H bit. The target in A32 state is a word address.
+                if hw2 & 1 != 0 {
+                    let undefined = Mnemonic::UNDEFINED;
+                    return Ok(DecodedInsn::new(undefined, ExecutionState::Thumb2, raw, 4));
+                }
                 Mnemonic::BLX
             } else if link_bit == 1 {
                 Mnemonic::BL

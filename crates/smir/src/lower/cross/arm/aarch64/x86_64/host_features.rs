@@ -1,5 +1,7 @@
 //! x86-64 host extensions that `Aarch64X86_64Lowerer` may emit.
 
+use rax_core::extensions::x86_64::{Extensions, host};
+
 /// Instruction set extensions of the host that executes the lowered code.
 ///
 /// The baseline is SSE2. Every other extension is optional, whatever the
@@ -28,101 +30,51 @@ pub struct HostFeatures {
 
 impl HostFeatures {
     /// Only what every x86-64 processor has.
-    pub const fn baseline() -> Self {
-        Self {
-            sse42: false,
-            popcnt: false,
-            lzcnt: false,
-            bmi1: false,
-            bmi2: false,
-            avx: false,
-            avx2: false,
-            fma: false,
-            f16c: false,
-            aes: false,
-            pclmulqdq: false,
-            sha: false,
-            lahf: false,
-            cmpxchg16b: false,
-        }
+    pub fn baseline() -> Self {
+        Self::of(Extensions::NONE)
     }
 
     /// Every extension that the lowerer can use.
-    pub const fn all() -> Self {
-        Self {
-            sse42: true,
-            popcnt: true,
-            lzcnt: true,
-            bmi1: true,
-            bmi2: true,
-            avx: true,
-            avx2: true,
-            fma: true,
-            f16c: true,
-            aes: true,
-            pclmulqdq: true,
-            sha: true,
-            lahf: true,
-            cmpxchg16b: true,
-        }
+    pub fn all() -> Self {
+        Self::of(Extensions::ALL)
     }
 
-    /// `self` without the extensions that came with AVX or after it.
-    fn without_avx(self) -> Self {
-        Self {
-            lzcnt: false,
-            bmi1: false,
-            bmi2: false,
-            avx: false,
-            avx2: false,
-            fma: false,
-            f16c: false,
-            sha: false,
-            ..self
-        }
+    /// Whether there is code for fused operations. Without FMA, it has several
+    /// instructions of SSE4.2 for one, see [`crate::lower::x86_64::older_hosts`].
+    pub(super) fn has_fused_operations(&self) -> bool {
+        self.fma || self.sse42
+    }
+
+    /// Whether there is code for conversions from and to halves, with F16C or with
+    /// several instructions of SSE4.2.
+    pub(super) fn converts_halves(&self) -> bool {
+        self.f16c || self.sse42
     }
 
     /// The extensions of the processor that runs this build. A build for another
-    /// architecture cannot execute the code, so it reports the baseline, as does
-    /// every host while `RAX_JIT_HOST_BASELINE` is set. The value `sse4.2` of the
-    /// variable keeps the extensions older than AVX.
+    /// architecture cannot execute the code, so it reports the baseline. With
+    /// `RAX_JIT_HOST_BASELINE` or in a test, there are fewer.
     pub fn detect() -> Self {
-        #[cfg(target_arch = "x86_64")]
-        {
-            // CPUID traps in a virtual machine, so ask only once.
-            static DETECTED: std::sync::OnceLock<HostFeatures> = std::sync::OnceLock::new();
-            *DETECTED.get_or_init(|| match std::env::var_os("RAX_JIT_HOST_BASELINE") {
-                None => Self::query(),
-                Some(kept) if kept == "sse4.2" => Self::query().without_avx(),
-                Some(_) => Self::baseline(),
-            })
-        }
-        #[cfg(not(target_arch = "x86_64"))]
-        Self::baseline()
+        Self::of(host())
     }
 
-    #[cfg(target_arch = "x86_64")]
-    fn query() -> Self {
-        use std::arch::is_x86_feature_detected as has;
-        // CPUID.80000001H:ECX[0] is LAHF_LM. The feature macro does not report
-        // it.
-        let extended = std::arch::x86_64::__cpuid(0x8000_0000).eax;
-        let lahf = extended >= 0x8000_0001 && std::arch::x86_64::__cpuid(0x8000_0001).ecx & 1 != 0;
+    fn of(host: Extensions) -> Self {
+        let sse42 = Extensions::SSSE3 | Extensions::SSE41 | Extensions::SSE42;
         Self {
-            sse42: has!("ssse3") && has!("sse4.1") && has!("sse4.2"),
-            popcnt: has!("popcnt"),
-            lzcnt: has!("lzcnt"),
-            bmi1: has!("bmi1"),
-            bmi2: has!("bmi2"),
-            avx: has!("avx"),
-            avx2: has!("avx2"),
-            fma: has!("fma"),
-            f16c: has!("f16c"),
-            aes: has!("aes"),
-            pclmulqdq: has!("pclmulqdq"),
-            sha: has!("sha"),
-            lahf,
-            cmpxchg16b: has!("cmpxchg16b"),
+            sse42: host.contains(sse42),
+            popcnt: host.contains(Extensions::POPCNT),
+            lzcnt: host.contains(Extensions::LZCNT),
+            bmi1: host.contains(Extensions::BMI1),
+            bmi2: host.contains(Extensions::BMI2),
+            avx: host.contains(Extensions::AVX),
+            avx2: host.contains(Extensions::AVX2),
+            fma: host.contains(Extensions::FMA),
+            f16c: host.contains(Extensions::F16C),
+            aes: host.contains(Extensions::AES),
+            pclmulqdq: host.contains(Extensions::PCLMULQDQ),
+            sha: host.contains(Extensions::SHA),
+            lahf: host.contains(Extensions::LAHF),
+            cmpxchg16b: host.contains(Extensions::CX16),
         }
     }
 }

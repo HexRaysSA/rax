@@ -345,13 +345,17 @@ mod native {
             let warm = warm_tlb(&image);
             let in_page = literal_address(offset) % PAGE_BYTES;
             let crosses = in_page + load.bytes as u64 > PAGE_BYTES;
+            // An x86-64 host makes an access of 16 bytes itself if the TLB has both of
+            // its pages. An AArch64 host does that in linked regions, and this is none.
+            let uses_both_pages = cfg!(target_arch = "x86_64") && load.bytes == 16;
+            let calls_if_warm = u32::from(crosses && !uses_both_pages);
 
             let function = lift_program(&program);
             for level in [OptLevel::O0, OptLevel::O2] {
                 let mut optimized = function.clone();
                 optimize_function(&mut optimized, level);
                 for (inline, tlb, calls) in [
-                    (true, Some(&warm), u32::from(crosses)),
+                    (true, Some(&warm), calls_if_warm),
                     (true, Some(&cold), 1),
                     (true, None, 1),
                     (false, Some(&warm), 1),

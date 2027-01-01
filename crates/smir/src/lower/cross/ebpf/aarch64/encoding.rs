@@ -1,5 +1,7 @@
 //! AArch64 instruction encoding for the eBPF lowerer.
 
+use rax_core::extensions::aarch64::WordCheck;
+
 use super::super::label::Label;
 use super::super::plan::Width;
 use crate::lower::LowerError;
@@ -94,6 +96,7 @@ pub(super) struct Assembler {
     words: Vec<u32>,
     labels: Vec<Option<u32>>,
     fixups: Vec<(u32, Label, Field)>,
+    check: WordCheck,
 }
 
 fn sf(width: Width) -> u32 {
@@ -108,7 +111,9 @@ fn size_field(bytes: u32) -> u32 {
 }
 
 impl Assembler {
+    #[track_caller]
     pub fn emit(&mut self, word: u32) {
+        self.check.check(word);
         self.words.push(word);
     }
 
@@ -686,6 +691,12 @@ impl Assembler {
         );
     }
 
+    /// `DMB ISH`. A loop of exclusive accesses needs it to order a later load after
+    /// its store, as the LSE instructions do.
+    pub fn full_barrier(&mut self) {
+        self.emit(0xd503_3bbf);
+    }
+
     /// Sequentially consistent LSE read-modify-write; `dst` receives the
     /// previous value.
     pub fn atomic(&mut self, op: AtomicMemory, src: u8, dst: u8, base: u8, bytes: u32) {
@@ -780,6 +791,8 @@ pub(super) fn logical_immediate(value: u64, width: Width) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
+    use rax_core::extensions::aarch64 as extensions;
+
     use super::*;
     use crate::ir::types::OpWidth;
     use crate::lower::aarch64::Aarch64Lowerer;
@@ -830,7 +843,7 @@ mod tests {
     fn instruction_words() {
         // Words from `llvm-mc -triple=aarch64 -mattr=+lse -show-encoding`.
         let words = |build: fn(&mut Assembler)| {
-            let mut assembler = Assembler::default();
+            let mut assembler = extensions::with_all(Assembler::default);
             build(&mut assembler);
             assembler.words
         };

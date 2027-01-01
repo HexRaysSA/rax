@@ -212,6 +212,7 @@ impl RiscVCpu {
             self.jit.tlbs.flush();
         }
         self.jit.look_at_distances(self.instret);
+        self.jit.look_at_page_changes(self.instret);
         for host in self.jit.take_released() {
             self.mem.unwatch_code_page(host as *const u8);
         }
@@ -260,6 +261,7 @@ impl RiscVCpu {
                     ARRIVAL_WEIGHT
                 };
                 let total = self.jit.arrive(pc, weight);
+                self.jit.arrivals.add(pc, &self.x);
                 let reaches = |arrivals: u32| total >= arrivals.saturating_mul(ARRIVAL_WEIGHT);
                 compiles = if reaches(hot_threshold().max(PROFILED_ARRIVALS)) {
                     Compiles::Executed
@@ -339,9 +341,11 @@ impl RiscVCpu {
         let shares = self.jit.stops().is_empty();
         let mut code = None;
         if shares {
-            code = shared::find(&compiler.variant(policy.level, limits), &mut reader, pc);
+            let variant = compiler.variant(policy.level, limits);
+            code = shared::find(&variant, &compiler.scattered.known(), &mut reader, pc);
         }
         if code.is_none() && compiles != Compiles::Nothing {
+            compiler.set_moving_registers(self.jit.arrivals.take_moving(pc));
             self.jit.stats.compilations += 1;
             code = compiler
                 .compile(&mut reader, pc, policy.level, limits)

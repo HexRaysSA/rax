@@ -39,7 +39,6 @@ use crate::ir::types::{
 };
 
 use super::emit::{Failure, FpFlags, Home, Program, zmm_offset};
-use super::encoding::needs_fp16;
 use super::graph::{
     Bit, Bits, Byte, File, Graph, Id, Inline, NoInline, Op, Piece, Vector, X_ADD, X_AND, X_BIC,
     X_EOR, X_ORR, X_SUB, ZERO_BITS, ZERO_PIECE, constant_bits, constant_value,
@@ -199,13 +198,6 @@ impl Builder {
         self.finish_masked_stores()?;
         self.finish()?;
         if self.p.x87.is_some() && !self.p.has_only_x87() {
-            return Err(NoInline);
-        }
-        let needs_fp16 = self.p.graph.nodes.iter().any(|node| match node.op {
-            Op::Insn { word, .. } | Op::FpInsn { word, .. } => needs_fp16(word),
-            _ => false,
-        });
-        if needs_fp16 && !self.features.fp16 {
             return Err(NoInline);
         }
         Ok(self.p)

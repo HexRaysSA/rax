@@ -10,14 +10,14 @@
 //! ([`AArch64Cpu::jit_change_level_of_region`]), which provides what the regions at
 //! the new level use, and branches to the target. If the code at the instruction has
 //! no region, the burst does the same without it. A call that the embedder answers,
-//! such as one of PSCI, ends the burst.
+//! such as one of PSCI or the system call of a process, ends the burst.
 //!
 //! Native code also leaves at an access that it cannot make, because the page is
 //! that of a device or not mapped. The interpreter makes it, and the burst goes
 //! on after it or in the handler of its fault.
 
 use super::callout::{CONTINUE, LEAVE};
-use super::levels::{changes_level, is_call};
+use super::levels::{changes_level, is_call, is_supervisor_call};
 use super::*;
 use rax_smir::abi::aarch64::Aarch64GuestRegs;
 
@@ -55,6 +55,7 @@ impl AArch64Cpu {
         self.tbi_tag.store(0, Ordering::Relaxed);
         self.last_fault_level.store(0, Ordering::Relaxed);
         self.jit.multi_block_active = false;
+        let branch_type = self.btype;
         let executed = self.complete_instruction(|cpu| {
             if is_call(word) {
                 cpu.exec_exception_system(word)
@@ -62,7 +63,11 @@ impl AArch64Cpu {
                 cpu.exec_br_reg(word)
             }
         });
-        let outcome = executed.and_then(|exit| self.enter_called_level(exit));
+        let outcome = if self.jit.multi_block_user_mode {
+            executed
+        } else {
+            executed.and_then(|exit| self.enter_called_level(exit, pc, branch_type))
+        };
         self.jit.multi_block_active = true;
         registers.sp = match self.aarch32 {
             // R13 is one of the general-purpose registers, which are current here
@@ -76,7 +81,8 @@ impl AArch64Cpu {
     }
 
     /// Execute the instruction at the PC of `registers`, which is where native
-    /// code stopped, if it changes the exception level.
+    /// code stopped, if it changes the exception level. Of those of a process, it only
+    /// executes `SVC`, which is an exit for the embedder.
     ///
     /// Returns `None` with nothing changed if the dispatcher has to execute the
     /// instruction. Otherwise it has retired, and the result tells whether the
@@ -84,10 +90,19 @@ impl AArch64Cpu {
     /// `jit.fallback_exit`.
     pub(super) fn jit_change_level(&mut self, registers: &mut Aarch64GuestRegs) -> Option<bool> {
         let pc = registers.pc;
-        let word = self.jit_peek_word(pc).filter(|&word| changes_level(word))?;
+        let is_process = self.jit.multi_block_user_mode;
+        let word = self.jit_peek_word(pc).filter(|&word| {
+            if is_process {
+                is_supervisor_call(word)
+            } else {
+                changes_level(word)
+            }
+        })?;
         self.check_instruction_entry(word).ok()?;
         let exit = self.change_level(registers, word, pc).ok()?;
-        self.jit_want_levels();
+        if !is_process {
+            self.jit_want_levels();
+        }
         self.jit_count(|stats| stats.level_changes += 1);
         if !matches!(exit, CpuExit::Continue) {
             self.jit.fallback_exit = Some(Ok(exit));

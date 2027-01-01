@@ -7,7 +7,7 @@
 use crate::ir::SmirBlock;
 use crate::ir::ops::OpKind;
 use crate::ir::types::{Address, DispSize};
-use crate::optimize::access_runs;
+use crate::optimize::{access_runs, has_displaced_base};
 
 /// Most bytes that one translation covers. A longer range crosses a page more
 /// often.
@@ -54,13 +54,16 @@ impl BlockRuns {
     }
 
     /// [`Self::new`] for the accesses at the positions for which `joins` holds. The
-    /// others have a translation already.
+    /// others have a translation already. Only addresses without an index belong to
+    /// a run.
     pub fn of_accesses(
         block: &SmirBlock,
         ends: impl Fn(&OpKind) -> bool,
         joins: impl Fn(usize) -> bool,
     ) -> Self {
         let mut result = Self::default();
+        let joins =
+            |position: usize| joins(position) && has_displaced_base(&block.ops[position].kind);
         let kinds = block.ops.iter().map(|op| &op.kind);
         for run in access_runs(kinds, MAX_SPAN, ends, joins) {
             let [_, .., last] = run.accesses[..] else {

@@ -460,6 +460,8 @@ impl X86_64Vcpu {
                 interpreted: _,
             #[cfg(all(test, feature = "smir-jit"))]
                 run_loop_steps: _,
+            #[cfg(all(test, feature = "smir-jit"))]
+                jit_vector_calls: _,
             #[cfg(test)]
                 ordinary_executions: _,
             #[cfg(test)]

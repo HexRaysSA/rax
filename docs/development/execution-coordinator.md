@@ -18,7 +18,9 @@ that limit, or in turns of 32,768 instructions if the run is recorded. Under the
 same conditions, a turn of a single wall-clock AArch64, RISC-V or Hexagon vCPU, or
 of a 32-bit Arm board vCPU with native code, admits 32,768 instructions or
 packets. A synchronous exit, nonretiring state transition, or error returns
-control earlier. Device I/O is completed against the CPU that produced the exit.
+control earlier. So does a wall-clock AArch64 vCPU after at least half of its turn
+if the next [native code needs more than the rest](../architecture/smir.md#the-end-of-a-turn).
+Device I/O is completed against the CPU that produced the exit.
 
 Interprocessor requests are routed after each batch. These CPUs run up to 1,000
 instructions or packets per batch, or their whole turn:

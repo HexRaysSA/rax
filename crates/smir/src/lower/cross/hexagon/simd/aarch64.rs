@@ -1,5 +1,5 @@
 //! AdvSIMD code of a kernel. X0 holds the frame, X16 and X17 are scratch.
-use super::{Hosts, Instruction, Op};
+use super::{Hosts, Instruction, Machine, Op};
 use crate::lower::CodeBuffer;
 
 /// V8 to V15 keep values of the caller. V31 is scratch.
@@ -47,8 +47,9 @@ const BIF: u32 = 0x6ee0_1c00;
 struct Emitter<'a>(&'a mut CodeBuffer);
 
 impl Emitter<'_> {
+    #[track_caller]
     fn word(&mut self, word: u32) {
-        self.0.emit_u32(word);
+        self.0.emit_a64(word);
     }
 
     fn two(&mut self, base: u32, d: u32, n: u32) {
@@ -301,7 +302,12 @@ impl Emitter<'_> {
 }
 
 /// Every operand is in a register.
-pub(super) fn memory_operand(_: Op, _: usize) -> Option<usize> {
+pub(super) fn memory_operand(_: Op, _: usize, _: Machine) -> Option<usize> {
+    None
+}
+
+/// Results have registers of their own.
+pub(super) fn overwritten_operand(_: Op, _: Machine) -> Option<usize> {
     None
 }
 
@@ -309,8 +315,14 @@ pub(super) fn commutes(_: Op) -> bool {
     false
 }
 
-pub(super) fn emit(code: &mut CodeBuffer, instructions: &[Instruction], size: usize, hosts: Hosts) {
-    debug_assert_eq!(size, 2);
+/// Emit the instructions. AdvSIMD has all of them.
+pub(super) fn emit(
+    code: &mut CodeBuffer,
+    instructions: &[Instruction],
+    (machine, size): (Machine, usize),
+    hosts: Hosts,
+) -> Option<()> {
+    debug_assert_eq!((machine, size), (Machine::Neon, 2));
     let mut emitter = Emitter(code);
     // The loads from guest memory are in front of the stores to it.
     let (mut loads, mut stores) = (false, false);
@@ -339,4 +351,5 @@ pub(super) fn emit(code: &mut CodeBuffer, instructions: &[Instruction], size: us
     if hosts.ordered && !stores {
         emitter.order_loads(loads);
     }
+    Some(())
 }

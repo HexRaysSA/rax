@@ -2,9 +2,11 @@
 
 use std::collections::HashMap;
 use std::marker::PhantomData;
+use std::sync::Arc;
 
 use super::engine;
 use super::region::RiscVRegionExits;
+use crate::hash::FastHashSet;
 use crate::ir::SmirFunction;
 use crate::ir::types::BlockId;
 use crate::lower::{CodeBuffer, LowerError, LowerResult, SmirLowerer};
@@ -15,6 +17,9 @@ pub struct RegionOptions {
     pub(super) return_pcs: HashMap<BlockId, u64>,
     pub(super) fast_tlb: bool,
     pub(super) expects_distances: bool,
+    /// Guest PCs of the accesses that do not look at a recent page, or `None` if the
+    /// tables have no recent pages.
+    pub(super) scattered: Option<Arc<FastHashSet<u64>>>,
     pub(super) inline_atomics: bool,
     pub(super) inline_reservations: bool,
     pub(super) entry_vtype: Option<u8>,
@@ -24,6 +29,15 @@ pub struct RegionOptions {
     /// Guest addresses of calls and those behind them.
     pub(super) recursive_calls: HashMap<u64, u64>,
     pub(super) exits: RiscVRegionExits,
+}
+
+/// A compiled region.
+pub struct RegionCode {
+    pub bytes: Vec<u8>,
+    /// Its offsets refer to `bytes`.
+    pub result: LowerResult,
+    /// Sorted guest PCs of the accesses that look at a recent page.
+    pub compared_pages: Vec<u64>,
 }
 
 /// Host that RISC-V regions are compiled for.
@@ -36,10 +50,7 @@ pub trait RegionHost: Send {
     /// runtime calls is at `entry_offset` of the result. A chained exit of
     /// another region continues at offset 0 instead, which expects the state
     /// pointer in its register and the registers of the host saved.
-    fn compile(
-        func: &SmirFunction,
-        options: &RegionOptions,
-    ) -> Result<(Vec<u8>, LowerResult), LowerError>;
+    fn compile(func: &SmirFunction, options: &RegionOptions) -> Result<RegionCode, LowerError>;
 }
 
 /// Lowers RISC-V SMIR regions that work on a
@@ -51,6 +62,7 @@ pub trait RegionHost: Send {
 pub struct RiscVLowerer<H> {
     options: RegionOptions,
     code: CodeBuffer,
+    compared_pages: Vec<u64>,
     host: PhantomData<fn() -> H>,
 }
 
@@ -59,6 +71,7 @@ impl<H> Default for RiscVLowerer<H> {
         Self {
             options: RegionOptions::default(),
             code: CodeBuffer::new(),
+            compared_pages: Vec::new(),
             host: PhantomData,
         }
     }
@@ -93,6 +106,22 @@ impl<H> RiscVLowerer<H> {
     /// and only the speed of the region depends on it.
     pub fn set_expected_distances(&mut self, on: bool) {
         self.options.expects_distances = on;
+    }
+
+    /// Let loads and stores look at the last page of their base register before they look
+    /// into the whole TLB, except those at the guest PCs `scattered`. The tables at
+    /// `read_tlb_ptr` and `write_tlb_ptr` then need
+    /// [`RecentPages`](crate::abi::recent_pages::RecentPages) in front of them. The
+    /// state counts how often an access changed the page
+    /// ([`page_changes_left`](crate::abi::riscv::registers::RiscVGuestRegs::page_changes_left)),
+    /// and only the speed of the region depends on it.
+    pub fn set_recent_pages(&mut self, scattered: Arc<FastHashSet<u64>>) {
+        self.options.scattered = Some(scattered);
+    }
+
+    /// Sorted guest PCs of the accesses of the last region that look at a recent page.
+    pub fn compared_pages(&self) -> &[u64] {
+        &self.compared_pages
     }
 
     /// Run atomic memory operations of 32 and 64 bits that hit the write TLB
@@ -176,10 +205,11 @@ impl<H: RegionHost> SmirLowerer for RiscVLowerer<H> {
 
     fn lower_function(&mut self, func: &SmirFunction) -> Result<LowerResult, LowerError> {
         self.code = CodeBuffer::new();
-        let (code, result) = H::compile(func, &self.options)?;
-        self.code = CodeBuffer::with_capacity(code.len());
-        self.code.emit_bytes(&code);
-        Ok(result)
+        let region = H::compile(func, &self.options)?;
+        self.code = CodeBuffer::with_capacity(region.bytes.len());
+        self.code.emit_bytes(&region.bytes);
+        self.compared_pages = region.compared_pages;
+        Ok(region.result)
     }
 
     fn code_buffer(&self) -> &CodeBuffer {

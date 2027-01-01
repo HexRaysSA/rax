@@ -38,7 +38,7 @@ use super::asm::{CMP, CMP_UNORDERED, PAND, PANDN, POR, UCOMIS, X1, X2, X3};
 use super::encoded_instruction::Word;
 use super::float::{Extent, FloatShape};
 use super::float_convert::{DOWN, NEAREST, TRUNCATE, UP};
-use super::{A64_FPCR_OFFSET, Aarch64X86_64Lowerer, STATE};
+use super::{A64_FPCR_OFFSET, ACC, Aarch64X86_64Lowerer, RHS, STATE};
 
 /// MXCSR for the reset value of FPCR: every exception masked and none recorded,
 /// results rounded to nearest, subnormal numbers kept. Callbacks run with it.
@@ -152,11 +152,36 @@ impl Aarch64X86_64Lowerer {
     /// before the first instruction with another one.
     pub fn set_fpcr(&mut self, fpcr: u32) {
         self.controls = FloatControls::known(fpcr);
+        self.entry_controls = self.controls;
     }
 
     /// `ldmxcsr` of the value for inline code, without exceptions.
     pub(super) fn emit_load_controls(&mut self) {
         self.load_mxcsr_constant(self.controls.mxcsr());
+    }
+
+    /// Whether another linked region can leave MXCSR as it is for this one, and this
+    /// one for others. Regions that branch to each other run with the same FPCR.
+    pub(super) fn shares_mxcsr(&self) -> bool {
+        self.linked.is_some() && self.uses_host_fp && self.controls.known
+    }
+
+    /// Whether other linked regions can leave MXCSR with their exceptions to this
+    /// one, which may have to publish them.
+    pub(super) fn accepts_mxcsr(&self) -> bool {
+        self.linked.is_some() && self.entry_controls.known
+    }
+
+    /// Body of [`Stub::TakeMxcsr`](super::stubs::Stub::TakeMxcsr).
+    pub(super) fn emit_take_mxcsr_stub(&mut self) {
+        self.asm().emit_push(ACC);
+        self.code.emit_bytes(&[0x0F, 0xAE, 0x1C, 0x24]); // STMXCSR [RSP]
+        self.asm().emit_pop(ACC);
+        self.emit_add_exceptions(ACC, RHS);
+        if self.entry_controls.mxcsr() != DEFAULT_MXCSR {
+            self.load_mxcsr_constant(DEFAULT_MXCSR);
+        }
+        self.asm().emit_ret();
     }
 
     /// Give code of the runtime the MXCSR it expects. The exceptions have been

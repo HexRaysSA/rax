@@ -92,8 +92,9 @@ impl AArch64Cpu {
         Ok(value)
     }
 
+    /// [`Self::read_data_part`] without an entry in the log.
     #[inline(always)]
-    fn load_data_part(
+    pub(super) fn load_data_part(
         &self,
         va: u64,
         width: usize,
@@ -112,6 +113,11 @@ impl AArch64Cpu {
         if self.tlb_serves_access(privileged) {
             if let Some(value) = self.tlb_read(va, width) {
                 return Ok(value);
+            }
+            if let Some(pa) = self.tlb_device_address(va, width, false) {
+                self.check_data_alignment(unit.va, unit.width, true, false)?;
+                self.check_tags(va, pa, width, false)?;
+                return self.read_scalar(va, pa, width);
             }
             self.tlb_note_miss(va, false);
         }
@@ -232,6 +238,13 @@ impl AArch64Cpu {
         ))]
         if self.tlb_serves_access(privileged) {
             if self.tlb_write(va, value, width) {
+                self.log_value(true, va, width, value);
+                return Ok(());
+            }
+            if let Some(pa) = self.tlb_device_address(va, width, true) {
+                self.check_data_alignment(unit.va, unit.width, true, true)?;
+                self.check_tags(va, pa, width, true)?;
+                self.write_scalar(va, pa, width, value)?;
                 self.log_value(true, va, width, value);
                 return Ok(());
             }

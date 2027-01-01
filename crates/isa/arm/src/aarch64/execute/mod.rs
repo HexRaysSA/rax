@@ -78,7 +78,7 @@ impl AArch64Cpu {
         if self.forbids_while_streaming(insn) {
             return Err(self.streaming_exception(insn));
         }
-        let kept = (self.fpcr & FPCR_NEP != 0)
+        let kept = (self.effective_fpcr() & FPCR_NEP != 0)
             .then(|| upper_elements(insn))
             .flatten()
             .map(|upper| (upper.bits, self.v[usize::from(upper.register)]));

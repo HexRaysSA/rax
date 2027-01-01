@@ -18,6 +18,7 @@ use std::fmt::Debug;
 use std::sync::Arc;
 
 use rax_core::sync::VcpuKick;
+use rax_memory::reservations::OpenedGranule;
 
 use crate::common::cpu::{AccessType, ArmError, MemoryFaultInfo, MemoryFaultType};
 
@@ -239,6 +240,13 @@ pub trait ArmMemory: Send + Sync + Debug {
     /// Whether a device answers somewhere in the 4 KiB page at this physical
     /// address, so that a load does not have to return what was stored.
     fn has_device_in_page(&self, _page: u64) -> bool {
+        false
+    }
+
+    /// Whether [`Self::read`] and [`Self::write`] transfer the 16 bytes at `_addr`,
+    /// a multiple of 16, at once, as `FEAT_LSE2` demands of memory that several
+    /// CPUs share. A device gets an access for each register of a pair.
+    fn has_single_quadword(&self, _addr: u64) -> bool {
         false
     }
 
@@ -465,6 +473,24 @@ pub trait ArmMemory: Send + Sync + Debug {
     /// that no longer exists.
     #[doc(hidden)]
     fn readmit_direct_stores(&mut self, _page: u64) {}
+
+    /// Open the granule at `addr` for exclusive accesses of native code, see
+    /// [`Monitor::open_granule`]. The host has to be able to store to its page. A CPU
+    /// only asks for this while no other one stores there without the monitor.
+    ///
+    /// [`Monitor::open_granule`]: rax_memory::reservations::Monitor::open_granule
+    #[doc(hidden)]
+    fn open_granule(&mut self, _addr: u64) -> Option<OpenedGranule> {
+        None
+    }
+
+    /// Mark the `size` bytes at `addr` as exclusive for a load of native code that has
+    /// found their granule open with `version`. Returns false if anything has been stored
+    /// to the granule since then.
+    #[doc(hidden)]
+    fn adopt_open_granule(&mut self, _addr: u64, _size: u8, _version: u64) -> bool {
+        false
+    }
 
     // =========================================================================
     // Instruction Fetch

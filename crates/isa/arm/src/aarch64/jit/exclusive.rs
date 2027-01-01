@@ -8,9 +8,13 @@
 //! interpreter passes an armed record on to the memory system before it executes
 //! a store-exclusive.
 //!
-//! With other CPUs, native code of an x86-64 host passes its record on to the memory
-//! system before every other access, because only a load immediately before the
-//! store-exclusive makes the comparison exact.
+//! With other CPUs, only a load immediately before the store-exclusive makes the comparison
+//! exact. Where native code of an x86-64 host accesses memory in between, it uses the
+//! version of an open granule instead, see
+//! [`Monitor::open_granule`](rax_memory::reservations::Monitor::open_granule). The memory
+//! system makes the first exclusive accesses to a granule. If the store-exclusive succeeds
+//! there, the granule is opened. When native code leaves with an armed monitor or calls the
+//! CPU, it passes the monitor on to the memory system.
 //!
 //! With other CPUs, native code of an AArch64 host uses the exclusive monitor of
 //! the host. It is lost whenever the runtime executes, and the store-exclusive
@@ -21,9 +25,12 @@
 //! A checkpoint does not contain the record. The store-exclusive of a restored
 //! CPU then fails, as it may for any reason.
 
+use std::sync::atomic::Ordering;
+
 use super::*;
 use rax_smir::abi::aarch64::Aarch64GuestRegs;
-use rax_smir::abi::aarch64::exclusive_monitor::A64ExclusiveMonitor;
+use rax_smir::abi::aarch64::exclusive_monitor::{A64ExclusiveMonitor, A64FrameMonitor};
+use rax_smir::abi::aarch64::open_pages::A64OpenPage;
 
 /// The state in which native code leaves exclusive accesses to the CPU.
 pub(super) const MONITOR_IN_MEMORY: A64ExclusiveMonitor = A64ExclusiveMonitor {
@@ -257,6 +264,75 @@ impl AArch64Cpu {
         if let Ok(pa) = self.translate_address(monitor.address, false, false) {
             self.arm_memory_monitor(&monitor, pa);
         }
+    }
+
+    /// Pass the `monitor` in the frame of native code for an x86-64 host on to the memory
+    /// system. Returns false if the location has changed since the load-exclusive, or if
+    /// that cannot be found out. No monitor may stay armed then.
+    ///
+    /// The load has compared the tags of its address and has taken its exceptions.
+    pub(super) fn jit_pass_on_monitor(&mut self, monitor: &A64FrameMonitor) -> bool {
+        self.jit_count(|stats| stats.exclusives += 1);
+        // The exception that native code leaves for may still have to be reported.
+        let tag = self.tbi_tag.load(Ordering::Relaxed);
+        let fault_level = self.last_fault_level.load(Ordering::Relaxed);
+        let translation = self.translate_address(monitor.address, false, false);
+        self.tbi_tag.store(tag, Ordering::Relaxed);
+        self.last_fault_level.store(fault_level, Ordering::Relaxed);
+        let Ok(pa) = translation else {
+            return false;
+        };
+        let is_current = if monitor.host != 0 {
+            let size = monitor.size as u8;
+            self.memory.adopt_open_granule(pa, size, monitor.version)
+        } else {
+            // Loads of the CPU from other pages wait for its peers, after which the region
+            // with this monitor may be stale.
+            let loaded = self.read_observed_exclusive(pa, monitor.size as usize);
+            self.jit_drop_revoked_stores();
+            let recorded = monitor.value.map(u64::to_le_bytes);
+            matches!(loaded, Ok(Some(loaded)) if recorded.as_flattened().starts_with(&loaded))
+        };
+        if is_current {
+            let address = self.effective_data_address(monitor.address, self.current_el);
+            self.jit.fast_tlb.invalidate_write_page(address);
+            self.jit.note_memory_monitor();
+            self.jit.verify_earlier_reservation = false;
+        }
+        is_current
+    }
+
+    /// Open the granule at `address`, to which native code for an x86-64 host has just
+    /// stored exclusively, for its next exclusive accesses. The location is `pa` in physical
+    /// memory. Returns whether they find it.
+    pub(super) fn jit_open_granule(&mut self, address: u64, pa: u64) -> bool {
+        let page = address & !0xfff;
+        if self.jit.verify_mem_undo.is_some()
+            || !self.may_use_caches()
+            || !self.jit_fast_tlb_allowed()
+            || self.memory.has_allocation_tags()
+            || self.effective_data_address(address, self.current_el) != address
+            || self.jit_translate_normal_page(page, true) != Some(pa & !0xfff)
+            || self.jit_has_code_of(pa & !0xfff)
+        {
+            return false;
+        }
+        let Some(opened) = self.open_observed_granule(pa) else {
+            return false;
+        };
+        self.jit_drop_revoked_stores();
+        // Native code finds the version at the offset of the guest address.
+        if (opened.host as u64 ^ address) & 0xfff != 0 {
+            return false;
+        }
+        let page = A64OpenPage {
+            page,
+            host_addend: (opened.host as u64).wrapping_sub(address),
+            granules: opened.table as u64,
+            reserved: 0,
+        };
+        self.jit.fast_tlb.insert_open_page(self.current_el, page);
+        true
     }
 
     /// Arm the monitor of the memory system for the location of `monitor`, which

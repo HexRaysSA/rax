@@ -53,10 +53,12 @@ impl AArch64Cpu {
         }
         self.jit.exit_pc = pc;
         let outcome = self.step_user_pauth(false);
-        if matches!(outcome, Ok(CpuExit::Continue)) {
+        let continues = matches!(outcome, Ok(CpuExit::Continue));
+        if continues {
             self.jit_sample_multi_target(pc);
         }
-        self.jit.next_entry = if self.pc == pc.wrapping_add(4) {
+        // The embedder goes on after an exit, for example that of a system call.
+        self.jit.next_entry = if continues && self.pc == pc.wrapping_add(4) {
             NextEntry::None
         } else {
             NextEntry::At(self.pc)

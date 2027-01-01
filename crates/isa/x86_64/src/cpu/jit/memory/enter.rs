@@ -33,7 +33,8 @@ fn observation_buffers_have_capacity(vcpu: &X86_64Vcpu, nesting_level: u32) -> b
 }
 
 fn code_range(vcpu: &X86_64Vcpu, address: u64, size: u32) -> bool {
-    let last = address + u64::from(size) - 1;
+    // The range can end with the address space.
+    let last = address + (u64::from(size) - 1);
     vcpu.mmu.is_code_page(address) || vcpu.mmu.is_code_page(last)
 }
 

@@ -1,9 +1,11 @@
-//! AVX2 and AVX-512 code of a kernel. RDI holds the frame, RAX and the mask
-//! register K1 are scratch. Blocks of 128 bits use the short forms of the
-//! AVX2 instructions.
-use super::{Guest, Hosts, Instruction, Op, Place};
+//! AVX2, AVX-512 and SSE4.2 code of a kernel. RDI holds the frame, RAX and the
+//! mask register K1 are scratch. Blocks of 128 bits use the short forms of the
+//! AVX2 instructions, or their legacy forms on a host without AVX2.
+use super::{Guest, Hosts, Instruction, Machine, Op, Place};
 use crate::lower::CodeBuffer;
-use encoding::{FRAME, Form, LOAD, Rm, STORE, evex, first, plain, second, third, vex};
+use encoding::{
+    FRAME, Form, LOAD, REPEAT_WORD, Rm, STORE, evex, first, legacy, plain, second, third, vex,
+};
 
 mod encoding;
 mod long;
@@ -13,9 +15,12 @@ pub(super) const REGISTERS: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12
 
 struct Emitter<'a> {
     code: &'a mut CodeBuffer,
+    machine: Machine,
     /// Frame cells of a block.
     size: usize,
     hosts: Hosts<'a>,
+    /// Whether SSE lacks an instruction.
+    is_incomplete: bool,
 }
 
 fn lane(bits: u8) -> usize {
@@ -28,8 +33,11 @@ fn at(cell: usize) -> Rm {
 }
 
 /// The operand of an operation on blocks of so many cells that can come from
-/// the frame.
-pub(super) fn memory_operand(op: Op, size: usize) -> Option<usize> {
+/// the frame. SSE instructions would need aligned blocks.
+pub(super) fn memory_operand(op: Op, size: usize, machine: Machine) -> Option<usize> {
+    if machine == Machine::Sse {
+        return None;
+    }
     if size == 8
         && let Some(special) = long::memory_operand(op)
     {
@@ -64,6 +72,35 @@ pub(super) fn memory_operand(op: Op, size: usize) -> Option<usize> {
     }
 }
 
+/// The operand whose register an SSE instruction overwrites with the result, unless it
+/// has only one or can take either of two.
+pub(super) fn overwritten_operand(op: Op, machine: Machine) -> Option<usize> {
+    if machine != Machine::Sse || commutes(op) {
+        return None;
+    }
+    match op {
+        Op::Clear | Op::Extract(_) | Op::FirstWord => Some(1),
+        Op::Sub(_)
+        | Op::SubSat(..)
+        | Op::Greater(..)
+        | Op::ShiftLeft(..)
+        | Op::ShiftRight(..)
+        | Op::LeftBy(_)
+        | Op::RightBy(..)
+        | Op::ZipLow(_)
+        | Op::ZipHigh(_)
+        | Op::Even(_)
+        | Op::Odd(_)
+        | Op::BlendOdd
+        | Op::Shuffle
+        | Op::PackSat { .. }
+        | Op::FloatAdd
+        | Op::FloatSub
+        | Op::FloatMul => Some(0),
+        _ => None,
+    }
+}
+
 /// Whether the first two operands can change their places.
 pub(super) fn commutes(op: Op) -> bool {
     matches!(
@@ -88,16 +125,37 @@ pub(super) fn commutes(op: Op) -> bool {
 
 impl Emitter<'_> {
     fn instruction(&mut self, form: Form, reg: u8, v: u8, rm: Rm) {
-        if self.size == 8 {
-            evex(self.code, form, 0, reg, v, rm, 64);
-        } else {
-            vex(self.code, form, self.size == 4, reg, v, rm);
-        }
+        self.encode(form, reg, v, rm, None);
     }
 
     fn immediate(&mut self, form: Form, reg: u8, v: u8, rm: Rm, value: u8) {
-        self.instruction(form, reg, v, rm);
-        self.code.emit_u8(value);
+        self.encode(form, reg, v, rm, Some(value));
+    }
+
+    fn encode(&mut self, form: Form, reg: u8, v: u8, rm: Rm, value: Option<u8>) {
+        if self.size == 2 {
+            return self.short(form, reg, v, rm, value);
+        }
+        if self.size == 8 {
+            evex(self.code, form, 0, reg, v, rm, 64);
+        } else {
+            vex(self.code, form, true, reg, v, rm);
+        }
+        if let Some(value) = value {
+            self.code.emit_u8(value);
+        }
+    }
+
+    /// An instruction with registers of 128 bits.
+    fn short(&mut self, form: Form, reg: u8, v: u8, rm: Rm, value: Option<u8>) {
+        if self.machine == Machine::Sse {
+            self.is_incomplete |= legacy(self.code, form, reg, v, rm, value).is_none();
+            return;
+        }
+        vex(self.code, form, false, reg, v, rm);
+        if let Some(value) = value {
+            self.code.emit_u8(value);
+        }
     }
 
     /// Shift by a constant. The extension selects the kind of shift.
@@ -118,17 +176,35 @@ impl Emitter<'_> {
 
     /// Copy RAX to the low half of a register.
     fn from_general(&mut self, d: u8) {
-        vex(
-            self.code,
-            first(0x6e).with_w(),
-            false,
-            d,
-            0,
-            Rm::Register(0),
-        );
+        self.short(first(0x6e).with_w(), d, 0, Rm::Register(0), None);
+    }
+
+    /// The lowest lane of `d` in all lanes, without another register.
+    fn repeat_lowest(&mut self, bits: u8, d: u8) {
+        let same = Rm::Register(d);
+        if bits == 8 {
+            self.instruction(first(0x60), d, d, same); // PUNPCKLBW
+        }
+        if bits <= 16 {
+            // PSHUFLW and PUNPCKLQDQ
+            self.immediate(REPEAT_WORD, d, 0, same, 0);
+            self.instruction(first(0x6c), d, d, same);
+        } else {
+            let order = if bits == 32 { 0x00 } else { 0x44 };
+            self.immediate(first(0x70), d, 0, same, order); // PSHUFD
+        }
     }
 
     fn broadcast(&mut self, bits: u8, d: u8, from: Rm) {
+        if self.machine == Machine::Sse {
+            if !matches!(from, Rm::Register(register) if register == d) {
+                // MOVD or MOVQ. A lane is in a cell of the frame, or in a line of them.
+                let load = first(0x6e);
+                let load = if bits == 64 { load.with_w() } else { load };
+                self.instruction(load, d, 0, from);
+            }
+            return self.repeat_lowest(bits, d);
+        }
         let form = second([0x78, 0x79, 0x58, 0x59][lane(bits)]).long_w(bits == 64);
         if self.size == 8 {
             evex(self.code, form, 0, d, 0, from, i32::from(bits / 8));
@@ -141,7 +217,7 @@ impl Emitter<'_> {
     fn broadcast_part(&mut self, d: u8, from: Rm) {
         let form = second(0x5a);
         match self.size {
-            2 => vex(self.code, LOAD, false, d, 0, from),
+            2 => self.instruction(LOAD, d, 0, from),
             4 => vex(self.code, form, true, d, 0, from),
             _ => evex(self.code, form, 0, d, 0, from, 16),
         }
@@ -173,15 +249,7 @@ impl Emitter<'_> {
         self.from_general(d);
         self.general((value >> 64) as u64);
         // VPINSRQ
-        vex(
-            self.code,
-            third(0x22).with_w(),
-            false,
-            d,
-            d,
-            Rm::Register(0),
-        );
-        self.code.emit_u8(1);
+        self.short(third(0x22).with_w(), d, d, Rm::Register(0), Some(1));
         let same = Rm::Register(d);
         match self.size {
             2 => {}
@@ -411,8 +479,20 @@ impl Emitter<'_> {
     }
 }
 
-pub(super) fn emit(code: &mut CodeBuffer, instructions: &[Instruction], size: usize, hosts: Hosts) {
-    let mut emitter = Emitter { code, size, hosts };
+/// Emit the instructions. `None` if the host lacks one of them.
+pub(super) fn emit(
+    code: &mut CodeBuffer,
+    instructions: &[Instruction],
+    (machine, size): (Machine, usize),
+    hosts: Hosts,
+) -> Option<()> {
+    let mut emitter = Emitter {
+        code,
+        machine,
+        size,
+        hosts,
+        is_incomplete: false,
+    };
     for instruction in instructions {
         emitter.operation(instruction);
     }
@@ -420,4 +500,5 @@ pub(super) fn emit(code: &mut CodeBuffer, instructions: &[Instruction], size: us
         // The caller may use the legacy encodings of the XMM registers.
         emitter.code.emit_bytes(&[0xc5, 0xf8, 0x77]); // VZEROUPPER
     }
+    (!emitter.is_incomplete).then_some(())
 }

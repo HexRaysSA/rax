@@ -1082,7 +1082,20 @@ impl AddressSpace {
         monitor: &rax_memory::reservations::Monitor,
     ) -> Option<*mut u8> {
         let host = self.permitted_host_page(va_page, true)?;
-        (!self.observes_stores() || monitor.admits_direct_stores(host as usize)).then_some(host)
+        if self.observes_stores() {
+            return monitor.admits_direct_stores(host as usize).then_some(host);
+        }
+        // Nobody else runs now. Granules that are still open would not notice the stores.
+        monitor.readmit_direct_stores(host as usize);
+        Some(host)
+    }
+
+    /// The host address of the page at `va_page` for stores that `monitor` knows about,
+    /// whatever else is reserved in the page. See [`Monitor::open_granule`].
+    ///
+    /// [`Monitor::open_granule`]: rax_memory::reservations::Monitor::open_granule
+    pub fn writable_page(&self, va_page: u64) -> Option<*mut u8> {
+        self.permitted_host_page(va_page, true)
     }
 
     fn permitted_host_page(&self, va_page: u64, write: bool) -> Option<*mut u8> {
@@ -1215,7 +1228,7 @@ impl AddressSpace {
             return Ok(frame | (addr & PAGE_MASK));
         }
         let frame = arena
-            .alloc_zeroed()
+            .alloc_page(page)
             .map_err(|_| fault(addr, access, MemoryFaultKind::Other))?;
         if let Backing::Source { .. } = vma.backing {
             let mut buf = [0u8; PAGE_SIZE as usize];

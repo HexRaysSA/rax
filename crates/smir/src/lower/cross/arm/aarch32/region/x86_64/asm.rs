@@ -5,6 +5,7 @@
 //! otherwise.
 
 use super::super::emit::Label;
+use super::HostFeatures;
 
 pub(super) type Reg = u8;
 
@@ -33,7 +34,7 @@ pub(super) enum Rm {
 }
 
 /// `[base + disp]`.
-pub(super) fn mem(base: Reg, disp: u32) -> Rm {
+pub(super) const fn mem(base: Reg, disp: u32) -> Rm {
     Rm::Mem {
         base,
         disp: disp as i32,
@@ -90,11 +91,39 @@ pub(super) enum Cond {
 pub(super) struct Assembler {
     code: Vec<u8>,
     labels: Vec<Option<usize>>,
+    bound: usize,
     /// Position of each 32-bit field to patch with the distance to a label.
     fixups: Vec<(usize, Label)>,
+    /// The host lacks FMA, F16C or AVX2, so other instructions replace theirs.
+    lacks_vex: bool,
+    /// The same for AES-NI and for PCLMULQDQ.
+    lacks_aes: bool,
+    lacks_pclmulqdq: bool,
 }
 
 impl Assembler {
+    /// Code for a host with these extensions.
+    pub(super) fn new(features: &HostFeatures) -> Self {
+        Self {
+            lacks_vex: !features.modern,
+            lacks_aes: !features.aes,
+            lacks_pclmulqdq: !features.pclmulqdq,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn lacks_vex(&self) -> bool {
+        self.lacks_vex
+    }
+
+    pub(super) fn lacks_aes(&self) -> bool {
+        self.lacks_aes
+    }
+
+    pub(super) fn lacks_pclmulqdq(&self) -> bool {
+        self.lacks_pclmulqdq
+    }
+
     pub(super) fn position(&self) -> usize {
         self.code.len()
     }
@@ -107,6 +136,27 @@ impl Assembler {
     pub(super) fn bind(&mut self, label: Label) {
         debug_assert!(self.labels[label.0].is_none(), "a label is bound once");
         self.labels[label.0] = Some(self.code.len());
+        self.bound += 1;
+    }
+
+    /// The number of labels in front of this point. While it stays the same, no
+    /// other code leads here.
+    pub(super) fn labels_so_far(&self) -> usize {
+        self.bound
+    }
+
+    /// The instructions between two labels, for a copy of them elsewhere. Returns `None`
+    /// if one of them branches to a label.
+    pub(super) fn code_between(&self, start: Label, end: Label) -> Option<Vec<u8>> {
+        let [start, end] = [start, end].map(|label| self.labels[label.0]);
+        let place = start?..end?;
+        let has_branch = self.fixups.iter().any(|(at, _)| place.contains(at));
+        (!has_branch).then(|| self.code[place].to_vec())
+    }
+
+    /// Emits instructions from [`Self::code_between`], or others that run anywhere.
+    pub(super) fn repeat(&mut self, code: &[u8]) {
+        self.code.extend(code);
     }
 
     pub(super) fn finish(mut self) -> Vec<u8> {
@@ -220,6 +270,16 @@ impl Assembler {
         self.encode(prefix, size == 8, &opcode, register, memory, size == 1);
     }
 
+    /// Copies 1, 2 or 4 bytes from the address in RSI to the one in RDI, and adds as many to
+    /// both.
+    pub(super) fn move_string(&mut self, size: u32) {
+        match size {
+            1 => self.code.push(0xa4),
+            2 => self.code.extend([0x66, 0xa5]),
+            _ => self.code.push(0xa5),
+        }
+    }
+
     /// Loads a constant without changing the flags.
     pub(super) fn mov_imm(&mut self, destination: Rm, value: u32) {
         match destination {
@@ -274,6 +334,25 @@ impl Assembler {
     /// `rd = base + disp` modulo 2^32.
     pub(super) fn lea(&mut self, rd: Reg, base: Reg, disp: i32) {
         self.encode(None, false, &[0x8d], rd, Rm::Mem { base, disp }, false);
+    }
+
+    /// `rd = base + (index << scale)` modulo 2^32, with a scale of up to 3. RSP
+    /// is no index.
+    pub(super) fn lea_index(&mut self, rd: Reg, base: Reg, index: Reg, scale: u8) {
+        debug_assert!(index != RSP && scale < 4);
+        let rex = (rd >> 3) << 2 | (index >> 3) << 1 | base >> 3;
+        if rex != 0 {
+            self.code.push(0x40 | rex);
+        }
+        self.code.push(0x8d);
+        // A base of RBP or R13 has no form without displacement.
+        let has_displacement = base & 7 == RBP;
+        let mode = if has_displacement { 0x40 } else { 0x00 };
+        self.code.push(mode | (rd & 7) << 3 | RSP);
+        self.code.push(scale << 6 | (index & 7) << 3 | base & 7);
+        if has_displacement {
+            self.code.push(0);
+        }
     }
 
     pub(super) fn arith(&mut self, op: Arith, rd: Reg, source: Rm) {
@@ -417,6 +496,11 @@ impl Assembler {
         self.code.push(bit);
     }
 
+    /// Inverts CF.
+    pub(super) fn complement_carry(&mut self) {
+        self.code.push(0xf5);
+    }
+
     pub(super) fn bit_test_64(&mut self, operand: Rm, bit: u8) {
         self.encode(None, true, &[0x0f, 0xba], 4, operand, false);
         self.code.push(bit);
@@ -474,6 +558,11 @@ impl Assembler {
         self.code.push(0x58 | register & 7);
     }
 
+    /// Pushes 8 bytes of memory.
+    pub(super) fn push_value(&mut self, source: Rm) {
+        self.encode(None, false, &[0xff], 6, source, false);
+    }
+
     pub(super) fn ret(&mut self) {
         self.code.push(0xc3);
     }
@@ -484,6 +573,11 @@ impl Assembler {
 
     pub(super) fn jmp(&mut self, label: Label) {
         self.code.push(0xe9);
+        self.relative(label);
+    }
+
+    pub(super) fn call(&mut self, label: Label) {
+        self.code.push(0xe8);
         self.relative(label);
     }
 
@@ -619,6 +713,9 @@ mod tests {
             bytes(|asm| asm.compare_and_exchange(mem(RCX, 0), RDX, 8)),
             [0xf0, 0x48, 0x0f, 0xb1, 0x11]
         );
+        // movsb, movsw and movsd
+        let strings = [1, 2, 4].map(|size| bytes(|asm| asm.move_string(size)));
+        assert_eq!(strings, [vec![0xa4], vec![0x66, 0xa5], vec![0xa5]]);
         // movzx r10d, byte ptr [r13]
         assert_eq!(
             bytes(|asm| asm.zero_extend_8(R10, mem(R13, 0))),
@@ -634,6 +731,8 @@ mod tests {
             bytes(|asm| asm.bit_test(mem(RBP, 68), 16)),
             [0x0f, 0xba, 0x65, 0x44, 0x10]
         );
+        // cmc
+        assert_eq!(bytes(|asm| asm.complement_carry()), [0xf5]);
         // setae byte ptr [rbp + 70]
         assert_eq!(
             bytes(|asm| asm.setcc(Cond::AboveEqual, mem(RBP, 70))),
@@ -654,6 +753,33 @@ mod tests {
             bytes(|asm| asm.jmp_indirect(mem(RCX, 8))),
             [0xff, 0x61, 0x08]
         );
+        // push qword ptr [rcx + 8]
+        assert_eq!(bytes(|asm| asm.push_value(mem(RCX, 8))), [0xff, 0x71, 0x08]);
+    }
+
+    /// Expected bytes are the output of `llvm-mc -triple=x86_64 -show-encoding`.
+    #[test]
+    fn sums_of_registers_match_the_assembler() {
+        // lea r12d, [rbx + rsi]
+        assert_eq!(
+            bytes(|asm| asm.lea_index(R12, RBX, RSI, 0)),
+            [0x44, 0x8d, 0x24, 0x33]
+        );
+        // lea r8d, [r13 + 4 * r14]
+        assert_eq!(
+            bytes(|asm| asm.lea_index(R8, R13, R14, 2)),
+            [0x47, 0x8d, 0x44, 0xb5, 0x00]
+        );
+        // lea eax, [rbp + 8 * r15]
+        assert_eq!(
+            bytes(|asm| asm.lea_index(RAX, RBP, R15, 3)),
+            [0x42, 0x8d, 0x44, 0xfd, 0x00]
+        );
+        // lea r9d, [r12 + 2 * rdi]
+        assert_eq!(
+            bytes(|asm| asm.lea_index(R9, R12, RDI, 1)),
+            [0x45, 0x8d, 0x0c, 0x7c]
+        );
     }
 
     #[test]
@@ -664,14 +790,16 @@ mod tests {
             asm.bind(back);
             asm.jcc(Cond::Equal, ahead);
             asm.jmp(back);
+            asm.call(back);
             asm.bind(ahead);
             asm.ret();
         });
         assert_eq!(
             code,
             [
-                0x0f, 0x84, 0x05, 0x00, 0x00, 0x00, // je +5
+                0x0f, 0x84, 0x0a, 0x00, 0x00, 0x00, // je +10
                 0xe9, 0xf5, 0xff, 0xff, 0xff, // jmp -11
+                0xe8, 0xf0, 0xff, 0xff, 0xff, // call -16
                 0xc3,
             ]
         );

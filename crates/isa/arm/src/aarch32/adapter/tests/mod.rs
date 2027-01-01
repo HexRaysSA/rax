@@ -7,6 +7,7 @@ use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 use super::*;
 
 mod arm926_system;
+mod device_stores;
 mod fp_access;
 mod jazelle;
 mod native;

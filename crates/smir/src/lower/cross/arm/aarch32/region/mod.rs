@@ -11,14 +11,27 @@
 //! the number of the instruction that needs it. `rax-isa-arm` implements the
 //! runtime in `aarch32::jit`.
 
+mod budget;
+mod calls;
 mod copies;
 mod copy_state;
+mod crossings;
+mod deciding_loads;
 pub mod decode;
 mod effects;
 pub mod emit;
+mod fast_copy;
+mod flag_facts;
+mod flag_plan;
+mod flag_sources;
+mod layout;
 pub mod op;
+mod page_loops;
 mod pairs;
+mod placement;
+mod recent_pages;
 pub mod scalar;
+mod selects;
 pub mod simd;
 pub mod vector;
 mod windows;
@@ -37,6 +50,7 @@ use x86_64 as host;
 mod tests;
 
 use crate::abi::aarch32::region::{A32NativeState, a32_jump_target};
+use crate::hash::FastHashSet;
 use op::{Insn, Op};
 use rax_model_arm::aarch32::profile::Aarch32CoreProfile;
 
@@ -258,8 +272,8 @@ pub struct ServiceSite {
     pub thumb: bool,
     /// CPSR.IT before the instruction.
     pub it: op::ItState,
-    /// Instructions of the block that have not started, including this one.
-    /// The budget was charged for them when the block was entered.
+    /// Instructions that have not started, including this one, but that the budget was
+    /// charged for. Some of them can belong to blocks after this one.
     pub unretired: u16,
     /// Native code cannot go on after the instruction if it did not run it
     /// itself, for example because it writes the PC. The runtime must reply
@@ -345,22 +359,35 @@ impl SingleTransfer {
 #[derive(Clone, Debug)]
 pub struct CompiledRegion {
     pub code: Vec<u8>,
-    /// Offset of the code of each block. Every block can be entered.
-    pub blocks: Vec<usize>,
+    /// Offset of the code of each block that can be entered. `None` if the code relies on
+    /// condition flags that the blocks before it have not stored.
+    pub blocks: Vec<Option<usize>>,
     /// The budget each block needs to start, in instructions.
     pub budgets: Vec<u32>,
-    /// At most two for each instruction.
+    /// At most two for each instruction, and four in the first block of a loop.
     pub sites: Vec<ServiceSite>,
     /// Class of each instruction, in block order.
     pub classes: Vec<Class>,
+    /// Addresses of the instructions whose accesses look at the
+    /// [last page](crate::abi::aarch32::recent_pages) of their base register, in
+    /// ascending order.
+    pub compared: Vec<u64>,
 }
 
 /// Emits host code for `region`.
 ///
 /// `site_base` is added to every service number, so that the numbers of all
-/// regions in one cache are distinct. The code is position independent.
-pub fn compile(region: &Region, config: &RegionConfig, site_base: u32) -> CompiledRegion {
-    emit::compile::<host::Emitter>(region, config, site_base)
+/// regions in one cache are distinct. The code is position independent. The accesses
+/// of the instructions at the addresses in `scattered` do not look at the last page of
+/// their base register, because they [change it](crate::runtime::page_changes) most of
+/// the time.
+pub fn compile(
+    region: &Region,
+    config: &RegionConfig,
+    site_base: u32,
+    scattered: &FastHashSet<u64>,
+) -> CompiledRegion {
+    emit::compile::<host::Emitter>(region, config, site_base, scattered)
 }
 
 /// Emits the code shared by all regions: entry, exit and the service call.
@@ -379,6 +406,11 @@ pub struct RuntimeCode {
     pub exit: usize,
     /// Calls [`A32NativeState::service`] with the guest state saved.
     pub service: usize,
+    /// Copies the bytes of an access from two pages to
+    /// [`A32NativeState::crossing_bytes`].
+    pub load_crossing: usize,
+    /// Copies them from there to two pages.
+    pub store_crossing: usize,
     pub modes: ModeCode,
 }
 
@@ -411,6 +443,8 @@ impl A32NativeState {
         let address = |offset: usize| base as u64 + offset as u64;
         self.exit = address(runtime.exit);
         self.service_thunk = address(runtime.service);
+        self.load_crossing = address(runtime.load_crossing);
+        self.store_crossing = address(runtime.store_crossing);
         let modes = &runtime.modes;
         self.supervisor_call = address(modes.supervisor_call);
         self.exception_return = address(modes.exception_return);

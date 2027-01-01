@@ -23,7 +23,9 @@ pub(in crate::lower::cross::riscv) mod masm;
 mod memory;
 mod modes;
 mod page_loops;
+mod recent_pages;
 mod reservations;
+pub(in crate::lower::cross::riscv) mod return_tables;
 mod runs;
 mod shifted;
 mod significand;
@@ -41,23 +43,30 @@ mod vector_permute;
 mod vector_plan;
 mod vector_underflow;
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use self::analysis::{Analysis, HostRegisters, RegSet};
 use self::host_calls::HostCalls;
-use self::masm::{Cc, Gpr, Label, Masm};
+use self::masm::{Alu, Cc, Gpr, Label, Masm};
 use self::page_loops::PageLoops;
 use self::values::state_offset;
 use crate::abi::riscv::registers::RiscVGuestRegs as Regs;
-use crate::hash::FastHashSet;
+use crate::hash::{FastHashMap, FastHashSet};
 use crate::ir::ops::OpKind;
 use crate::ir::types::{BlockId, VReg, VirtualId};
 use crate::ir::{CallTarget, SmirBlock, SmirFunction, Terminator, TrapKind};
-use crate::lower::cross::riscv::lowerer::RegionOptions;
+use crate::lower::cross::riscv::lowerer::{RegionCode, RegionOptions};
 use crate::lower::positions::{self, Position};
 use crate::lower::{LowerError, LowerResult};
+use crate::optimize::constant_objects::constant_objects;
 use crate::optimize::deciding_loads::deciding_loads;
 
+#[cfg(all(
+    test,
+    feature = "jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+pub(in crate::lower::cross::riscv) use self::exits::SLICE;
 pub(in crate::lower::cross::riscv) use self::fp::Inline;
 pub(in crate::lower::cross::riscv) use self::vector::is_vector_type;
 
@@ -122,7 +131,7 @@ mod frame {
     pub const RESULT: i32 = 40;
     /// Operands of a comparison whose flags are lost before their last use.
     pub const COMPARISON: i32 = 48;
-    /// Retired count at which the retirement register reaches 0.
+    /// Retired count at which the retirement register reaches 0: the end of the slice.
     pub const BUDGET: i32 = 64;
     /// Host address of a vector access.
     pub const HOST_ADDRESS: i32 = 72;
@@ -147,6 +156,11 @@ pub(in crate::lower::cross::riscv) struct Engine<'a, M: Masm> {
     pages: Option<&'a PageLoops>,
     /// Loads that expect the last distance of their base register.
     deciding: FastHashSet<(BlockId, usize)>,
+    /// Addresses of the objects that the program names, by the operations that access
+    /// them.
+    objects: FastHashMap<(BlockId, usize), u64>,
+    /// Guest PCs of the accesses that look at a recent page.
+    compared_pages: BTreeSet<u64>,
     regions: Analysis,
     inline: Inline,
     exact_budget: bool,
@@ -160,6 +174,9 @@ pub(in crate::lower::cross::riscv) struct Engine<'a, M: Masm> {
     leave: Label,
     dispatch: Label,
     dispatch_used: bool,
+    /// The code for the end of a slice.
+    next_slice: Label,
+    next_slice_used: bool,
     /// Frame slots of virtual registers that are live across blocks.
     shared_slots: HashMap<VirtualId, i32>,
     /// End of the shared slots.
@@ -185,21 +202,20 @@ pub(super) fn unsupported<T>(what: impl std::fmt::Display) -> Result<T, LowerErr
     })
 }
 
-/// Compile `func`. The result's offsets refer to the returned code.
+/// Compile `func`.
 pub(in crate::lower::cross::riscv) fn compile<M: Masm>(
     m: M,
     func: &SmirFunction,
     options: &RegionOptions,
     inline: Inline,
     max_temporaries: usize,
-) -> Result<(Vec<u8>, LowerResult), LowerError> {
+) -> Result<RegionCode, LowerError> {
     let host = HostRegisters {
         saved: M::SAVED,
         volatile: M::VOLATILE,
         simd: M::SIMD,
         max_temporaries,
         early_underflow: M::EARLY_UNDERFLOW,
-        has_atomics: m.has_atomics(),
     };
     if func.get_block(func.entry).is_none() {
         return Err(LowerError::UndefinedLabel {
@@ -214,6 +230,7 @@ pub(in crate::lower::cross::riscv) fn compile<M: Masm>(
     let mut m = m;
     let leave = m.new_label();
     let dispatch = m.new_label();
+    let next_slice = m.new_label();
     let host_calls = HostCalls::new(&mut m, func, options);
     let writes_fcsr = func.blocks.iter().flat_map(|block| &block.ops).any(|op| {
         !matches!(op.kind, OpKind::RvFp { .. } | OpKind::RvVector { .. })
@@ -231,6 +248,12 @@ pub(in crate::lower::cross::riscv) fn compile<M: Masm>(
         } else {
             FastHashSet::default()
         },
+        objects: if options.scattered.is_some() {
+            constant_objects(func)
+        } else {
+            FastHashMap::default()
+        },
+        compared_pages: BTreeSet::new(),
         regions,
         inline,
         exact_budget,
@@ -243,6 +266,8 @@ pub(in crate::lower::cross::riscv) fn compile<M: Masm>(
         leave,
         dispatch,
         dispatch_used: false,
+        next_slice,
+        next_slice_used: false,
         shared_slots: HashMap::new(),
         block_slots: frame::VIRTUALS,
         slots_end: frame::VIRTUALS,
@@ -257,7 +282,7 @@ pub(in crate::lower::cross::riscv) fn compile<M: Masm>(
 }
 
 impl<'a, M: Masm> Engine<'a, M> {
-    fn run(mut self) -> Result<(Vec<u8>, LowerResult), LowerError> {
+    fn run(mut self) -> Result<RegionCode, LowerError> {
         for block in &self.func.blocks {
             let label = self.m.new_label();
             self.labels.insert(block.id, label);
@@ -294,6 +319,9 @@ impl<'a, M: Masm> Engine<'a, M> {
             self.emit_dispatch()?;
             self.emit_cold()?;
         }
+        if self.next_slice_used {
+            self.emit_next_slice();
+        }
         self.m.bind(self.leave);
         self.m.release_frame(self.frame_size);
         self.m.restore_host();
@@ -322,7 +350,11 @@ impl<'a, M: Masm> Engine<'a, M> {
             relocations: Vec::new(),
             stack_size: size + M::SAVED_BYTES,
         };
-        Ok((code, result))
+        Ok(RegionCode {
+            bytes: code,
+            result,
+            compared_pages: self.compared_pages.into_iter().collect(),
+        })
     }
 
     fn note_position(&mut self, position: Position) {
@@ -447,7 +479,11 @@ impl<'a, M: Masm> Engine<'a, M> {
             .copied()
             .unwrap_or(0);
         if self.exact_budget && count > 0 {
-            self.emit_budget_check(block.guest_pc, count)?;
+            if self.pages.is_some_and(|pages| pages.is_covered(block.id)) {
+                self.count_covered_block(count)?;
+            } else {
+                self.emit_budget_check(block.guest_pc, count)?;
+            }
         }
         let mut count_at_end = !self.exact_budget;
         if let Some(callout) = self.options.exits.callouts.get(&block.id).copied() {
@@ -654,7 +690,7 @@ impl<'a, M: Masm> Engine<'a, M> {
                     }
                     return self.branch_to(block.id, known, next);
                 }
-                self.emit_host_return(block.id, *target, possible_targets)?;
+                self.emit_host_return(*target, possible_targets)?;
                 self.emit_likely_targets(block.id, *target, possible_targets)?;
                 if let Some(&pc) = self.options.exits.observed_jumps.get(&block.id) {
                     self.record_jump(pc, *target)?;
@@ -769,13 +805,12 @@ impl<'a, M: Masm> Engine<'a, M> {
         target: BlockId,
         next: Option<BlockId>,
     ) -> Result<(), LowerError> {
-        let backedge = self.options.backedges.get(&(from, target)).copied();
-        self.jump_to(target, backedge, next)
+        self.jump_to(target, self.polled_edge(from, target), next)
     }
 
     /// Whether [`Self::branch_to`] emits more than a jump for this edge.
     fn edge_needs_code(&self, from: BlockId, target: BlockId) -> bool {
-        self.options.backedges.contains_key(&(from, target)) || self.counts_iterations(target)
+        self.polled_edge(from, target).is_some() || self.counts_iterations(target)
     }
 
     /// The block of `candidates` that starts at the guest address `address`.
@@ -789,22 +824,36 @@ impl<'a, M: Masm> Engine<'a, M> {
 
     /// Continue in the block of the region that starts at the guest address in
     /// `target`. Falls through when none of `likely` does.
+    ///
+    /// The blocks that probably run most often come first. A host without long
+    /// immediates compares the distance from the first of them, because the others
+    /// are seldom far from it.
     fn emit_likely_targets(
         &mut self,
         from: BlockId,
         target: VReg,
         likely: &[BlockId],
     ) -> Result<(), LowerError> {
-        if likely.is_empty() {
-            return Ok(());
+        let mut candidates = Vec::with_capacity(likely.len());
+        for (index, block) in self.func.blocks.iter().enumerate() {
+            if likely.contains(&block.id) {
+                candidates.push((self.regions.weight[index], block.guest_pc, block.id));
+            }
         }
+        candidates.sort_by_key(|&(weight, pc, _)| (std::cmp::Reverse(weight), pc));
+        let Some(&(_, first, _)) = candidates.first() else {
+            return Ok(());
+        };
         let address = self.value(target, M::T0)?;
-        for &candidate in likely {
-            let Some(block) = self.func.get_block(candidate) else {
-                continue;
-            };
-            self.m.imm(M::T1, block.guest_pc);
-            self.m.cmp(true, address, M::T1);
+        let (value, base) = if M::LONG_IMMEDIATES || candidates.len() == 1 {
+            (address, 0)
+        } else {
+            self.m.imm(M::T1, first);
+            self.m.alu(Alu::Sub, true, M::T1, address, M::T1);
+            (M::T1, first)
+        };
+        for (_, pc, candidate) in candidates {
+            self.m.cmp_imm(true, value, pc.wrapping_sub(base) as i64);
             self.branch_if_equal(from, candidate)?;
         }
         Ok(())

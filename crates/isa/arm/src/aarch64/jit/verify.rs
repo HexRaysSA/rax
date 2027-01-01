@@ -141,7 +141,7 @@ impl AArch64Cpu {
         // Step the direct interpreter strictly K instructions.
         for step_idx in 0..k {
             let step_res = if user_mode {
-                self.step_user_pauth(false)
+                self.step_user_interpreted()
             } else {
                 self.execute_instruction(true)
             };

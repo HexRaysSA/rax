@@ -115,7 +115,7 @@ impl RegionEmitter<'_> {
                 data,
                 data_width,
             } => {
-                if !Asm::has_crc32() {
+                if !self.asm.has_crc32() {
                     return Err(unsupported("CRC32 on a host without FEAT_CRC32"));
                 }
                 let size = scalar_bits(*data_width)?.trailing_zeros() - 3;

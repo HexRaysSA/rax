@@ -1,7 +1,7 @@
 //! LOCK-prefixed operations and XCHG with memory.
 //!
-//! Host atomics need FEAT_LSE and natural alignment. An operand without it goes
-//! to the interpreter.
+//! Host atomics need natural alignment. An operand without it goes to the
+//! interpreter. A host without FEAT_LSE has loops of exclusive accesses for them.
 
 use crate::ir::flags::{FlagState, FlagUpdate};
 use crate::ir::ops::{OpKind, SmirOp};
@@ -47,16 +47,6 @@ impl RegionEmitter<'_> {
             [first, second] if is_checked_compare_add(first, second) => second,
             _ => &ops[0],
         };
-        let atomic = matches!(
-            op.kind,
-            OpKind::AtomicRmw { .. }
-                | OpKind::Cas { .. }
-                | OpKind::X86Cmpxchg8b16b { .. }
-                | OpKind::AtomicCmpXadd { .. }
-        );
-        if atomic && !self.asm.has_lse() {
-            return Err(unsupported("atomic operation on a host without FEAT_LSE"));
-        }
         match &op.kind {
             OpKind::AtomicRmw {
                 dst,
@@ -125,6 +115,8 @@ impl RegionEmitter<'_> {
     fn emit_locked_barrier(&mut self) {
         match self.options.tso {
             ResolvedTsoStrategy::Relaxed | ResolvedTsoStrategy::HardwareAppleTso => {}
+            // The loop ends with a barrier.
+            _ if !self.asm.has_lse() => {}
             _ => self.asm.dmb_ish(),
         }
     }
@@ -165,7 +157,7 @@ impl RegionEmitter<'_> {
             }
             op => return Err(unsupported(format!("atomic {op:?}"))),
         };
-        self.asm.lse_rmw(size, op, operand, S1, host);
+        self.asm.lse_rmw(size, op, operand, S1, host)?;
         self.emit_locked_barrier();
         self.free_temp(host);
         // The host has zero-extended the old value.
@@ -194,7 +186,7 @@ impl RegionEmitter<'_> {
             self.asm.and(true, S0, old, value);
             self.asm.mvn(true, S0, S0);
         }
-        self.asm.casal(size, S1, S0, host);
+        self.asm.casal(size, S1, S0, host)?;
         self.asm.eor(true, S2, S1, old);
         self.asm.cbnz(true, S2, retry);
         self.free_temp(old);
@@ -217,7 +209,7 @@ impl RegionEmitter<'_> {
         }
         let host = self.emit_atomic_address(addr, size)?;
         self.asm.mov(true, S1, expected);
-        self.asm.casal(size, S1, new_value, host);
+        self.asm.casal(size, S1, new_value, host)?;
         self.emit_locked_barrier();
         self.free_temp(host);
         self.write_value(dst, S1, 8 << size)?;
@@ -261,7 +253,7 @@ impl RegionEmitter<'_> {
         self.asm.and(true, S0, S0, addend);
         self.asm.add(true, S0, old, S0);
         self.asm.mov(true, S1, old);
-        self.asm.casal(size, S1, S0, host);
+        self.asm.casal(size, S1, S0, host)?;
         self.asm.eor(true, S2, S1, old);
         self.asm.mov(true, old, S1);
         self.asm.cbnz(true, S2, retry);
@@ -282,7 +274,7 @@ impl RegionEmitter<'_> {
         self.asm.mov(wide, S1, RDX);
         self.asm.mov(wide, NEW_LOW, RBX);
         self.asm.mov(wide, NEW_HIGH, RCX);
-        self.asm.caspal(wide, S0, NEW_LOW, host);
+        self.asm.caspal(wide, S0, NEW_LOW, host)?;
         self.emit_locked_barrier();
         self.asm.eor(wide, NEW_LOW, S0, RAX);
         self.asm.eor(wide, NEW_HIGH, S1, RDX);

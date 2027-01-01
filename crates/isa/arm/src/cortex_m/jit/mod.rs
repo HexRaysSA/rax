@@ -47,6 +47,7 @@ mod link;
 mod plan;
 mod region;
 mod registers;
+mod scattered;
 mod tlb;
 mod translate;
 mod verify;
@@ -61,6 +62,7 @@ use rax_memory::code_pages::CodePageDirectory;
 use rax_memory::reservations::{Monitor, write_watches_active};
 use rax_model_arm::common::cpu::AccessType;
 use rax_smir::abi::aarch64::Aarch64GuestRegs;
+use rax_smir::runtime::page_changes::{CHANGES_PER_REPORT, ScatteredAccesses};
 use vm_memory::{GuestMemory, GuestMemoryMmap, GuestMemoryRegion};
 
 pub(super) use code_map::CodeMap;
@@ -70,7 +72,8 @@ use helpers::Context;
 use kind::{Decoded, Features};
 use link::{Links, no_links};
 use plan::{Loc, Mode, Size};
-use region::{Refusal, Region};
+use region::{Marks, Refusal, Region};
+use scattered::no_scattered_accesses;
 use tlb::{Tlb, no_pages};
 
 use super::cpu::CortexMCpu;
@@ -83,6 +86,9 @@ const HOT_ARRIVALS: u32 = 16;
 const MAX_REGIONS: usize = 4096;
 const MAX_CODE_BYTES: usize = 32 << 20;
 const _: () = assert!(MAX_REGIONS < REGION_LIMIT);
+/// Instructions after which native code returns in any case, so that the runtime sees
+/// what it reports.
+const LONGEST_RUN: u64 = 1 << 20;
 /// The requests to a processor that no other one can reach.
 static NO_REQUESTS: AtomicU32 = AtomicU32::new(0);
 
@@ -184,10 +190,14 @@ pub(super) struct Jit {
     entries: KeyMap<Entry>,
     links: Links,
     tlb: Tlb,
+    scattered: ScatteredAccesses,
     registers: Option<Box<Aarch64GuestRegs>>,
     /// The address of the next instruction if no region starts there: the
     /// interpreter reached it without a jump, or it was just looked up.
     cold: Option<u32>,
+    /// No region can contain the next instruction in the state in which the
+    /// processor executes it. One can start behind it.
+    is_excluded: bool,
     /// `None` when the processor owns its memory.
     sharing: Option<Sharing>,
     /// Whether there are other processors on the same memory.
@@ -218,7 +228,8 @@ pub(super) struct Stats {
     pub calls: u64,
     /// Those of them for which the runtime had to use the interpreter.
     pub interpreted: u64,
-    /// Instructions of the interpreter that are in RAM. Only tests count them.
+    /// Instructions of the interpreter that a region could contain, or that
+    /// are at a stop. Only tests count them.
     pub cold: u64,
     /// Faults of accesses that native code reported.
     pub faults: u64,
@@ -244,8 +255,10 @@ impl Jit {
             entries: HashMap::default(),
             links: Links::default(),
             tlb: Tlb::new(),
+            scattered: no_scattered_accesses(),
             registers: None,
             cold: None,
+            is_excluded: false,
             sharing: None,
             shared: false,
             announced: Vec::new(),
@@ -379,7 +392,11 @@ impl Jit {
         };
         let index = self.regions.len();
         let memory = cpu.memory.as_ref();
-        let compiled = Region::compile(memory, loc, features, mode, size, index, &cpu.stops);
+        let marks = Marks {
+            stops: &cpu.stops,
+            scattered: &self.scattered.known(),
+        };
+        let compiled = Region::compile(memory, loc, features, mode, size, index, marks);
         if matches!(compiled, Err(Refusal::Failed)) {
             self.stats.failed += 1;
         }
@@ -446,6 +463,7 @@ impl Jit {
         registers.store_excl_fn = helpers::store_exclusive as usize as u64;
         registers.clear_excl_fn = helpers::clear_exclusive as usize as u64;
         registers.cas_fn = helpers::compare_and_swap as usize as u64;
+        registers.page_changes_left = CHANGES_PER_REPORT;
         registers
     }
 }
@@ -542,7 +560,9 @@ impl CortexMCpu {
         if self.jit.as_deref()?.cold == Some(self.pc) {
             return None;
         }
-        let loc = registers::location(self)?;
+        let loc = registers::location(self);
+        self.jit.as_deref_mut()?.is_excluded = loc.is_none();
+        let loc = loc?;
         let mode = registers::mode(self, poll);
         let mut jit = self.jit.take()?;
         jit.poll_requests(&mut self.code);
@@ -567,14 +587,17 @@ impl CortexMCpu {
     #[inline]
     pub(super) fn note_interpreted(&mut self, pc: u32, stop: Option<&Stop>) {
         let next = self.pc;
-        let is_sequential = matches!(next.wrapping_sub(pc), 2 | 4);
+        // The start of the address space counts as reached by a jump: the
+        // instruction at its end is never in a region.
+        let is_sequential = matches!(next.checked_sub(pc), Some(2 | 4));
         // No region contains an instruction at which runs stop, but one can
         // start behind it.
         let is_cold = stop.is_none() && is_sequential && !self.stops.contains(pc.into());
-        let could_be_native = cfg!(test) && self.is_in_ram(pc, stop);
+        let is_in_ram = cfg!(test) && self.is_in_ram(pc, stop);
         if let Some(jit) = &mut self.jit {
-            jit.cold = is_cold.then_some(next);
-            jit.stats.cold += u64::from(could_be_native);
+            let is_excluded = std::mem::take(&mut jit.is_excluded);
+            jit.cold = (is_cold && !is_excluded).then_some(next);
+            jit.stats.cold += u64::from(is_in_ram && !is_excluded);
         }
     }
 
@@ -589,7 +612,14 @@ impl CortexMCpu {
                 ..
             }))
         );
-        was_fetched && pc < u32::MAX - 3 && self.memory.jit_ram_snapshot(pc.into(), &mut [0; 2])
+        if !was_fetched || pc >= u32::MAX - 3 {
+            return false;
+        }
+        let mut first = [0; 2];
+        let mut second = [0; 2];
+        self.memory.jit_ram_snapshot(pc.into(), &mut first)
+            && (!decode::is_wide(u16::from_le_bytes(first))
+                || self.memory.jit_ram_snapshot((pc + 2).into(), &mut second))
     }
 
     /// Notes a write of up to four `bytes` to memory that is about to happen.
@@ -712,8 +742,10 @@ impl Jit {
         registers::load(cpu, &mut registers, mode);
         let mut steps = 0;
         let (loc, thumb) = loop {
-            let (retired, leave) = self.enter(cpu, index, &mut registers, limit - steps, false);
+            let most = (limit - steps).min(LONGEST_RUN);
+            let (retired, leave) = self.enter(cpu, index, &mut registers, most, false);
             steps += retired;
+            self.take_page_report(&mut registers, cpu.insn_count);
             let (loc, thumb, ended) = match leave {
                 Leave::Before {
                     loc,

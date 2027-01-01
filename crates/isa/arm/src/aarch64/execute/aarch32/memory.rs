@@ -9,6 +9,8 @@ use rax_model_arm::common::cpu::{AccessType, ArmError, MemoryFaultInfo, MemoryFa
 
 pub(super) struct Aarch32Memory<'a> {
     cpu: RefCell<&'a mut AArch64Cpu>,
+    /// CPSR.E.
+    big_endian: bool,
     pub fault: RefCell<Option<ArmError>>,
     pub access: Option<ExclusiveAccess>,
     pub exclusive_failed: bool,
@@ -17,9 +19,10 @@ pub(super) struct Aarch32Memory<'a> {
 }
 
 impl<'a> Aarch32Memory<'a> {
-    pub fn new(cpu: &'a mut AArch64Cpu) -> Self {
+    pub fn new(cpu: &'a mut AArch64Cpu, big_endian: bool) -> Self {
         Self {
             cpu: RefCell::new(cpu),
+            big_endian,
             fault: RefCell::new(None),
             access: None,
             exclusive_failed: false,
@@ -34,11 +37,17 @@ impl<'a> Aarch32Memory<'a> {
         state: &mut Armv7Cpu,
     ) -> Result<Option<ExecResult>, ArmError> {
         let mut cpu = self.cpu.borrow_mut();
-        let gic_transfer = cpu.execute_aarch32_gic_transfer(instruction, state)?;
-        if gic_transfer.is_none() {
+        if cpu.is_disabled_aarch32_instruction(instruction, state) {
+            return Ok(Some(ExecResult::Undefined));
+        }
+        let transfer = match cpu.execute_aarch32_el0_transfer(instruction, state) {
+            Some(result) => Some(result),
+            None => cpu.execute_aarch32_gic_transfer(instruction, state)?,
+        };
+        if transfer.is_none() {
             cpu.check_aarch32_instruction(instruction)?;
         }
-        Ok(gic_transfer)
+        Ok(transfer)
     }
 
     fn result<T>(&self, address: u32, result: Result<T, ArmError>) -> Result<T, MemoryError> {
@@ -49,11 +58,57 @@ impl<'a> Aarch32Memory<'a> {
     }
 
     fn big_endian(&self) -> bool {
-        self.cpu.borrow().aarch32.is_some_and(|state| state.e)
+        self.big_endian
     }
 
     fn swap(&self) -> bool {
         self.big_endian() != self.cpu.borrow().memory.is_big_endian()
+    }
+
+    /// Whether the `size` bytes at `address` go on at address 0. The AArch64
+    /// accesses below do not know the end of the 32-bit address space.
+    fn wraps(address: u32, size: u32) -> bool {
+        address.checked_add(size - 1).is_none()
+    }
+
+    /// Read `N` bytes that go on at address 0.
+    fn read_wrapped<const N: usize>(&self, address: u32) -> Result<[u8; N], MemoryError> {
+        let mut bytes = [0; N];
+        for (byte, offset) in bytes.iter_mut().zip(0..) {
+            let address = address.wrapping_add(offset);
+            let result = self.cpu.borrow().mem_read_u8(u64::from(address));
+            *byte = self.result(address, result)?;
+        }
+        if self.big_endian() {
+            bytes.reverse();
+        }
+        Ok(bytes)
+    }
+
+    /// Write `bytes`, the first one of which is the least significant one, so that
+    /// they go on at address 0. A fault of a byte precedes all of the writes.
+    fn write_wrapped<const N: usize>(
+        &mut self,
+        address: u32,
+        mut bytes: [u8; N],
+    ) -> Result<(), MemoryError> {
+        if self.big_endian() {
+            bytes.reverse();
+        }
+        for offset in 0..N as u32 {
+            let address = address.wrapping_add(offset);
+            let result = self
+                .cpu
+                .borrow_mut()
+                .translate_address(u64::from(address), true, false);
+            self.result(address, result)?;
+        }
+        for (byte, offset) in bytes.into_iter().zip(0..) {
+            let address = address.wrapping_add(offset);
+            let result = self.cpu.borrow_mut().mem_write_u8(u64::from(address), byte);
+            self.result(address, result)?;
+        }
+        Ok(())
     }
 
     /// Read and reserve in one physical transaction. The instruction executor
@@ -140,6 +195,9 @@ impl ArmMemory for Aarch32Memory<'_> {
                 value as u32
             });
         }
+        if Self::wraps(address, 4) {
+            return self.read_wrapped(address).map(u32::from_le_bytes);
+        }
         let result = self.cpu.borrow().mem_read_u32(u64::from(address));
         self.result(address, result).map(|value| {
             if self.swap() {
@@ -152,6 +210,9 @@ impl ArmMemory for Aarch32Memory<'_> {
     fn read_halfword(&self, address: u32) -> Result<u16, MemoryError> {
         if let Some(value) = self.exclusive_read()? {
             return Ok(value as u16);
+        }
+        if Self::wraps(address, 2) {
+            return self.read_wrapped(address).map(u16::from_le_bytes);
         }
         let result = self.cpu.borrow().mem_read_u16(u64::from(address));
         self.result(address, result).map(|value| {
@@ -173,6 +234,9 @@ impl ArmMemory for Aarch32Memory<'_> {
         if self.exclusive_write()? {
             return Ok(());
         }
+        if Self::wraps(address, 4) {
+            return self.write_wrapped(address, value.to_le_bytes());
+        }
         let value = if self.swap() {
             value.swap_bytes()
         } else {
@@ -187,6 +251,9 @@ impl ArmMemory for Aarch32Memory<'_> {
     fn write_halfword(&mut self, address: u32, value: u16) -> Result<(), MemoryError> {
         if self.exclusive_write()? {
             return Ok(());
+        }
+        if Self::wraps(address, 2) {
+            return self.write_wrapped(address, value.to_le_bytes());
         }
         let value = if self.swap() {
             value.swap_bytes()

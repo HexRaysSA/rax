@@ -60,9 +60,30 @@ pub(super) fn code(region: &JitRegion) -> &[u8] {
     let (start, length) = region.exec.mapping_bounds();
     // SAFETY: `region` owns the readable mapping of `length` initialized bytes,
     // and nothing writes to it.
-    let code = unsafe { std::slice::from_raw_parts(start, length) };
-    let padding = code.iter().rev().take_while(|&&byte| byte == 0).count();
-    &code[..length - padding]
+    without_padding(unsafe { std::slice::from_raw_parts(start, length) })
+}
+
+/// `mapping` up to its last byte of code. The rest of a slot has INT3 on x86-64
+/// Linux hosts and zeros on the others.
+fn without_padding(mapping: &[u8]) -> &[u8] {
+    const INT3: u8 = 0xCC;
+    let Some(&filler @ (0 | INT3)) = mapping.last() else {
+        return mapping;
+    };
+    let padding = mapping.iter().rev().take_while(|&&byte| byte == filler);
+    &mapping[..mapping.len() - padding.count()]
+}
+
+#[test]
+fn the_size_of_code_does_not_contain_the_padding_of_any_host() {
+    for filler in [0, 0xCC] {
+        let mut mapping = vec![0x90, 0xC3];
+        mapping.resize(256, filler);
+        assert_eq!(without_padding(&mapping), [0x90, 0xC3]);
+    }
+    // MOV EAX, 0 and RET have zeros in front of the last byte.
+    let full = [0xB8, 0, 0, 0, 0, 0xC3];
+    assert_eq!(without_padding(&full), full);
 }
 
 /// Prints the size of the native code of every region and the time to compile

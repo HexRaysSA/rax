@@ -10,12 +10,15 @@ use crate::ir::types::{ArchReg, OpWidth, ShiftOp, SrcOperand, VReg, X86Reg};
 
 mod analysis;
 mod cfg;
+pub mod constant_objects;
 mod dead_code;
 pub mod deciding_loads;
+pub(crate) mod entry_loop;
 mod global;
 mod liveness;
 mod local;
 mod memory;
+pub mod moving_objects;
 pub mod page_loops;
 mod pipeline;
 mod registry;
@@ -24,12 +27,15 @@ pub mod shared_pages;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use analysis::accesses::{AccessRun, RunAccess, access_runs};
+pub(crate) use analysis::accesses::{
+    AccessRun, RunAccess, access_runs, has_displaced_base, ordinary_access,
+};
 pub use cfg::{block_merging, branch_folding};
 pub use dead_code::{
     dead_code_elimination, dead_code_elimination_with, dead_flag_elimination,
     dead_flag_elimination_with,
 };
+pub use entry_loop::block_weights;
 pub use global::layout::arrange_blocks;
 pub(crate) use liveness::op_fully_defines;
 pub use liveness::{flags_observed_after, flags_observed_before, terminator_reg_uses};

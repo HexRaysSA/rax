@@ -252,6 +252,44 @@ impl Harness {
         (-r) as i32
     }
 
+    /// Close `end`, the last descriptor for one end of a pipe, and wait until `peer`,
+    /// the other end, has hung up. The system call behind the wait lets the requests of
+    /// io_uring see it.
+    #[cfg(unix)]
+    pub(crate) fn hang_up(&mut self, end: u64, peer: u64) {
+        self.ok(Sysno::Close, &[end]);
+        self.await_hang_up(peer);
+        self.ok(Sysno::Getpid, &[]);
+    }
+
+    /// Wait until the other end of the pipe `fd` has no descriptor. A process that
+    /// another test starts has copies of all host descriptors, also of those that are
+    /// close-on-exec, until it runs its program.
+    #[cfg(unix)]
+    pub(crate) fn await_hang_up(&self, fd: u64) {
+        use crate::filesystem::fd::FileObject;
+        use std::os::fd::AsRawFd;
+
+        let file = self.proc.state.fds.file(fd as i32).unwrap();
+        let host_fd = match &file.object {
+            FileObject::PipeRead(end) => end.as_raw_fd(),
+            FileObject::PipeWrite(end) => end.as_raw_fd(),
+            _ => panic!("descriptor {fd} is not a pipe of the host"),
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            let ready = crate::host::poll(&[(host_fd, false, false)], 0).unwrap();
+            if ready[0].hangup || ready[0].error {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "a descriptor for the other end of {fd} is still open"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
     pub(crate) fn anon(&mut self, len: u64, prot: u64, shared: bool) -> u64 {
         let kind = if shared { MAP_SHARED } else { MAP_PRIVATE };
         self.ok(

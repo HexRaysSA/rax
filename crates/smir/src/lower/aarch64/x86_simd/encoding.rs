@@ -204,17 +204,6 @@ pub(super) const fn scalar_fp(word: u32, lane: u32) -> u32 {
     base | fp_type(lane)
 }
 
-/// Whether a floating-point instruction belongs to FEAT_FP16. The conversions
-/// between half precision and other formats do not.
-pub(super) const fn needs_fp16(word: u32) -> bool {
-    // The vector forms and the scalar forms in the vector encoding space.
-    let is_vector = word & 0x9f60_c400 == 0x0e40_0400 || word & 0x9f7e_0c00 == 0x0e78_0800;
-    let is_scalar_vector = word & 0xdf60_c400 == 0x5e40_0400 || word & 0xdf7e_0c00 == 0x5e78_0800;
-    let is_half = word & 0x7ec0_0000 == 0x1ec0_0000;
-    let is_precision_conversion = word & 0xff3e_7c00 == 0x1e22_4000;
-    is_vector || is_scalar_vector || is_half && !is_precision_conversion
-}
-
 /// The `ftype` field of scalar floating-point instructions.
 pub(super) const fn fp_type(lane: u32) -> u32 {
     match lane {
@@ -376,6 +365,9 @@ mod tests {
     /// The words come from `llvm-mc -triple=aarch64 -mattr=+fullfp16`.
     #[test]
     fn half_precision_arithmetic_needs_fp16() {
+        use rax_core::extensions::aarch64::{Extensions, needed_by};
+
+        let needs_fp16 = |word| needed_by(word).contains(Extensions::FP16);
         for word in [
             vector_fp(FADD, 2),
             vector_fp(FMLA, 2),

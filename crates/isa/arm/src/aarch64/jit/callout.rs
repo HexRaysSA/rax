@@ -11,6 +11,7 @@
 //! past the next timer deadline, and it ends when the instruction moved the
 //! deadline or made an interrupt deliverable.
 
+use super::interpreted::LeftAccess;
 use super::*;
 use crate::aarch64::execute::math::mask_fpsr;
 use crate::aarch64::{NUM_GPRS, NUM_SIMD_REGS};
@@ -120,7 +121,7 @@ impl AArch64Cpu {
     /// `retired` instructions since it was entered.
     pub(super) fn interpret_callout(&mut self, retired: u64) -> Result<CpuExit, ArmError> {
         self.synchronize_burst_clock(retired)?;
-        self.jit_count(|stats| stats.fallback_instructions += 1);
+        let callout = self.jit_start_callout();
         if self.jit.verify_mem_undo.is_some() {
             self.jit.verify_fallback_dirty = true;
         }
@@ -133,10 +134,11 @@ impl AArch64Cpu {
         // The interpreter must not take this for an access of native code.
         self.jit.multi_block_active = false;
         let result = if self.jit.multi_block_user_mode {
-            self.step_user_pauth(false)
+            self.step_user_interpreted()
         } else {
             self.execute_instruction(true)
         };
+        self.jit_end_callout(callout, &result);
         self.jit.multi_block_active = true;
         (self.insn_count, self.cycle_count) = counts;
         self.jit_drop_revoked_stores();
@@ -228,14 +230,15 @@ pub(crate) unsafe extern "C" fn rax_a64_exec_fallback_insn(
     LEAVE
 }
 
-/// Interpret the load or store at `guest_pc` in the middle of a block, after
+/// Complete the load or store at `guest_pc` in the middle of a block, after
 /// `completed` instructions of it. The block counts all its instructions when it
 /// ends, so `state.retired_count` includes these and the access only if native
 /// code leaves.
 ///
 /// Later accesses to the pages of the `bytes` bytes at `addr` can be inline.
-/// `access` has the `Aarch64GuestRegs::ACCESS_*` bits. The result can also be
-/// `Aarch64GuestRegs::ACCESS_REPEATS` if they permit that.
+/// `access` has the `Aarch64GuestRegs::ACCESS_*` bits. If they permit it and the
+/// TLB only lacked the page, the result is `Aarch64GuestRegs::ACCESS_REPEATS`.
+/// Otherwise, the interpreter executes the instruction.
 ///
 /// # Safety
 ///
@@ -262,6 +265,21 @@ pub(crate) unsafe extern "C" fn rax_a64_access_callout(
             } else if cpu.jit_move_structures_across_pages(registers, guest_pc, addr, bytes) {
                 return CONTINUE;
             }
+        }
+        if let Some(cpu) = (registers.ctx as *mut AArch64Cpu).as_mut() {
+            let left = LeftAccess {
+                address: addr,
+                bytes,
+                is_write: access & Aarch64GuestRegs::ACCESS_WRITES != 0,
+            };
+            let unprivileged = access & Aarch64GuestRegs::ACCESS_UNPRIVILEGED != 0;
+            if access & Aarch64GuestRegs::ACCESS_RETRIES != 0
+                && cpu.jit_provide_left_page(left, unprivileged)
+            {
+                cpu.jit_count(|stats| stats.access_calls += 1);
+                return Aarch64GuestRegs::ACCESS_REPEATS;
+            }
+            cpu.jit_count_left_access(left);
         }
         let counted = registers.retired_count;
         registers.retired_count = counted.saturating_add(completed);

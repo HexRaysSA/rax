@@ -4,8 +4,9 @@
 //! the host address of the lowest one. The accesses behind it only compare this
 //! address with 0, which stands for a missing translation: the range crosses a
 //! page, the page has no entry, or a callback has run since the lookup. Such an
-//! access looks up its own address out of line, and calls its callback if that
-//! misses as well.
+//! access looks up its own address out of line. If that misses as well, it looks
+//! for two pages, see [`page_crossings`](super::page_crossings), and then calls its
+//! callback.
 
 use crate::ir::SmirFunction;
 use crate::ir::ops::{ArmRuntimeOp, OpKind};
@@ -42,8 +43,6 @@ enum GuestAddress {
     /// To be computed. The access is the first of a run if `starts` has a place.
     Of {
         address: Address,
-        bytes: i64,
-        writes: bool,
         starts: Option<Place>,
     },
 }
@@ -53,6 +52,8 @@ pub(super) struct Translation {
     pub(super) mem: Mem,
     miss: Option<usize>,
     guest: GuestAddress,
+    bytes: i64,
+    writes: bool,
 }
 
 /// Number of the guest register that `address` starts from, with SP as 31. An
@@ -142,14 +143,14 @@ impl Aarch64X86_64Lowerer {
                 },
                 miss: None,
                 guest: GuestAddress::Register(register),
+                bytes,
+                writes,
             });
         }
         let base = base_number(address);
         if let Some(member) = self.run_member(bytes) {
             let guest = |starts: Option<Place>| GuestAddress::Of {
                 address: address.clone(),
-                bytes,
-                writes,
                 starts,
             };
             let active = self.active_runs.iter().find(|run| run.run == member.run);
@@ -159,6 +160,8 @@ impl Aarch64X86_64Lowerer {
                     mem: Mem::at(base, member.offset as i32),
                     miss: Some(miss),
                     guest: guest(None),
+                    bytes,
+                    writes,
                 });
             }
             let run = self.block_plan().map(|plan| plan.runs.run(&member));
@@ -184,6 +187,8 @@ impl Aarch64X86_64Lowerer {
                     mem: Mem::at(host, member.offset as i32),
                     miss: Some(miss),
                     guest: guest(Some(place)),
+                    bytes,
+                    writes,
                 });
             }
         }
@@ -193,6 +198,8 @@ impl Aarch64X86_64Lowerer {
             mem,
             miss: Some(miss),
             guest: GuestAddress::Register(register),
+            bytes,
+            writes,
         })
     }
 
@@ -221,25 +228,28 @@ impl Aarch64X86_64Lowerer {
         inline: impl Fn(&mut Self, Mem) -> Result<(), LowerError> + Send + 'static,
         callback: impl FnOnce(&mut Self, PhysReg) -> Result<(), LowerError> + Send + 'static,
     ) {
-        let Translation { miss, guest, .. } = translation;
+        let Translation {
+            miss,
+            guest,
+            bytes,
+            writes,
+            ..
+        } = translation;
         let Some(miss) = miss else { return };
         match guest {
-            GuestAddress::Register(register) => {
-                self.emit_cold_path(vec![miss], move |s| callback(s, register));
-            }
-            GuestAddress::Of {
-                address,
-                bytes,
-                writes,
-                starts,
-            } => self.emit_cold_path(vec![miss], move |s| {
+            GuestAddress::Register(register) => self.emit_cold_path(vec![miss], move |s| {
+                s.emit_missed_access(register, bytes, writes, &inline, callback)
+            }),
+            GuestAddress::Of { address, starts } => self.emit_cold_path(vec![miss], move |s| {
                 if let Some(place) = starts {
                     s.emit_forget(place);
                 }
                 let register = s.guest_address(&address, guest_pc)?;
                 let (mem, miss) = s.emit_tlb_lookup(guest_pc, register, bytes, writes)?;
                 inline(s, mem)?;
-                s.emit_cold_path(vec![miss], move |s| callback(s, register));
+                s.emit_cold_path(vec![miss], move |s| {
+                    s.emit_missed_access(register, bytes, writes, &inline, callback)
+                });
                 Ok(())
             }),
         }

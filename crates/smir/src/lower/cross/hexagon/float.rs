@@ -6,6 +6,8 @@
 use crate::ir::ops::HexFpOp;
 use crate::ir::types::Condition;
 use HexFpOp::*;
+#[cfg(target_arch = "x86_64")]
+use rax_core::extensions::x86_64::{self as extensions, Extensions};
 use rax_model_hexagon::fp::{FpStatus, USR_FPINPF};
 
 /// Rounding mode of USR. Zero rounds to the nearest value.
@@ -121,10 +123,14 @@ impl FloatOp {
 
     /// Whether the code of this host covers the operation.
     pub(super) fn available(self) -> bool {
-        // Two rounded operations do not replace a fused one.
+        // Two rounded operations do not replace a fused one. The sequence for a host
+        // without FMA has instructions of SSE4.2.
         #[cfg(target_arch = "x86_64")]
-        if matches!(self, Fused { .. }) && !std::arch::is_x86_feature_detected!("fma") {
-            return false;
+        if matches!(self, Fused { .. }) {
+            let host = extensions::host();
+            if !host.contains(Extensions::FMA) && !host.contains(Extensions::SSE42) {
+                return false;
+            }
         }
         self.number().is_some()
     }

@@ -44,15 +44,22 @@ pub(super) enum Stub {
     Return,
     /// Return from an entry of a linked region that must not start it.
     Refuse,
+    /// Publish the exceptions that another linked region has left in MXCSR.
+    TakeMxcsr,
     /// Raise the limit of the retirement count, see
     /// [`retirement_limit`](super::retirement_limit).
     RaiseLimit,
     /// Pass an armed exclusive monitor on to the runtime.
     HandOffMonitor,
+    /// Look for both pages of an access with a missing entry, see
+    /// [`page_crossings`](super::page_crossings).
+    LookUpTwoPages { bytes: u8, writes: bool },
+    /// Move the operand of a store of this many bytes from the call block to its pages.
+    StoreToTwoPages(u8),
 }
 
 /// A stub may use those that follow it.
-const STUBS: [Stub; 11] = [
+const STUBS: [Stub; 18] = [
     Stub::Spill,
     Stub::Reload,
     Stub::Exit,
@@ -62,9 +69,20 @@ const STUBS: [Stub; 11] = [
     Stub::Link(3),
     Stub::Return,
     Stub::Refuse,
+    Stub::TakeMxcsr,
     Stub::RaiseLimit,
     Stub::HandOffMonitor,
+    lookup_stub(16, false),
+    lookup_stub(16, true),
+    lookup_stub(32, false),
+    lookup_stub(32, true),
+    Stub::StoreToTwoPages(16),
+    Stub::StoreToTwoPages(32),
 ];
+
+const fn lookup_stub(bytes: u8, writes: bool) -> Stub {
+    Stub::LookUpTwoPages { bytes, writes }
+}
 
 /// Frame slots of pointers that native code reads on hot paths. None of them is
 /// null, unlike the fields of the guest state they come from.
@@ -109,7 +127,9 @@ impl Aarch64X86_64Lowerer {
         self.emit_reset_monitor();
         if self.uses_host_fp {
             self.mxcsr_slot = self.frame_slot(8);
-            self.emit_load_controls();
+            if !self.shares_mxcsr() {
+                self.emit_load_controls();
+            }
         }
         self.emit_load_guest_registers(true);
     }
@@ -184,11 +204,13 @@ impl Aarch64X86_64Lowerer {
     /// missing. The caller of the native code runs it in the interpreter.
     /// It adds the instructions of the block before it to those that have been
     /// counted, unless a linked region does.
-    pub(super) fn emit_fault_bail(&mut self, guest_pc: u64) {
+    pub(super) fn emit_fault_bail(&mut self, guest_pc: u64) -> Result<(), LowerError> {
+        self.publish_nzcv_before_exit()?;
         if self.linked.is_some() {
             self.emit_count_instructions(self.position(guest_pc).completed);
         }
         self.emit_exit_to_guest_addr_with_reason(guest_pc, Aarch64GuestRegs::EXIT_REASON_FAULT);
+        Ok(())
     }
 
     pub(super) fn emit_stub_call(&mut self, stub: Stub) {
@@ -227,8 +249,13 @@ impl Aarch64X86_64Lowerer {
                 Stub::Link(branch_type) => self.emit_link_stub(branch_type),
                 Stub::Return => self.emit_return_stub(),
                 Stub::Refuse => self.emit_refuse_stub(),
+                Stub::TakeMxcsr => self.emit_take_mxcsr_stub(),
                 Stub::RaiseLimit => self.emit_raise_stub(),
                 Stub::HandOffMonitor => self.emit_hand_off_stub()?,
+                Stub::LookUpTwoPages { bytes, writes } => {
+                    self.emit_two_page_lookup_stub(bytes, writes)?
+                }
+                Stub::StoreToTwoPages(bytes) => self.emit_split_store_stub(bytes)?,
             }
         }
         self.stub_uses.clear();
@@ -288,12 +315,17 @@ impl Aarch64X86_64Lowerer {
     /// Bring the guest state up to date for the code after this function. Only
     /// native code can use NZCV before [`Self::emit_publish_nzcv`].
     pub(super) fn emit_publish_at_exit(&mut self) {
+        self.emit_publish_mxcsr();
+        self.emit_store_guest_registers(true);
+        self.emit_hand_off_monitor();
+    }
+
+    /// End the use of MXCSR by this function. Uses `ACC` and `RHS`.
+    pub(super) fn emit_publish_mxcsr(&mut self) {
         if self.uses_host_fp {
             self.emit_publish_exceptions(ACC, RHS);
             self.emit_reset_controls();
         }
-        self.emit_store_guest_registers(true);
-        self.emit_hand_off_monitor();
     }
 
     /// Return to the caller, whose registers are in the frame.
@@ -309,31 +341,32 @@ impl Aarch64X86_64Lowerer {
 
     /// Add the floating-point exceptions that MXCSR has recorded to FPSR.
     fn emit_publish_exceptions(&mut self, first: PhysReg, second: PhysReg) {
-        self.emit_read_exceptions(first, second);
-        self.asm().emit_alu_mem_disp(
+        let slot = self.mxcsr_slot;
+        self.emit_store_mxcsr(slot);
+        self.asm()
+            .emit_mov_rm(first, PhysReg::Rbp, slot, OpWidth::W32);
+        self.emit_add_exceptions(first, second);
+    }
+
+    /// Add the exceptions of the MXCSR in `value` to FPSR, which has IOC, DZC, OFC,
+    /// UFC and IXC in bits 0 to 4. MXCSR has the last four one bit further up. Changes
+    /// `value` and `scratch`.
+    pub(super) fn emit_add_exceptions(&mut self, value: PhysReg, scratch: PhysReg) {
+        let mut e = self.asm();
+        e.emit_and_ri(value, MXCSR_EXCEPTIONS, OpWidth::W32);
+        e.emit_mov_rr(scratch, value, OpWidth::W32);
+        e.emit_and_ri(value, 1, OpWidth::W32);
+        e.emit_shr_ri(scratch, 1, OpWidth::W32);
+        e.emit_or_rr(value, scratch, OpWidth::W32);
+        e.emit_alu_mem_disp(
             0x08, // OR [mem], reg
-            first,
+            value,
             STATE,
             A64_FPSR_OFFSET,
             DispSize::Auto,
             OpWidth::W32,
             crate::ir::ops::X86AluEncoding::RmReg,
         );
-    }
-
-    /// Set `result` to the exceptions that MXCSR has recorded, in the positions
-    /// of FPSR. The exceptions are IOC, DZC, OFC, UFC and IXC in bits 0 to 4
-    /// there. MXCSR has the last four one bit further up.
-    fn emit_read_exceptions(&mut self, result: PhysReg, scratch: PhysReg) {
-        let slot = self.mxcsr_slot;
-        self.emit_store_mxcsr(slot);
-        let mut e = self.asm();
-        e.emit_mov_rm(result, PhysReg::Rbp, slot, OpWidth::W32);
-        e.emit_and_ri(result, MXCSR_EXCEPTIONS, OpWidth::W32);
-        e.emit_mov_rr(scratch, result, OpWidth::W32);
-        e.emit_and_ri(result, 1, OpWidth::W32);
-        e.emit_shr_ri(scratch, 1, OpWidth::W32);
-        e.emit_or_rr(result, scratch, OpWidth::W32);
     }
 
     /// Move the recorded exceptions to FPSR, for an operation that accesses it.

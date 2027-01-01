@@ -1,104 +1,57 @@
 //! Opt-in account of where a guest's instructions and host time went.
 //!
 //! `RAX_JIT_STATS` attaches the counters to each CPU, which reports them on
-//! stderr when it is dropped. Classifying an interpreted instruction reads its
+//! stderr when it is dropped. Counting an interpreted instruction reads its
 //! word again, so a run with counters is slower than one without. The counters
 //! are derived diagnostics: they are neither guest state nor checkpointed.
+//! [`super::interpreted`] has the causes of interpreted instructions.
 
 use std::cmp::Reverse;
 use std::fmt;
+use std::hash::Hash;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use super::words::{is_interpreted_word, lifted_word};
+use super::interpreted::{CalloutCause, InterpretCause, LeftAccess};
 use super::*;
+use crate::aarch32::jit::RegionStats;
 use rax_smir::hash::FastHashMap;
 
 /// Number of instruction words of each kind that a report lists.
 const REPORTED_WORDS: usize = 12;
 
-/// Why the interpreter, rather than native code, executed an instruction.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum InterpretCause {
-    /// No region starts here and the address is not hot yet.
-    Cold,
-    /// A region was refused because stack-alignment checking applies.
-    StackAlignment,
-    /// A region was refused for another reason, such as disabled FP access, or
-    /// left at its first instruction because a memory access was refused.
-    Refused,
-    /// The remaining budget is smaller than the region's longest pass.
-    Budget,
-    /// The instruction follows one that ended a region.
-    AfterFrontier,
-    /// `MRS`.
-    SystemRead,
-    /// `MSR`, including the immediate forms.
-    SystemWrite,
-    /// `SYS`: cache and TLB maintenance, address translation, `DC ZVA`.
-    Maintenance,
-    /// Hint space, which holds `BTI`, `PACIASP`, `AUTIASP`, `WFE` and `WFI`.
-    Hint,
-    /// `ISB` and `SB`.
-    Barrier,
-    /// `SVC`, `HVC`, `SMC`, `BRK`, `HLT`, `ERET` and `UDF`.
-    Exception,
-    /// The compiler rejected the region that starts here.
-    Uncompiled,
+/// An instruction of cold code that was interpreted more often than this deserves a look.
+/// Its address needs far fewer arrivals to become hot, but it can have more than one
+/// entry before it.
+const COLD_TIMES: u32 = 1000;
+
+/// How often each word occurred, and where it did last.
+#[derive(Debug)]
+struct WordCounts<K>(FastHashMap<(K, u32), (u64, u64)>);
+
+impl<K> Default for WordCounts<K> {
+    fn default() -> Self {
+        Self(FastHashMap::default())
+    }
 }
 
-impl InterpretCause {
-    const NAMES: [&'static str; 12] = [
-        "cold",
-        "stack-alignment",
-        "refused",
-        "budget",
-        "after-frontier",
-        "system-read",
-        "system-write",
-        "maintenance",
-        "hint",
-        "barrier",
-        "exception",
-        "uncompiled",
-    ];
-
-    /// Class of an exception or system instruction, or `None` for others. Regions
-    /// contain most system instructions, so the interpreter gets one where no
-    /// region runs or where it was the first instruction of a budget.
-    fn of_frontier(raw: u32) -> Option<Self> {
-        if !is_interpreted_word(raw) {
-            return None;
-        }
-        // System instruction space: L is bit 21 and op0 is bits 20:19.
-        if raw & 0xffc0_0000 != 0xd500_0000 {
-            return Some(Self::Exception);
-        }
-        let read = raw & (1 << 21) != 0;
-        let op0 = (raw >> 19) & 3;
-        let crn = (raw >> 12) & 0xf;
-        Some(match (op0, crn) {
-            (2 | 3, _) if read => Self::SystemRead,
-            (2 | 3, _) => Self::SystemWrite,
-            (1, _) => Self::Maintenance,
-            (_, 2) => Self::Hint,
-            (_, 3) => Self::Barrier,
-            _ => Self::SystemWrite,
-        })
+impl<K: Copy + Eq + Hash> WordCounts<K> {
+    /// Count `word` at `pc` for `cause`.
+    fn add(&mut self, cause: K, pc: u64, word: u32) {
+        let (count, place) = self.0.entry((cause, word)).or_default();
+        *count += 1;
+        *place = pc;
     }
 
-    /// Whether the instruction itself, and not its context, stopped native code.
-    fn is_frontier(self) -> bool {
-        matches!(
-            self,
-            Self::SystemRead
-                | Self::SystemWrite
-                | Self::Maintenance
-                | Self::Hint
-                | Self::Barrier
-                | Self::Exception
-                | Self::Uncompiled
-        )
+    /// The most frequent ones as `(cause, word, count, place)`.
+    fn most_frequent(&self) -> Vec<(K, u32, u64, u64)> {
+        let entries = self.0.iter();
+        let mut words: Vec<_> = entries
+            .map(|(&(cause, word), &(count, place))| (cause, word, count, place))
+            .collect();
+        words.sort_unstable_by_key(|&(_, word, count, _)| (Reverse(count), word));
+        words.truncate(REPORTED_WORDS);
+        words
     }
 }
 
@@ -124,12 +77,31 @@ pub struct Aarch64JitStats {
     page_changes: FastHashMap<u64, u64>,
     /// Instructions run by the one-instruction native tier.
     pub bounded_instructions: u64,
-    /// Interpreted instruction attempts by [`InterpretCause`].
-    interpreted: [u64; InterpretCause::NAMES.len()],
+    /// Attempts of instructions that the dispatcher interpreted, by
+    /// [`InterpretCause`].
+    interpreted: [u64; InterpretCause::ALL.len()],
     /// Cause that applies to the next interpreted instruction.
-    cause: InterpretCause,
-    /// How often each word was interpreted because of `Uncompiled`.
-    uncompiled_words: FastHashMap<u32, u64>,
+    pub(super) cause: InterpretCause,
+    /// Where native code left before an access that it does not make itself, if the
+    /// instruction has not executed yet.
+    pub(super) given_up: Option<u64>,
+    /// How often each instruction was interpreted as cold code.
+    cold_addresses: FastHashMap<(u64, u32), u32>,
+    /// The part of the cold code that was interpreted more than [`COLD_TIMES`] times
+    /// before.
+    often_interpreted: u64,
+    /// The words that were interpreted for another reason than cold code, and those of
+    /// `often_interpreted`.
+    interpreted_words: WordCounts<InterpretCause>,
+    /// Callouts of native code by [`CalloutCause`], which add up to
+    /// `fallback_instructions`.
+    callouts: [u64; CalloutCause::ALL.len()],
+    callout_words: WordCounts<CalloutCause>,
+    /// The access of the next callout, if native code told its address.
+    pub(super) left_access: Option<LeftAccess>,
+    /// Loads and stores of native code that called the CPU because the inline TLB did
+    /// not have their page. They count as native.
+    pub(super) access_calls: u64,
     pub(super) bursts: u64,
     pub(super) hops: u64,
     /// Calls, breakpoints and exception returns that a burst went on after. They
@@ -152,8 +124,14 @@ pub struct Aarch64JitStats {
     pub(super) resumed_spaces: u64,
     pub(super) code_flushes: u64,
     pub(super) exclusives: u64,
+    /// Counters of the regions of AArch32 state, which none of those above include.
+    pub(super) compat: RegionStats,
+    /// How often native code of AArch32 state let the CPU execute each word of T32 or
+    /// A32.
+    compat_words: FastHashMap<(bool, u32), u64>,
     native_time: Duration,
     burst_time: Duration,
+    compat_time: Duration,
     compile_time: Duration,
     idle_time: Duration,
     idle_since: Option<Instant>,
@@ -179,9 +157,16 @@ impl Aarch64JitStats {
             returns: FastHashMap::default(),
             page_changes: FastHashMap::default(),
             bounded_instructions: 0,
-            interpreted: [0; InterpretCause::NAMES.len()],
+            interpreted: [0; InterpretCause::ALL.len()],
             cause: InterpretCause::Cold,
-            uncompiled_words: FastHashMap::default(),
+            given_up: None,
+            cold_addresses: FastHashMap::default(),
+            often_interpreted: 0,
+            interpreted_words: WordCounts::default(),
+            callouts: [0; CalloutCause::ALL.len()],
+            callout_words: WordCounts::default(),
+            left_access: None,
+            access_calls: 0,
             bursts: 0,
             hops: 0,
             level_changes: 0,
@@ -197,24 +182,38 @@ impl Aarch64JitStats {
             resumed_spaces: 0,
             code_flushes: 0,
             exclusives: 0,
+            compat: RegionStats::default(),
+            compat_words: FastHashMap::default(),
             native_time: Duration::ZERO,
             burst_time: Duration::ZERO,
+            compat_time: Duration::ZERO,
             compile_time: Duration::ZERO,
             idle_time: Duration::ZERO,
             idle_since: None,
         }
     }
 
-    /// Interpreted instruction attempts for `cause`.
+    /// Attempts of instructions that the dispatcher interpreted for `cause`.
     #[cfg(test)]
     pub(crate) fn interpreted(&self, cause: InterpretCause) -> u64 {
         self.interpreted[cause as usize]
+    }
+
+    /// Callouts of native code for `cause`.
+    #[cfg(test)]
+    pub(crate) fn callouts(&self, cause: CalloutCause) -> u64 {
+        self.callouts[cause as usize]
     }
 
     /// Count an instruction that native code let the CPU execute.
     pub(super) fn count_helped(&mut self, word: u32) {
         self.helped_instructions += 1;
         *self.helped_words.entry(word).or_default() += 1;
+    }
+
+    /// Count an instruction that native code of AArch32 state let the CPU execute.
+    pub(super) fn count_compat_word(&mut self, is_thumb: bool, word: u32) {
+        *self.compat_words.entry((is_thumb, word)).or_default() += 1;
     }
 
     /// Count a return of native code to the runtime.
@@ -227,16 +226,29 @@ impl Aarch64JitStats {
         *self.page_changes.entry(pc).or_default() += changes;
     }
 
-    fn count_interpreted(&mut self, raw: Option<u32>) {
-        let cause = raw
-            .and_then(InterpretCause::of_frontier)
-            .unwrap_or(self.cause);
-        self.interpreted[cause as usize] += 1;
-        if let (InterpretCause::Uncompiled, Some(raw)) = (cause, raw) {
-            *self.uncompiled_words.entry(raw).or_default() += 1;
+    /// Count the instruction `word` at `pc`, which the dispatcher is about to
+    /// interpret.
+    pub(super) fn count_interpreted(&mut self, pc: u64, word: Option<u32>) {
+        self.interpreted[self.cause as usize] += 1;
+        let Some(word) = word else {
+            return;
+        };
+        if self.cause == InterpretCause::Cold {
+            let times = self.cold_addresses.entry((pc, word)).or_default();
+            *times = times.saturating_add(1);
+            if *times <= COLD_TIMES {
+                return;
+            }
+            self.often_interpreted += 1;
         }
-        if cause.is_frontier() {
-            self.cause = InterpretCause::AfterFrontier;
+        self.interpreted_words.add(self.cause, pc, word);
+    }
+
+    /// Count a callout of native code for the instruction `word` at `pc`.
+    pub(super) fn count_callout(&mut self, cause: CalloutCause, pc: u64, word: Option<u32>) {
+        self.callouts[cause as usize] += 1;
+        if let Some(word) = word {
+            self.callout_words.add(cause, pc, word);
         }
     }
 }
@@ -254,21 +266,38 @@ impl fmt::Display for Aarch64JitStats {
         };
         line("native instructions", self.native_instructions)?;
         line("native through a helper", self.helped_instructions)?;
-        line("fallback instructions", self.fallback_instructions)?;
+        line("native with a call for the page", self.access_calls)?;
+        line("called for", self.fallback_instructions)?;
+        for ((_, name), &count) in CalloutCause::ALL.iter().zip(&self.callouts) {
+            line(&format!("called for: {name}"), count)?;
+        }
         line("bounded instructions", self.bounded_instructions)?;
         line("interpreted instructions", interpreted)?;
-        for (name, &count) in InterpretCause::NAMES.iter().zip(&self.interpreted) {
-            line(&format!("interpreted {name}"), count)?;
+        for ((_, name), &count) in InterpretCause::ALL.iter().zip(&self.interpreted) {
+            line(&format!("interpreted: {name}"), count)?;
         }
-        for (name, counts) in [
-            ("uncompiled", &self.uncompiled_words),
-            ("helped", &self.helped_words),
-        ] {
-            let mut words: Vec<_> = counts.iter().collect();
-            words.sort_unstable_by_key(|&(&word, &count)| (Reverse(count), word));
-            for (word, &count) in words.into_iter().take(REPORTED_WORDS) {
-                line(&format!("{name} word {word:#010x}"), count)?;
-            }
+        line(
+            &format!("interpreted: cold code more than {COLD_TIMES} times"),
+            self.often_interpreted,
+        )?;
+        let mut words: Vec<_> = self.helped_words.iter().collect();
+        words.sort_unstable_by_key(|&(&word, &count)| (Reverse(count), word));
+        for (word, &count) in words.into_iter().take(REPORTED_WORDS) {
+            line(&format!("helped word {word:#010x}"), count)?;
+        }
+        for (cause, word, count, place) in self.callout_words.most_frequent() {
+            let name = cause.name();
+            line(
+                &format!("called for: {name}: word {word:#010x}, last at {place:#x}"),
+                count,
+            )?;
+        }
+        for (cause, word, count, place) in self.interpreted_words.most_frequent() {
+            let name = cause.name();
+            line(
+                &format!("interpreted: {name}: word {word:#010x}, last at {place:#x}"),
+                count,
+            )?;
         }
         writeln!(
             f,
@@ -310,12 +339,48 @@ impl fmt::Display for Aarch64JitStats {
             "jit-stats: address space switches {} back to a recent one {}",
             self.space_switches, self.resumed_spaces
         )?;
+        let compat = &self.compat;
+        if *compat != RegionStats::default() {
+            writeln!(
+                f,
+                "jit-stats: AArch32 state: native {} called out {} accesses {} system {} \
+                 helpers {} exceptions {} interpreted {}",
+                compat.native_instructions,
+                compat.callouts,
+                compat.accesses,
+                compat.system,
+                compat.helpers,
+                compat.exceptions,
+                compat.interpreted_instructions
+            )?;
+            writeln!(
+                f,
+                "jit-stats: AArch32 state: regions compiled {} removed {} entries {} finds {} \
+                 fills {} seconds {:.3}",
+                compat.compiled,
+                compat.invalidated,
+                compat.entries,
+                compat.finds,
+                compat.fills,
+                self.compat_time.as_secs_f64()
+            )?;
+        }
+        let mut words: Vec<_> = self.compat_words.iter().collect();
+        words.sort_unstable_by_key(|&(&word, &count)| (Reverse(count), word));
+        for ((is_thumb, word), count) in words.into_iter().take(REPORTED_WORDS) {
+            let set = if *is_thumb { "T32" } else { "A32" };
+            writeln!(
+                f,
+                "jit-stats: AArch32 state: executed {set} word {word:#010x} {count}"
+            )?;
+        }
         // Compilation starts inside a dispatch step, never inside a region.
         let elapsed = self.started.elapsed();
         let dispatch = self.burst_time.saturating_sub(self.native_time);
         let interpreting = elapsed
             .saturating_sub(self.idle_time)
             .saturating_sub(self.burst_time)
+            .saturating_sub(self.compat_time)
             .saturating_sub(self.compile_time);
         write!(
             f,
@@ -344,6 +409,8 @@ impl Drop for Aarch64JitStats {
 pub(super) enum JitActivity {
     Native,
     Burst,
+    /// A stay in the native code of AArch32 state, with its compilations.
+    Compat,
     Compile,
 }
 
@@ -370,43 +437,11 @@ impl AArch64Cpu {
                 let total = match activity {
                     JitActivity::Native => &mut stats.native_time,
                     JitActivity::Burst => &mut stats.burst_time,
+                    JitActivity::Compat => &mut stats.compat_time,
                     JitActivity::Compile => &mut stats.compile_time,
                 };
                 *total += started.elapsed();
             });
-        }
-    }
-
-    /// Record why no region ran at the current PC.
-    pub(super) fn jit_count_refusal(&mut self, mode: JitModeTag, budget: u64) {
-        if self.jit.stats.is_none() {
-            return;
-        }
-        let key = (self.pc, mode);
-        let cause = if let Some(region) = self.jit.multi_cache.get(&key) {
-            if !self.jit_stack_allows(region, self.current_sp()) {
-                InterpretCause::StackAlignment
-            } else if budget < region.max_slice_insns {
-                InterpretCause::Budget
-            } else {
-                InterpretCause::Refused
-            }
-        } else if self.jit.ineligible.contains_key(&key) {
-            InterpretCause::Uncompiled
-        } else {
-            InterpretCause::Cold
-        };
-        self.jit_count(|stats| stats.cause = cause);
-    }
-
-    /// Record that the instruction at the current PC is about to be interpreted.
-    #[inline]
-    pub(in crate::aarch64) fn jit_count_interpreted(&mut self) {
-        if self.jit.stats.is_some() {
-            let pc = self.pc;
-            let features = self.config.features;
-            let raw = self.jit_peek_word(pc).map(|raw| lifted_word(raw, features));
-            self.jit_count(|stats| stats.count_interpreted(raw));
         }
     }
 
@@ -428,37 +463,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn frontier_words_have_their_own_cause() {
-        for (raw, cause) in [
-            (0xd538_4108, InterpretCause::SystemRead), // mrs x8, sp_el0
-            (0xd518_4108, InterpretCause::SystemWrite), // msr sp_el0, x8
-            (0xd503_42df, InterpretCause::SystemWrite), // msr daifset, #2
-            (0xd50b_7420, InterpretCause::Maintenance), // dc zva, x0
-            (0xd503_233f, InterpretCause::Hint),       // paciasp
-            (0xd503_207f, InterpretCause::Hint),       // wfi
-            (0xd503_3fdf, InterpretCause::Barrier),    // isb
-            (0xd400_0001, InterpretCause::Exception),  // svc #0
-        ] {
-            assert_eq!(
-                InterpretCause::of_frontier(raw),
-                Some(cause),
-                "word {raw:#010x}"
-            );
-        }
-        for raw in [0xd503_201f, 0x9100_0400, 0xf940_0020] {
-            assert_eq!(InterpretCause::of_frontier(raw), None, "word {raw:#010x}");
-        }
-    }
-
-    #[test]
-    fn an_instruction_after_a_frontier_is_not_charged_to_the_old_cause() {
+    fn the_report_names_the_causes_and_their_words() {
         let mut stats = Aarch64JitStats::new(false);
-        stats.cause = InterpretCause::StackAlignment;
-        stats.count_interpreted(Some(0x9100_0400));
-        stats.count_interpreted(Some(0xd538_4108));
-        stats.count_interpreted(Some(0x9100_0400));
-        assert_eq!(stats.interpreted(InterpretCause::StackAlignment), 1);
-        assert_eq!(stats.interpreted(InterpretCause::SystemRead), 1);
-        assert_eq!(stats.interpreted(InterpretCause::AfterFrontier), 1);
+        stats.count_interpreted(0x1000, Some(0x9100_0400));
+        stats.cause = InterpretCause::Budget;
+        for pc in [0x2000, 0x2004, 0x2008] {
+            stats.count_interpreted(pc, Some(0xd503_201f));
+        }
+        stats.fallback_instructions += 1;
+        stats.count_callout(CalloutCause::Device, 0x3000, Some(0xb940_0020));
+        assert_eq!(stats.interpreted(InterpretCause::Cold), 1);
+        assert_eq!(stats.interpreted(InterpretCause::Budget), 3);
+        assert_eq!(stats.callouts(CalloutCause::Device), 1);
+
+        let report = stats.to_string();
+        for line in [
+            "jit-stats: interpreted instructions 4 (80.00%)",
+            "jit-stats: interpreted: cold code 1 (20.00%)",
+            "jit-stats: interpreted: budget 3 (60.00%)",
+            "jit-stats: interpreted: budget: word 0xd503201f, last at 0x2008 3 (60.00%)",
+            "jit-stats: called for 1 (20.00%)",
+            "jit-stats: called for: device 1 (20.00%)",
+            "jit-stats: called for: device: word 0xb9400020, last at 0x3000 1 (20.00%)",
+        ] {
+            let is_listed = report.lines().any(|other| other == line);
+            assert!(is_listed, "{line}\n{report}");
+        }
+        // Cold code is only listed once it was interpreted often.
+        assert!(!report.contains("0x91000400"), "{report}");
+
+        stats.cause = InterpretCause::Cold;
+        for _ in 0..COLD_TIMES + 1 {
+            stats.count_interpreted(0x1000, Some(0x9100_0400));
+        }
+        assert_eq!(stats.often_interpreted, 2);
+        let report = stats.to_string();
+        let line = "jit-stats: interpreted: cold code: word 0x91000400, last at 0x1000 2 ";
+        assert!(report.contains(line), "{report}");
     }
 }

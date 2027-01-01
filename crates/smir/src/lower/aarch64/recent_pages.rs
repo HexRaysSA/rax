@@ -23,6 +23,7 @@ use crate::lower::LowerError;
 
 use super::Aarch64Lowerer;
 use super::fast_tlb::FastTlbProbe;
+use super::page_crossings::PageLookup;
 
 const PAGE_BYTES: u32 = 4096;
 const PAGE_MASK: i64 = !(PAGE_BYTES as i64 - 1);
@@ -32,24 +33,12 @@ pub(super) struct RecentMiss {
     /// The branch, which is taken unless `difference` is 0.
     site: usize,
     difference: u8,
-    /// Where the access continues with the entry of its page.
-    resume: usize,
     /// Guest PC of the access, or of the first one of a run.
     guest_pc: u64,
-    /// Offset of the pointer to the table in the state.
-    table: i32,
     /// Offset of the recent page from the table.
     page: i32,
-    addr: Address,
-    bytes: u32,
-    /// The register that holds the guest address, if there is one.
-    held: Option<u8>,
-    /// The register for the host address. The access adds the two parts itself
-    /// if there is none.
-    host_addr: Option<u8>,
-    /// The scratch registers and the bytes on the stack.
-    scratches: [u8; 3],
-    stack_bytes: u32,
+    /// The lookup in the whole table.
+    pub(super) lookup: PageLookup,
 }
 
 /// How a probe finds out that all bytes of an access are in the recent page.
@@ -194,16 +183,18 @@ impl Aarch64Lowerer {
         let miss = RecentMiss {
             site,
             difference: tag,
-            resume: self.code.position(),
             guest_pc,
-            table,
             page,
-            addr: addr.clone(),
-            bytes,
-            held,
-            host_addr,
-            scratches: registers,
-            stack_bytes,
+            lookup: PageLookup {
+                resume: self.code.position(),
+                table,
+                addr: addr.clone(),
+                bytes,
+                held,
+                host_addr,
+                scratches: registers,
+                stack_bytes,
+            },
         };
         Ok(Some(FastTlbProbe {
             scratches,
@@ -215,6 +206,7 @@ impl Aarch64Lowerer {
             branch_sites: Vec::new(),
             shared: None,
             recent: Some(miss),
+            lookup: None,
         }))
     }
 
@@ -225,31 +217,32 @@ impl Aarch64Lowerer {
         &mut self,
         miss: &RecentMiss,
     ) -> Result<(usize, u8), LowerError> {
-        let [own, addend, tag] = miss.scratches;
+        let lookup = &miss.lookup;
+        let [own, addend, tag] = lookup.scratches;
         self.patch_compare_branch_to_current(miss.site, miss.difference, true)?;
-        if miss.held.is_none() {
-            self.emit_fast_tlb_addr(&miss.addr, own, tag, miss.stack_bytes)?;
+        if lookup.held.is_none() {
+            self.emit_fast_tlb_addr(&lookup.addr, own, tag, lookup.stack_bytes)?;
         }
-        let va = miss.held.unwrap_or(own);
+        let va = lookup.held.unwrap_or(own);
 
         // The entry for the first byte has to belong to the page of the last one.
-        let table = self.emit_slot_value(miss.table as u32, addend);
+        let table = self.emit_slot_value(lookup.table as u32, addend);
         let last_bit = 12 + A64_FAST_TLB_BITS - 1;
         self.emit_bitfield(tag, va, 0b10, 12, last_bit, OpWidth::W64)?;
         self.emit_addsub_shifted(addend, table, tag, false, false, 0, 4, OpWidth::W64)?;
         self.emit_page_entry(tag, addend, addend, 0, true);
-        let beyond = i64::from(miss.bytes - 1);
+        let beyond = i64::from(lookup.bytes - 1);
         self.emit_addsub_imm(own, va, beyond, false, false, OpWidth::W64)?;
         self.emit_logic_imm_mask(own, own, 0b00, PAGE_MASK, OpWidth::W64)?;
         self.emit_logic_reg_n(own, own, tag, 0b10, false, OpWidth::W64)?; // eor
         let absent = self.code.position();
         self.emit(0xb500_0000 | u32::from(own)); // cbnz own, <absent>
 
-        let table = self.emit_slot_value(miss.table as u32, own);
+        let table = self.emit_slot_value(lookup.table as u32, own);
         self.emit_page_entry(tag, addend, table, miss.page, false);
-        if let Some(host_addr) = miss.host_addr {
-            if miss.held.is_none() {
-                self.emit_fast_tlb_addr(&miss.addr, own, tag, miss.stack_bytes)?;
+        if let Some(host_addr) = lookup.host_addr {
+            if lookup.held.is_none() {
+                self.emit_fast_tlb_addr(&lookup.addr, own, tag, lookup.stack_bytes)?;
             }
             self.emit_addsub_reg(host_addr, va, addend, false, false, OpWidth::W64)?;
         }
@@ -259,12 +252,12 @@ impl Aarch64Lowerer {
         self.emit_state_access(tag, left, true);
         self.emit_addsub_imm(tag, tag, 1, true, false, OpWidth::W64)?;
         self.emit_state_access(tag, left, false);
-        let distance = Self::branch_scaled_imm(self.code.position(), miss.resume, 19)?;
+        let distance = Self::branch_scaled_imm(self.code.position(), lookup.resume, 19)?;
         self.emit(0xb500_0000 | distance << 5 | u32::from(tag)); // cbnz tag, <resume>
         self.emit_mov_imm(tag, miss.guest_pc as i64, OpWidth::W64)?;
         let pc = Aarch64GuestRegs::PAGE_CHANGE_PC_OFFSET as u32;
         self.emit_state_access(tag, pc, false);
-        self.emit_branch_to_offset(miss.resume)?;
+        self.emit_branch_to_offset(lookup.resume)?;
         Ok((absent, own))
     }
 

@@ -351,10 +351,11 @@ impl AArch64Cpu {
         if !self.jit.native_fp || self.sve_vl != 128 && is_scalable(word) {
             return false;
         }
-        let fpcr = self.guest_fpcr(registers.fpcr);
-        if fpcr & FPCR_NEP != 0 && upper_elements(word).is_some() {
+        // Only the CPU changes NEP, so its own FPCR has the current one.
+        if self.effective_fpcr() & FPCR_NEP != 0 && upper_elements(word).is_some() {
             return false;
         }
+        let fpcr = self.guest_fpcr(registers.fpcr);
         let Some(function) = ElementFunction::decode(word, self.config.features) else {
             return false;
         };

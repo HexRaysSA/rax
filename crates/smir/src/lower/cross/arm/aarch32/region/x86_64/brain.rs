@@ -13,7 +13,7 @@
 
 use super::super::scalar::Rounding;
 use super::super::vector::{Product, Vector};
-use super::asm::{Arith, Cond, RAX, RCX, RDX, Reg, Rm, ShiftOp, mem};
+use super::asm::{Arith, Cond, RAX, RDX, Reg, Rm, ShiftOp};
 use super::float::{LIMIT, ONES, OTHER, WORK};
 use super::sse::{FloatCompare, FloatOp, Format, Packed, PackedShift};
 use super::vector::{FIRST, RESULT, SECOND};
@@ -73,14 +73,14 @@ impl Emitter {
         const VALUE: Rm = Rm::Reg(RAX);
         const SCRATCH: Rm = Rm::Reg(RDX);
         let rounds = self.asm.new_label();
-        self.asm.mov(RAX, mem(RCX, u32::from(m)));
+        self.load_element(RAX, m, 2, false);
         self.asm.mov(RDX, VALUE);
         self.asm.arith(Arith::Add, RDX, SCRATCH);
         self.asm.jcc(Cond::Equal, rounds);
         self.asm.arith_imm(Arith::Sub, SCRATCH, LEAST_NORMAL);
         self.asm
             .arith_imm(Arith::Cmp, SCRATCH, OVERFLOW - LEAST_NORMAL);
-        self.asm.jcc(Cond::AboveEqual, special);
+        self.leave_if(Cond::AboveEqual, special);
         self.asm.bind(rounds);
 
         self.asm.zero_extend_16(RDX, VALUE);

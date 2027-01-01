@@ -373,6 +373,7 @@ fn lowers_atomic_rmw_swap_direct() {
     let func = builder.finish();
 
     let mut lowerer = Aarch64Lowerer::new();
+    lowerer.set_lse_available_for_test(true);
     lowerer.lower_function(&func).unwrap();
     let code = lowerer.finalize().unwrap();
 
@@ -399,6 +400,7 @@ fn lowers_atomic_rmw_and_zero_as_swap_zero() {
     let func = builder.finish();
 
     let mut lowerer = Aarch64Lowerer::new();
+    lowerer.set_lse_available_for_test(true);
     lowerer.lower_function(&func).unwrap();
     let code = lowerer.finalize().unwrap();
 
@@ -425,6 +427,7 @@ fn lowers_atomic_rmw_sub_zero_as_ldadd_zero() {
     let func = builder.finish();
 
     let mut lowerer = Aarch64Lowerer::new();
+    lowerer.set_lse_available_for_test(true);
     lowerer.lower_function(&func).unwrap();
     let code = lowerer.finalize().unwrap();
 
@@ -451,6 +454,7 @@ fn lowers_atomic_rmw_and_all_ones_as_ldclr_zero() {
     let func = builder.finish();
 
     let mut lowerer = Aarch64Lowerer::new();
+    lowerer.set_lse_available_for_test(true);
     lowerer.lower_function(&func).unwrap();
     let code = lowerer.finalize().unwrap();
 
@@ -477,6 +481,7 @@ fn lowers_atomic_rmw_add_acqrel_direct() {
     let func = builder.finish();
 
     let mut lowerer = Aarch64Lowerer::new();
+    lowerer.set_lse_available_for_test(true);
     lowerer.lower_function(&func).unwrap();
     let code = lowerer.finalize().unwrap();
 

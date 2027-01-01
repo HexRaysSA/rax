@@ -593,6 +593,7 @@ impl Lowerer<'_> {
         };
         self.asm.store_exclusive(OPERAND, stored, SITE, bytes);
         self.asm.cbnz(OPERAND, retry, Width::W32);
+        self.asm.full_barrier();
     }
 
     pub(super) fn compare_exchange(
@@ -650,6 +651,7 @@ impl Lowerer<'_> {
         self.asm.store_exclusive(EXPECTED, stored, SITE, bytes);
         self.asm.cbnz(EXPECTED, retry, Width::W32);
         self.asm.bind(different);
+        self.asm.full_barrier();
     }
 
     /// Out-of-line part of an atomic at an unaligned host address.

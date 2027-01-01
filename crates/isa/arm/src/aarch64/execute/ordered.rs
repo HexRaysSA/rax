@@ -1,8 +1,9 @@
 //! FEAT_LRCPC3 indexed, paired, vector and single-lane transfers.
 //!
-//! Each register, and each half of a quadword, is one load with acquire or one
-//! store with release semantics. The order of two of them is that of the calls.
-//! A misaligned address faults before the first one, see `memory::atomic`.
+//! Each half of a quadword is one load with acquire or one store with release
+//! semantics. The order of two of them is that of the calls. A misaligned address
+//! faults before the first one, see `memory::atomic`. Pairs of general-purpose
+//! registers are in `memory::pair`.
 
 use crate::aarch64::cpu::AArch64Cpu;
 use rax_model_arm::common::cpu::{AccessType, ArmError, CpuExit};
@@ -63,26 +64,22 @@ impl AArch64Cpu {
             } else {
                 base
             };
-            let second = address.wrapping_add(bytes as u64);
-            if pair {
-                self.check_ordered_pair(address, bytes, access)?;
-            }
-            if load {
-                let first = self.read_ordered(address, bytes)?;
-                if pair {
-                    let other = self.read_ordered(second, bytes)?;
-                    self.set_x(rt2, other);
+            match (load, pair) {
+                (true, true) => {
+                    let (first, second) = self.read_ordered_pair(address, bytes)?;
+                    self.set_x(rt2, second);
+                    self.set_x(rt, first);
                 }
-                self.set_x(rt, first);
-            } else {
-                // Pre-index STILP orders the higher address first.
-                if pair && writeback {
-                    self.write_ordered(second, bytes, self.get_x(rt2))?;
+                (true, false) => {
+                    let value = self.read_ordered(address, bytes)?;
+                    self.set_x(rt, value);
                 }
-                self.write_ordered(address, bytes, self.get_x(rt))?;
-                if pair && !writeback {
-                    self.write_ordered(second, bytes, self.get_x(rt2))?;
+                (false, true) => {
+                    // Pre-index STILP orders the higher address first.
+                    let values = (self.get_x(rt), self.get_x(rt2));
+                    self.write_ordered_pair(address, bytes, values, writeback)?;
                 }
+                (false, false) => self.write_ordered(address, bytes, self.get_x(rt))?,
             }
             if writeback {
                 let updated = if load {

@@ -71,13 +71,18 @@ impl Kernel {
 
     /// Every byte of the mask is 0x00 or 0xff.
     pub(in super::super) fn select(&mut self, mask: V, yes: V, no: V) -> V {
+        if self.machine == Machine::Sse {
+            // PBLENDVB takes its mask from XMM0 only.
+            let (yes, no) = (self.and(mask, yes), self.clear(no, mask));
+            return self.or(yes, no);
+        }
         self.push(Op::Select, &[mask, yes, no])
     }
 
     /// Bytes of `yes` where the byte of `control` has the bit, otherwise of
     /// `no`.
     pub(in super::super) fn choose_by_bit(&mut self, control: V, bit: u32, yes: V, no: V) -> V {
-        if self.neon() || self.long() {
+        if self.neon() || self.long() || self.machine == Machine::Sse {
             let one = self.fill(8, 1 << bit);
             let mask = self.has_common_bit(8, control, one);
             return self.select(mask, yes, no);

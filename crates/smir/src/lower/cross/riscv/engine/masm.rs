@@ -279,6 +279,8 @@ pub(in crate::lower::cross::riscv) trait Masm: Sized {
     /// bit of each lane to a general-purpose register and back. The other lanes
     /// of the sum are 0 then.
     const ADDS_LANES: bool;
+    /// Whether a comparison has room for an immediate of 32 bits.
+    const LONG_IMMEDIATES: bool;
 
     fn new_label(&mut self) -> Label;
     fn bind(&mut self, label: Label);
@@ -299,16 +301,16 @@ pub(in crate::lower::cross::riscv) trait Masm: Sized {
     fn allocate_frame(&mut self, size: u32);
     fn release_frame(&mut self, size: u32);
     fn jump_register(&mut self, target: Gpr);
+    /// Load the host address of `label` for [`Self::jump_register`].
+    fn label_address(&mut self, dst: Gpr, label: Label);
 
     fn jump(&mut self, target: Label);
     /// Jump to `target` so that the host expects a return to the next instruction.
-    fn call(&mut self, target: Label) {
-        self.jump(target);
-    }
+    fn call(&mut self, target: Label);
     /// Return to the place behind a [`Self::call`] that `places` has for the guest
     /// address in `address`, which is not a private register. Falls through when
-    /// it has none or its label is not bound in the end.
-    fn return_to(&mut self, _address: Gpr, _places: &[(u64, Label)]) {}
+    /// it has none or its label is not bound in the end. Can change `T1`.
+    fn return_to(&mut self, address: Gpr, places: &[(u64, Label)]);
     fn jump_if(&mut self, cc: Cc, target: Label);
     /// Branch when the low 32 bits of `[address]` are not zero.
     fn jump_if_word(&mut self, address: Gpr, target: Label);
@@ -391,6 +393,33 @@ pub(in crate::lower::cross::riscv) trait Masm: Sized {
     /// other than an indexed access, a move, a comparison or an access to
     /// `STATE`. Changes `T1`, which may be the table.
     fn probe_tlb(&mut self, table: Gpr, address: Gpr, size: u32, miss: Label) -> Gpr;
+    /// The same with the recent page at `table + entry`, see
+    /// [`RecentPages`](crate::abi::recent_pages::RecentPages). Branches to `other`
+    /// when the access is in another page or does not have natural alignment.
+    fn probe_recent_page(
+        &mut self,
+        table: Gpr,
+        entry: i32,
+        address: Gpr,
+        size: u32,
+        other: Label,
+    ) -> Gpr;
+    /// [`Self::probe_recent_page`] for `span` bytes with any alignment.
+    fn probe_recent_range(
+        &mut self,
+        table: Gpr,
+        entry: i32,
+        address: Gpr,
+        span: u32,
+        other: Label,
+    ) -> Gpr;
+    /// Put the page that [`Self::probe_tlb`] has just found for `address` into
+    /// the entry of a recent page. Only accesses to `STATE` and comparisons may be in
+    /// between. The host addend stays where it is.
+    fn keep_recent_page(&mut self, table: Gpr, entry: i32, address: Gpr);
+    /// Decrement the doubleword at `STATE + offset` and branch to `zero` when it is
+    /// 0. The host addend of the last probe stays where it is.
+    fn count_down(&mut self, offset: i32, zero: Label);
 
     /// Full barrier.
     fn fence(&mut self);
@@ -400,8 +429,6 @@ pub(in crate::lower::cross::riscv) trait Masm: Sized {
     /// Tell the host that the thread waits in a loop, as `std::hint::spin_loop`
     /// does.
     fn spin_hint(&mut self);
-    /// Whether the host has `amo` and `compare_and_swap`.
-    fn has_atomics(&self) -> bool;
     /// Atomically update the naturally aligned value at `address`, returning
     /// the old value zero-extended. Sequentially consistent.
     fn amo(&mut self, op: Amo, size: u32, old: Gpr, address: Gpr, operand: Gpr);

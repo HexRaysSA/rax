@@ -461,8 +461,8 @@ fn push_ci_runs_host_specific_scalar_and_evex_jit_regressions() {
     let contents = read_workflow(&workflow)
         .unwrap_or_else(|err| panic!("failed to read {}: {err}", workflow.display()));
 
+    // The library workflow runs `smir_components`.
     for target in [
-        "--test smir_components",
         "--test smir_jit_vcpu",
         "--test aarch64_x86_jit",
         "--test smir_jit_aarch32_x86_64",
@@ -930,21 +930,43 @@ fn windows_capi_probe_outputs_are_fresh_and_uploaded_outside_the_cargo_cache() {
 }
 
 #[test]
-fn macos_library_partitions_share_filters_and_keep_integrations_unfiltered() {
+fn library_partitions_share_filters_and_keep_integrations_unfiltered() {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".github/workflows");
-    for name in ["ci.yml", "full-suite.yml"] {
+    for (name, step) in [
+        ("ci.yml", "      - name: cargo test (core slice)"),
+        (
+            "full-suite.yml",
+            "      - name: cargo test (${{ matrix.shard.name }})",
+        ),
+    ] {
         let workflow = read_workflow(dir.join(name)).unwrap();
         assert_eq!(
             workflow
-                .matches("uses: ./.github/workflows/macos-library.yml")
+                .matches("uses: ./.github/workflows/library.yml")
                 .count(),
             1
         );
         assert!(!workflow.contains("--skip vm::runtime"));
+        // The library and the other binaries exceed the job limit together.
+        assert!(
+            !workflow_block(&workflow, step).contains("--lib"),
+            "{name} must leave the library to library.yml"
+        );
     }
-    let workflow = read_workflow(dir.join("macos-library.yml")).unwrap();
+    let ci = read_workflow(dir.join("ci.yml")).unwrap();
+    let gate = workflow_block(&ci, "  ci-success:");
+    assert!(
+        gate.lines()
+            .any(|line| line.trim_start().starts_with("needs: [") && line.contains(" library,")),
+        "the required job must wait for the library"
+    );
+    let workflow = read_workflow(dir.join("library.yml")).unwrap();
     for marker in [
-        "partition: [checkpoints, remaining]",
+        "name: macos-intel, os: macos-15-intel,",
+        "name: macos-arm64, os: macos-15,",
+        "name: linux-x64, os: ubuntu-24.04,",
+        "name: linux-arm64, os: ubuntu-24.04-arm,",
+        "partition: [heavy, remaining]",
         "filters=(\"${heavy[@]}\")",
         "if [ \"${{ matrix.partition }}\" = \"remaining\" ]; then",
         "for group in \"${heavy[@]}\"; do filters+=(--skip \"$group\"); done",
@@ -953,7 +975,9 @@ fn macos_library_partitions_share_filters_and_keep_integrations_unfiltered() {
         "| tee \"$witness\"",
         "grep -E '^test result: ok\\. [1-9][0-9]* passed' \"$witness\"",
         "grep -q \"^test $group\" \"$witness\"",
-        "--test smir_components -- --include-ignored --test-threads=1 --nocapture\n",
+        "--test smir_components -- --include-ignored --test-threads=1 --nocapture || status=$?\n",
+        // The second run must not hide a failure of the first.
+        "exit \"$status\"",
     ] {
         assert!(workflow.contains(marker), "missing {marker}");
     }

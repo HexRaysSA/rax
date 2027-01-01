@@ -17,7 +17,9 @@
 use std::collections::{HashMap, HashSet};
 use std::mem::offset_of;
 
-use super::super::{X86_64Lowerer, X86Cond, X86Emitter, x86_near_return_terminal_shape_valid};
+use super::super::{
+    X86_64Lowerer, X86Cond, X86Emitter, X86VectorFrame, x86_near_return_terminal_shape_valid,
+};
 use super::access_helper::AccessHelper;
 use super::fast_tlb::fast_tlb_live_phys_reg;
 use super::host_operand::LentElement;
@@ -32,14 +34,17 @@ use crate::{
 use rax_smir::abi::x86_64::{
     GuestRegs, X86_CHAIN_SLOT_FACTOR, X86_CHAIN_SLOT_SHIFT, X86_LINK_ENTRY_AT_RBP,
     X86_LINK_FLAGS_AT_RBP, X86_LINK_PC_AT_RBP, X86_LINK_RETURN_AT_RBP, X86_LINK_SAVED_AT_RBP,
-    X86_LINK_TARGET_AT_RBP, X86ChainEntry,
+    X86_LINK_TARGET_AT_RBP, X86ChainEntry, X86LinkedEntry,
 };
 use rax_smir::ir::types::{Address, BlockId, DispSize, MemWidth, OpWidth, VReg};
-use rax_smir::ir::{SmirBlock, SmirFunction, Terminator, X86LiftMode};
+use rax_smir::ir::{CallTarget, SmirBlock, SmirFunction, Terminator, X86LiftMode};
 
 /// Bytes from the entry of a region for the trampoline to the one for a region
 /// that keeps its frame.
-pub const X86_LINKED_ENTRY_DISTANCE: usize = 20;
+const LINKED_ENTRY_DISTANCE: usize = 20;
+/// Bytes from there to the entry for a region that leaves the guest MXCSR in the
+/// host.
+const MXCSR_LOAD_BYTES: usize = 19;
 
 /// Registers of the sequences. The guest values are in the words at
 /// [`X86_LINK_SAVED_AT_RBP`], in this order.
@@ -56,6 +61,17 @@ const GUEST_RSP: i32 = 4 * 8;
 
 /// Bytes of an entry of `GuestRegs::chain_table`.
 const ENTRY_SIZE: usize = size_of::<X86ChainEntry>();
+
+/// A place where the registers of a region change hands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in super::super) enum Boundary {
+    /// The region starts.
+    Entry,
+    /// The region ends, and the host gets its registers back.
+    Exit,
+    /// Another region follows, which can take over the guest MXCSR.
+    Link,
+}
 
 /// What a sequence does besides the search for the region at its target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,10 +121,28 @@ impl X86_64Lowerer {
     }
 
     /// Whether the region looks for the next one itself. No vector register of
-    /// the host has a guest value there. Such a region has another entry at
-    /// [`X86_LINKED_ENTRY_DISTANCE`] behind each of its entries.
+    /// the host has a guest value there. Such a region has a
+    /// [`Self::linked_entry`] behind each of its entries.
     pub fn has_links(&self) -> bool {
         self.native_chaining && self.x86_instruction_retirement && !self.exits_with_vectors()
+    }
+
+    /// Whether the host has the guest MXCSR between this region and another one that
+    /// uses it.
+    pub(in super::super) fn links_with_mxcsr(&self) -> bool {
+        let uses_mxcsr = |frame: X86VectorFrame| frame.uses_mxcsr();
+        self.has_links() && self.vector_frame.is_some_and(uses_mxcsr)
+    }
+
+    /// Where another region that keeps its frame continues, from each entry of this
+    /// region on.
+    pub fn linked_entry(&self) -> Option<X86LinkedEntry> {
+        self.has_links().then(|| X86LinkedEntry {
+            linked: LINKED_ENTRY_DISTANCE,
+            with_mxcsr: self
+                .links_with_mxcsr()
+                .then_some(LINKED_ENTRY_DISTANCE + MXCSR_LOAD_BYTES),
+        })
     }
 
     /// Whether the sequences for CALL and RET apply to a guest stack of this
@@ -123,7 +157,7 @@ impl X86_64Lowerer {
     }
 
     /// Save what the frame of a linked region does not have yet, in front of its
-    /// second entry.
+    /// second entry. Behind that one, load the guest MXCSR for the third entry.
     pub(in super::super) fn emit_linked_entry(&mut self) {
         let start = self.code.position();
         let [saved, ..] = X86_LINK_SAVED_AT_RBP;
@@ -133,7 +167,16 @@ impl X86_64Lowerer {
         emitter.emit_mov_mr(RBP, saved, RAX, W64);
         self.emit_store_link_flags();
         X86Emitter::new(&mut self.code).emit_mov_rm(RAX, RBP, saved, W64);
-        debug_assert_eq!(self.code.position() - start, X86_LINKED_ENTRY_DISTANCE);
+        debug_assert_eq!(self.code.position() - start, LINKED_ENTRY_DISTANCE);
+
+        if self.links_with_mxcsr() {
+            let start = self.code.position();
+            X86Emitter::new(&mut self.code).emit_mov_mr(RBP, saved, RAX, W64);
+            self.emit_load_state_ptr_rax();
+            self.emit_mxcsr_state(RAX, false);
+            X86Emitter::new(&mut self.code).emit_mov_rm(RAX, RBP, saved, W64);
+            debug_assert_eq!(self.code.position() - start, MXCSR_LOAD_BYTES);
+        }
     }
 
     /// Store the status flags of the guest where the next region finds them. This
@@ -154,7 +197,7 @@ impl X86_64Lowerer {
 
     /// The same where RSI is saved and has the target.
     fn begin_link_with_target(&mut self) {
-        self.emit_region_registers(true);
+        self.emit_region_registers(Boundary::Link);
         let [rax, _, rdi] = X86_LINK_SAVED_AT_RBP;
         let mut emitter = X86Emitter::new(&mut self.code);
         emitter.emit_mov_mr(RBP, rax, RAX, W64);
@@ -202,11 +245,79 @@ impl X86_64Lowerer {
             self.begin_parked_code();
         }
         self.begin_link();
+        self.emit_movabs(RSI.encoding(), target);
+        self.emit_linked_call(return_pc, call_pc, false);
+    }
+
+    /// Continue the CALL at `call_pc` to the guest PC in RSI behind the beginning of
+    /// a link. `checks` whether this is a valid target.
+    fn emit_linked_call(&mut self, return_pc: u64, call_pc: u64, checks: bool) {
         self.emit_link_pc(call_pc);
         self.emit_movabs(RAX.encoding(), return_pc);
-        self.emit_movabs(RSI.encoding(), target);
         self.emit_movabs(RDI.encoding(), self.unpublished_retirement as u64 + 1);
-        self.emit_shared_jump(SharedCode::LinkedCall { size });
+        let size = self.near_operand_size();
+        self.emit_shared_jump(SharedCode::LinkedCall { size, checks });
+    }
+
+    /// CALL from `call_pc` to the target in a register or in memory, which returns to
+    /// `return_pc`. Requires [`Self::has_stack_links`]. The target is read and checked
+    /// first, then the return address is stored, and only then RSP changes. A refused
+    /// access and a target that raises #GP leave the region at `call_pc`.
+    pub(super) fn emit_indirect_call_link(
+        &mut self,
+        target: &CallTarget,
+        return_pc: u64,
+        call_pc: u64,
+    ) -> Result<(), LowerError> {
+        let width = pointer_width(self.near_operand_size());
+        if let CallTarget::Indirect(register) = *target {
+            self.begin_link();
+            self.emit_link_register(register)?;
+            if width == OpWidth::W32 {
+                X86Emitter::new(&mut self.code).emit_mov_rr(RSI, RSI, width);
+            }
+            self.emit_linked_call(return_pc, call_pc, true);
+            return Ok(());
+        }
+        if let CallTarget::IndirectMem(address) = target
+            && let Some(address) = self.classify_fast_tlb_addr(address)
+        {
+            let pin = self.take_transfer_pin();
+            let size = self.near_operand_size();
+            if let Some(element) = self.emit_transfer_element(&address.parts(), size, false, pin) {
+                self.begin_link_with_loaded_target(&element, width);
+                self.emit_linked_call(return_pc, call_pc, true);
+                let Some(miss) = element.miss else {
+                    return Ok(());
+                };
+                self.patch_jump_to_current(miss);
+                self.begin_parked_code();
+            }
+        }
+        self.emit_memory_call_target(target, call_pc)?;
+        self.begin_link();
+        X86Emitter::new(&mut self.code).emit_mov_rm(RSI, PhysReg::Rsp, 0, W64);
+        self.emit_linked_call(return_pc, call_pc, true);
+        Ok(())
+    }
+
+    /// Load the register of the guest into RSI behind the beginning of a link. This
+    /// can change RAX.
+    fn emit_link_register(&mut self, register: VReg) -> Result<(), LowerError> {
+        let index = self.jit_arch_enc(register)?;
+        let source = match LINK_REGISTERS.iter().position(|r| r.encoding() == index) {
+            Some(place) => (RBP, X86_LINK_SAVED_AT_RBP[place]),
+            None => {
+                if let Some(register) = fast_tlb_live_phys_reg(index) {
+                    X86Emitter::new(&mut self.code).emit_mov_rr(RSI, register, W64);
+                    return Ok(());
+                }
+                self.emit_load_state_ptr_rax();
+                (RAX, i32::from(index) * 8)
+            }
+        };
+        X86Emitter::new(&mut self.code).emit_mov_rm(RSI, source.0, source.1, W64);
+        Ok(())
     }
 
     /// RET at `guest_pc` without an immediate. Requires
@@ -270,21 +381,8 @@ impl X86_64Lowerer {
         target: VReg,
         width: MemWidth,
     ) -> Result<(), LowerError> {
-        let index = self.jit_arch_enc(target)?;
         self.begin_link();
-        let source = match LINK_REGISTERS.iter().position(|r| r.encoding() == index) {
-            Some(place) => (RBP, X86_LINK_SAVED_AT_RBP[place]),
-            None => {
-                if let Some(register) = fast_tlb_live_phys_reg(index) {
-                    X86Emitter::new(&mut self.code).emit_mov_rr(RSI, register, W64);
-                    self.emit_link_to_jump_target(guest_pc, width);
-                    return Ok(());
-                }
-                self.emit_load_state_ptr_rax();
-                (RAX, i32::from(index) * 8)
-            }
-        };
-        X86Emitter::new(&mut self.code).emit_mov_rm(RSI, source.0, source.1, W64);
+        self.emit_link_register(target)?;
         self.emit_link_to_jump_target(guest_pc, width);
         Ok(())
     }
@@ -357,7 +455,7 @@ impl X86_64Lowerer {
         if !self.has_links() {
             return false;
         }
-        self.emit_region_registers(true);
+        self.emit_region_registers(Boundary::Link);
         let [rax, rsi, rdi] = X86_LINK_SAVED_AT_RBP;
         let mut emitter = X86Emitter::new(&mut self.code);
         emitter.emit_mov_mr(RBP, rsi, RSI, W64);
@@ -410,7 +508,7 @@ impl X86_64Lowerer {
             return;
         }
         self.publish_frame_retirement();
-        self.emit_region_registers(true);
+        self.emit_region_registers(Boundary::Exit);
         let mut emitter = X86Emitter::new(&mut self.code);
         emitter.emit_lea_disp(PhysReg::Rsp, PhysReg::Rsp, 0, DispSize::Disp32);
         self.epilogue_stack_patches.push(self.code.position() - 4);
@@ -463,11 +561,11 @@ impl X86_64Lowerer {
         let stopped = self.emit_jcc_placeholder(X86Cond::Ne);
 
         // `x86_chain_slot`
-        const _: () = assert!(ENTRY_SIZE == 1 << 5 && offset_of!(X86ChainEntry, guest_pc) == 0);
+        const _: () = assert!(ENTRY_SIZE == 1 << 6 && offset_of!(X86ChainEntry, guest_pc) == 0);
         let mut emitter = X86Emitter::new(&mut self.code);
         emitter.emit_imul_rri(RDI, RSI, X86_CHAIN_SLOT_FACTOR as i32, OpWidth::W32);
         emitter.emit_shr_ri(RDI, X86_CHAIN_SLOT_SHIFT as u8, OpWidth::W32);
-        emitter.emit_shl_ri(RDI, 5, OpWidth::W32);
+        emitter.emit_shl_ri(RDI, 6, OpWidth::W32);
         self.emit_state_operand(ADD, RDI, offset_of!(GuestRegs, chain_table));
         self.emit_plain_operand(CMP, RSI, RDI);
         let first_differs = self.emit_short_jump(0x75); // jne
@@ -476,10 +574,14 @@ impl X86_64Lowerer {
         if let Some(size) = returns {
             self.emit_release_return_address(size);
         }
+        let address = if self.links_with_mxcsr() {
+            offset_of!(X86ChainEntry, mxcsr_address)
+        } else {
+            offset_of!(X86ChainEntry, linked_address)
+        };
         let mut emitter = X86Emitter::new(&mut self.code);
         emitter.emit_mov_mr(RBP, X86_LINK_ENTRY_AT_RBP, RDI, W64);
-        let linked = offset_of!(X86ChainEntry, linked_address) as i32;
-        emitter.emit_mov_rm(RDI, RDI, linked, W64);
+        emitter.emit_mov_rm(RDI, RDI, address as i32, W64);
         emitter.emit_mov_mr(RBP, X86_LINK_TARGET_AT_RBP, RDI, W64);
         for (register, word) in LINK_REGISTERS.into_iter().zip(X86_LINK_SAVED_AT_RBP) {
             emitter.emit_mov_rm(register, RBP, word, W64);
@@ -591,14 +693,30 @@ impl X86_64Lowerer {
         );
     }
 
+    /// Give the guest MXCSR back for a runtime function, or load it again behind
+    /// that. No register and no flag changes.
+    pub(super) fn emit_link_mxcsr(&mut self, store: bool) {
+        if !self.links_with_mxcsr() {
+            return;
+        }
+        X86Emitter::new(&mut self.code).emit_push(RAX);
+        self.emit_load_state_ptr_rax();
+        self.emit_mxcsr_state(RAX, store);
+        X86Emitter::new(&mut self.code).emit_pop(RAX);
+    }
+
     /// Body of [`SharedCode::LinkedCall`]. RAX is the return address, RSI the
     /// target and RDI the number of instructions to count.
-    pub(super) fn emit_linked_call_body(&mut self, size: u8) {
+    pub(super) fn emit_linked_call_body(&mut self, size: u8, checks: bool) {
         let width = pointer_width(size);
         let mut emitter = X86Emitter::new(&mut self.code);
         emitter.emit_mov_mr(RBP, X86_LINK_RETURN_AT_RBP, RAX, W64);
         emitter.emit_mov_mr(RBP, X86_LINK_TARGET_AT_RBP, RSI, W64);
         emitter.emit_mov_mr(RBP, X86_LINK_ENTRY_AT_RBP, RDI, W64);
+        let refused = checks.then(|| {
+            self.emit_load_state_ptr_rax();
+            self.emit_link_target_check()
+        });
         let missing = self.emit_stack_element(X86_GUEST_WRITE_TLB_OFFSET, -i32::from(size), size);
         let mut emitter = X86Emitter::new(&mut self.code);
         emitter.emit_mov_rm(RAX, RBP, X86_LINK_RETURN_AT_RBP, W64);
@@ -623,11 +741,15 @@ impl X86_64Lowerer {
         emitter.emit_mov_rm(RAX, RBP, X86_LINK_RETURN_AT_RBP, W64);
         self.emit_shared_call(SharedCode::LinkAccess(AccessHelper::Store { size }));
         self.emit_local_jump_back(&[0x0F, 0x85], stored); // jnz
+        if let Some(refused) = refused {
+            self.patch_jump_to_current(refused);
+        }
         self.emit_shared_jump(SharedCode::LinkRefused);
     }
 
     /// Body of [`SharedCode::LinkRefused`]. The memory helper has refused the
-    /// access of a CALL or a RET. Its count is in the word of the entry.
+    /// access of a CALL or a RET, or the target of a CALL is not valid. Its count is
+    /// in the word of the entry.
     pub(super) fn emit_link_refused_body(&mut self) {
         self.emit_load_state_ptr_rax();
         let mut emitter = X86Emitter::new(&mut self.code);
@@ -641,6 +763,9 @@ impl X86_64Lowerer {
     /// Body of [`SharedCode::LinkLeave`]. Return to the trampoline with the guest
     /// PC in RSI. RAX holds the state pointer.
     pub(super) fn emit_link_leave_body(&mut self) {
+        if self.links_with_mxcsr() {
+            self.emit_mxcsr_state(RAX, true);
+        }
         self.emit_state_operand(0x89, RSI, X86_GUEST_EXIT_PC_OFFSET as usize); // mov
         self.emit_settle_flags();
         X86Emitter::new(&mut self.code).emit_mov_rm(RAX, RBP, X86_LINK_FLAGS_AT_RBP, W64);

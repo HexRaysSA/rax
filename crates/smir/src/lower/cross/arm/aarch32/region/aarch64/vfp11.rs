@@ -73,6 +73,8 @@ impl Emitter {
         // The stub returns with the control bits of this point, so they must
         // already be those that the operation leaves.
         self.use_guest_fp();
+        // The result is checked after it has replaced a copy.
+        self.settle_all();
         let service = self.service_stub(site);
         let special = self.near_label(service.slow);
         self.bind_service(service.retry);

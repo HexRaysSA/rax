@@ -16,6 +16,7 @@ mod plan;
 mod tests;
 mod x86_64;
 
+use rax_core::extensions::aarch64::{self as extensions, Extensions};
 use rax_model_ebpf::EbpfConfig;
 
 use crate::ir::SmirFunction;
@@ -103,6 +104,11 @@ pub fn lower_for_x86_64(
     let mut native = x86_64::lower(plan, options)?;
     native.instruction_ranges = plan::instruction_ranges(functions);
     Ok(native)
+}
+
+/// Whether native code on this host can use the Large System Extensions of AArch64.
+pub fn host_has_large_system_extensions() -> bool {
+    extensions::host().contains(Extensions::LSE)
 }
 
 /// Lower a program for the host this library runs on.

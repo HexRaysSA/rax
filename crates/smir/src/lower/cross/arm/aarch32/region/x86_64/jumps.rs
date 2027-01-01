@@ -32,6 +32,17 @@ pub(super) fn jump_far(asm: &mut Assembler, miss: Label) {
 /// Jumps to the code for the target if it is in the part of the jump cache
 /// that starts at the entry `first`, and to `miss` otherwise.
 fn jump_to_entry(asm: &mut Assembler, fold: u32, entries: usize, first: usize, miss: Label) {
+    let code = find_entry(asm, fold, entries, first, miss);
+    asm.jmp_indirect(code);
+}
+
+/// Returns where the code for the target is in the first part of the jump cache. Jumps to
+/// `miss` if it is not there.
+pub(super) fn find_near(asm: &mut Assembler, miss: Label) -> Rm {
+    find_entry(asm, A32_JUMP_FOLD, A32_JUMP_ENTRIES, 0, miss)
+}
+
+fn find_entry(asm: &mut Assembler, fold: u32, entries: usize, first: usize, miss: Label) -> Rm {
     const SLOT: Rm = Rm::Reg(RCX);
     let part = first as u32 * 16;
     asm.mov(RCX, Rm::Reg(RAX));
@@ -43,5 +54,5 @@ fn jump_to_entry(asm: &mut Assembler, fold: u32, entries: usize, first: usize, m
     asm.arith_64(Arith::Add, RCX, state(A32NativeState::JUMP_TABLE_OFFSET));
     asm.cmp_mem_64(mem(RCX, part), RAX);
     asm.jcc(Cond::NotEqual, miss);
-    asm.jmp_indirect(mem(RCX, part + 8));
+    mem(RCX, part + 8)
 }

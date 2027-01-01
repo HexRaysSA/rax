@@ -144,9 +144,10 @@ impl X86_64Lowerer {
         } else {
             (MemWidth::B4, OpWidth::W32)
         };
-        if let CallTarget::GuestAddr(target) = *target
-            && self.has_stack_links(width, stack_width)
-        {
+        if self.has_stack_links(width, stack_width) {
+            let CallTarget::GuestAddr(target) = *target else {
+                return self.emit_indirect_call_link(target, return_pc, call_pc);
+            };
             let pin = self.take_transfer_pin();
             if !self.emit_local_call(target, return_pc, width.bytes() as u8, pin) {
                 self.emit_call_link(target, return_pc, call_pc, pin);

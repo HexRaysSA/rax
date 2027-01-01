@@ -8,8 +8,14 @@
 //! quadword have the order of the interpreter, and native code only makes them if
 //! the whole memory is in the inline TLB. If the address is misaligned for an
 //! access or if a page is missing, the interpreter executes the instruction.
+//!
+//! A CPU with `FEAT_LSE2` makes one access to a pair in 16 aligned bytes. If the
+//! host can do that too, native code has `LDP` or `STP` with barriers for `LDIAPP`
+//! and `STILP`. These have no order of their own between two accesses, so then the
+//! pair has to be aligned to its size.
 
-use super::host::{base_offset, base_register, supports_load_acquire_rcpc};
+use super::host::{base_offset, base_register, supports_load_acquire_rcpc, supports_single_pair};
+use rax_model_arm::common::features::ArmFeatures;
 use rax_smir::ir::flags::FlagUpdate;
 use rax_smir::ir::ops::{
     ARM_SEQUENCE_ADDRESS, ArmHostAccess, ArmRuntimeOp, ArmSequence, ArmSequenceAccess, ArmStep,
@@ -17,10 +23,11 @@ use rax_smir::ir::ops::{
 };
 use rax_smir::ir::types::{Address, ArchReg, ArmReg, OpWidth, SrcOperand, VReg};
 
-/// The field of `Rt` and that of `Rn`, which are at the same bits in all words
-/// here.
+/// The fields of `Rt`, `Rn` and, for `LDP` and `STP`, `Rt2`, which are at the same
+/// bits in all words here.
 const RT: u32 = 0;
 const RN: u32 = 5;
+const RT2: u32 = 10;
 const ADDRESS: u32 = ARM_SEQUENCE_ADDRESS as u32;
 
 /// The general-purpose register `number`, or zero.
@@ -67,6 +74,8 @@ struct Transfer {
     size: u32,
     accesses: u32,
     loads: bool,
+    /// Two general-purpose registers are one access.
+    single: bool,
     steps: Vec<ArmStep>,
     /// The vector register of the guest, or none.
     vector: u32,
@@ -108,8 +117,35 @@ impl Transfer {
         self.instruction(word, 1 << RN | 1 << RT);
     }
 
+    /// Load or store the temporaries 0 and 1 at once, with barriers that give the
+    /// access the order of `LDAPR` or `STLR`. An x86-64 host needs none before a
+    /// store.
+    fn access_pair(&mut self) {
+        const DMB_ISH: u32 = 0xd503_3bbf;
+        const DMB_ISHLD: u32 = 0xd503_39bf;
+        const STP: u32 = 0x2900_0000;
+        const LOADS: u32 = 1 << 22;
+        const DOUBLEWORDS: u32 = 1 << 31;
+        let width = if self.size == 3 { DOUBLEWORDS } else { 0 };
+        let word = STP | width | ADDRESS << RN | 1 << RT2;
+        let general = 1 << RT | 1 << RN | 1 << RT2;
+        if self.loads {
+            self.instruction(word | LOADS, general);
+            return self.instruction(DMB_ISHLD, 0);
+        }
+        if cfg!(target_arch = "aarch64") {
+            self.instruction(DMB_ISH, 0);
+        }
+        self.instruction(word, general);
+        // A later LDAR may not overtake the store.
+        self.instruction(DMB_ISH, 0);
+    }
+
     /// Load the temporaries 0 and 1 in this order.
     fn load(&mut self) {
+        if self.single {
+            return self.access_pair();
+        }
         let word = load_acquire(self.size);
         for general in 0..self.accesses {
             if general != 0 {
@@ -123,7 +159,9 @@ impl Transfer {
     /// `descending`.
     fn store(&mut self, descending: bool) {
         let (first, second) = (first_store_release(self.size), store_release(self.size));
-        if self.accesses == 1 {
+        if self.single {
+            self.access_pair();
+        } else if self.accesses == 1 {
             self.access(second, 0);
         } else if descending {
             self.advance(true);
@@ -158,9 +196,10 @@ impl Transfer {
         const LAST_ONE: u32 = 10;
         let is_vector = self.raw >> 26 & 1 != 0;
         // A quadword needs the alignment of all its bytes, unlike a pair of
-        // registers (AArch64_UnalignedAccessFaults()).
+        // registers (AArch64_UnalignedAccessFaults()). Without it, a pair may be two
+        // accesses.
         let is_quadword = is_vector && self.accesses == 2;
-        let zero_bits = self.size + u32::from(is_quadword);
+        let zero_bits = self.size + u32::from(is_quadword || self.single);
         let mut checks = Vec::new();
         if zero_bits != 0 {
             checks.push(ArmStep::Fetch {
@@ -209,8 +248,13 @@ fn add(dst: VReg, src: VReg, offset: i64) -> OpKind {
     }
 }
 
-/// `LDAPR` and `STLR` with writeback, `LDIAPP` and `STILP`.
-fn general_transfer(raw: u32, mut temporary: impl FnMut() -> VReg) -> Option<Vec<OpKind>> {
+/// `LDAPR` and `STLR` with writeback, `LDIAPP` and `STILP`. A pair is one access if
+/// `single_pairs`.
+fn general_transfer(
+    raw: u32,
+    single_pairs: bool,
+    mut temporary: impl FnMut() -> VReg,
+) -> Option<Vec<OpKind>> {
     let loads = raw >> 22 & 1 != 0;
     let pair = raw >> 23 & 1 == 0;
     let writes_back = raw >> 12 & 1 == 0;
@@ -255,6 +299,7 @@ fn general_transfer(raw: u32, mut temporary: impl FnMut() -> VReg) -> Option<Vec
         size,
         accesses,
         loads,
+        single: single_pairs,
         steps: Vec::new(),
         vector: 0,
     };
@@ -287,6 +332,7 @@ fn vector_transfer(raw: u32, mut temporary: impl FnMut() -> VReg) -> Option<Vec<
         size: DOUBLEWORD,
         accesses: 1,
         loads: raw >> 22 & 1 != 0,
+        single: false,
         steps: Vec::new(),
         vector: raw & 31,
     };
@@ -333,13 +379,18 @@ fn vector_transfer(raw: u32, mut temporary: impl FnMut() -> VReg) -> Option<Vec<
 }
 
 /// The operations of `raw` if it is an instruction of `FEAT_LRCPC3` in this
-/// module. `None` stands for all others and for undefined operands.
-/// `temporary` names a new virtual register.
-pub(super) fn ordered_transfer(raw: u32, temporary: impl FnMut() -> VReg) -> Option<Vec<OpKind>> {
+/// module. `None` stands for all others and for undefined operands. The CPU has
+/// `features`, and `temporary` names a new virtual register.
+pub(super) fn ordered_transfer(
+    raw: u32,
+    features: ArmFeatures,
+    temporary: impl FnMut() -> VReg,
+) -> Option<Vec<OpKind>> {
     let is_general = raw & 0xbfbf_fc00 == 0x9980_0800 || raw & 0xbfa0_ec00 == 0x9900_0800;
     let is_vector = raw & 0x3f20_0c00 == 0x1d00_0800 || raw & 0xbfbf_fc00 == 0x0d01_8400;
     if is_general {
-        general_transfer(raw, temporary)
+        let single_pairs = features.contains(ArmFeatures::LSE2) && supports_single_pair(raw >> 30);
+        general_transfer(raw, single_pairs, temporary)
     } else if is_vector {
         vector_transfer(raw, temporary)
     } else {
@@ -352,12 +403,29 @@ mod tests {
     use super::*;
     use rax_smir::ir::types::VirtualId;
 
+    /// The operations for a CPU without `FEAT_LSE2`.
     fn operations(raw: u32) -> Option<Vec<OpKind>> {
+        operations_with(raw, ArmFeatures::empty())
+    }
+
+    fn operations_with(raw: u32, features: ArmFeatures) -> Option<Vec<OpKind>> {
         let mut number = 0;
-        ordered_transfer(raw, || {
+        ordered_transfer(raw, features, || {
             number += 1;
             VReg::Virtual(VirtualId(number))
         })
+    }
+
+    /// The instructions of the sequence at the end of `kinds`.
+    fn sequence_words(kinds: &[OpKind], name: &str) -> Vec<u32> {
+        let Some(OpKind::ArmRuntime(ArmRuntimeOp::Sequence(sequence))) = kinds.last() else {
+            panic!("{name}: {kinds:?}");
+        };
+        let words = sequence.steps.iter().filter_map(|step| match *step {
+            ArmStep::Instruction { word, .. } => Some(word),
+            _ => None,
+        });
+        words.collect()
     }
 
     #[test]
@@ -428,18 +496,63 @@ mod tests {
             ),
         ] {
             let kinds = operations(raw).unwrap();
+            assert_eq!(sequence_words(&kinds, name), expected, "{name}");
+        }
+    }
+
+    /// `FEAT_LSE2` makes both registers one access if they are aligned to their
+    /// size together.
+    #[test]
+    fn registers_that_are_one_access_have_one_instruction() {
+        const DMB_ISH: u32 = 0xd503_3bbf;
+        const DMB_ISHLD: u32 = 0xd503_39bf;
+        let before: &[u32] = if cfg!(target_arch = "aarch64") {
+            &[DMB_ISH]
+        } else {
+            &[]
+        };
+        for (raw, access, stores, zero_bits, name) in [
+            (0xd903_1841, 0xa900_0440, true, 4, "stilp x1, x3, [x2]"),
+            (
+                0xd903_0841,
+                0xa900_0440,
+                true,
+                4,
+                "stilp x1, x3, [x2, #-16]!",
+            ),
+            (0x9903_1841, 0x2900_0440, true, 3, "stilp w1, w3, [x2]"),
+            (
+                0xd943_0841,
+                0xa940_0440,
+                false,
+                4,
+                "ldiapp x1, x3, [x2], #16",
+            ),
+            (0x9943_1841, 0x2940_0440, false, 3, "ldiapp w1, w3, [x2]"),
+        ] {
+            if !supports_single_pair(raw >> 30) {
+                continue;
+            }
+            let kinds = operations_with(raw, ArmFeatures::LSE2).unwrap();
+            let words = sequence_words(&kinds, name);
+            if stores {
+                assert_eq!(words, [before, &[access, DMB_ISH]].concat(), "{name}");
+            } else {
+                assert_eq!(words, [access, DMB_ISHLD], "{name}");
+            }
+            assert!(kinds.iter().any(OpKind::reads_memory), "{name}");
+            assert!(kinds.iter().any(OpKind::writes_memory), "{name}");
+
             let Some(OpKind::ArmRuntime(ArmRuntimeOp::Sequence(sequence))) = kinds.last() else {
                 panic!("{name}: {kinds:?}");
             };
-            let words: Vec<u32> = sequence
-                .steps
+            assert!(sequence.valid(), "{name}: {sequence:x?}");
+            let mask = 0x9240_0000 | (zero_bits - 1) << 10; // and x0, x0, #mask
+            let is_checked = sequence
+                .checks
                 .iter()
-                .filter_map(|step| match *step {
-                    ArmStep::Instruction { word, .. } => Some(word),
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(words, expected, "{name}");
+                .any(|step| matches!(*step, ArmStep::Instruction { word, .. } if word == mask));
+            assert!(is_checked, "{name}: {:x?}", sequence.checks);
         }
     }
 

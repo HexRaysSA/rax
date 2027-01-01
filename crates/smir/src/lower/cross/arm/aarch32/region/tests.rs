@@ -6,13 +6,19 @@ use super::op::{
     PcWrite, ShiftKind, Value, flags,
 };
 use super::{
-    Accumulators, Block, Class, Region, RegionConfig, SavedStatus, ServiceKind, SingleTransfer,
-    compile, decode,
+    Accumulators, Block, Class, CompiledRegion, Region, RegionConfig, SavedStatus, ServiceKind,
+    SingleTransfer, decode,
 };
 use crate::abi::aarch32::region::{A32_IT_MASK_STATUS, A32_IT_STATUS, a32_jump_target};
+use crate::hash::FastHashSet;
 use rax_core::guest::Aarch32Isa;
 use rax_model_arm::aarch32::profile::Aarch32CoreProfile;
 use rax_model_arm::decoder::{Condition, Decoder};
+
+/// Compiles a region of which nothing is known.
+pub(super) fn compile(region: &Region, config: &RegionConfig, site_base: u32) -> CompiledRegion {
+    super::compile(region, config, site_base, &FastHashSet::default())
+}
 
 pub(super) fn config(profile: Aarch32CoreProfile) -> RegionConfig {
     RegionConfig {
@@ -613,7 +619,10 @@ fn an_exclusive_pair_can_span_blocks() {
     };
     let alone = compile(&region, &config, 0);
     assert_eq!(alone.classes, [Class::Native; 10]);
-    assert_eq!(alone.budgets, [3, 3, 4]);
+    // Without a pair, the first block takes the instructions of both for each round.
+    assert_eq!(alone.budgets, [6, 3, 4]);
+    let unretired: Vec<_> = alone.sites.iter().map(|site| site.unretired).collect();
+    assert_eq!(unretired, [6, 3, 4, 3, 2]);
 
     config.shared = true;
     let shared = compile(&region, &config, 0);
@@ -691,15 +700,16 @@ fn a_vector_loop_does_not_switch_the_control_bits_in_each_round() {
         .collect();
     // One between the end of the loop and the scalar block, and one for each
     // of the other blocks, which start under the vector control bits, on the
-    // way in from outside.
+    // way in from outside. The way to the scalar block loads Q4, which the loop
+    // leaves in a host register.
     let [after_loop, first_entry, loop_entry] = writes[..] else {
         panic!("FPCR is written at {writes:?}");
     };
-    let [first, vector_loop, scalar] = compiled.blocks[..] else {
-        panic!("{} blocks", compiled.blocks.len());
+    let [Some(first), Some(vector_loop), Some(scalar)] = compiled.blocks[..] else {
+        panic!("the entries are {:?}", compiled.blocks);
     };
-    assert!(after_loop < scalar && scalar < first);
-    assert!(first < first_entry && first_entry < vector_loop && vector_loop < loop_entry);
+    assert!(after_loop < first && first < first_entry);
+    assert!(first_entry < vector_loop && vector_loop < loop_entry && loop_entry < scalar);
 }
 
 #[test]

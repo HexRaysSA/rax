@@ -1577,8 +1577,8 @@ block, an entry of its own loads the registers that this packet expects. The cop
 of a loop also keeps them from one iteration to the next.
 
 HVX operations run in the SIMD registers of the host: NEON on AArch64, and
-AVX2 with F16C on x86-64 if the CPU has both. Without them, and for the
-histograms, the code is the loop over 64-bit cells of the single
+AVX2 with F16C or SSE4.2 on x86-64. For the histograms, and on an x86-64 CPU
+without SSE4.2, the code is the loop over 64-bit cells of the single
 packets. An operation writes its result to the vector register itself if no
 exit of the packet follows and nothing reads the old value afterwards.
 Otherwise it uses a line of its own, which the end of the packet copies to the
@@ -1590,7 +1590,8 @@ fill one host register. On x86-64 the length of a block depends on the CPU:
 
 | CPU | Bits | Instructions |
 |---|---|---|
-| Rosetta | 128 | AVX2 with the short registers. Rosetta keeps the upper halves of YMM registers in memory, so the long ones take up to 2.6 times as long |
+| With SSE4.2 and without AVX2 or F16C | 128 | [Legacy instructions](../smir.md#x86-64-hosts-without-avx2-fma-or-f16c) |
+| Rosetta with AVX2 | 128 | AVX2 with the short registers. Rosetta keeps the upper halves of YMM registers in memory, so the long ones take up to 2.6 times as long |
 | With AVX2 | 256 | AVX2 |
 | With AVX-512 F, BW, CD, DQ and VL | 512 | AVX-512, with a mask for each comparison and selection |
 

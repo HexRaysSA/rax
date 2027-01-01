@@ -212,14 +212,14 @@ fn level_edge_and_one_shot_items() {
     assert_eq!(wait(&mut h, ep, 4), vec![(IN, 4)]);
     // Hang-up and error are always reported.
     ctl(&mut h, ep, MOD, r, 0, 5);
-    h.ok(Sysno::Close, &[w]);
     drop(host);
+    h.hang_up(w, r);
     // Only the implicit events are watched: the queued data is not IN.
     assert_eq!(wait(&mut h, ep, 4), vec![(HUP, 5)]);
     let (r2, w2) = pipe(&mut h);
     ctl(&mut h, ep, ADD, w2, OUT, 6);
     h.ok(Sysno::EpollCtl, &[ep, DEL, r, 0]);
-    h.ok(Sysno::Close, &[r2]);
+    h.hang_up(r2, w2);
     assert_eq!(wait(&mut h, ep, 4), vec![(OUT | ERR, 6)]);
 }
 

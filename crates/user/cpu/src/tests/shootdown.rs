@@ -31,7 +31,11 @@ const PATIENCE: Duration = Duration::from_secs(20);
 
 /// Multiplications in front of the two loads. They keep the loop away from its
 /// branch, where native code looks for requests.
-const FILLER: usize = 200;
+const LONG_FILLER: usize = 200;
+
+/// With so few of them, the native code of all guests but AArch64 translates the
+/// pages in front of the loop and keeps the translations for many iterations.
+const SHORT_FILLER: usize = 2;
 
 /// How a run has ended.
 #[derive(Debug, PartialEq, Eq)]
@@ -47,7 +51,7 @@ trait Thread: Send + Sized {
     const NAME: &'static str;
 
     /// ```text
-    /// loop:   multiply                  ; FILLER times
+    /// loop:   multiply                  ; `filler` times
     ///         flag = [FLAG]
     ///         load barrier
     ///         value = [STORAGE]
@@ -55,7 +59,7 @@ trait Thread: Send + Sized {
     ///         if flag < FINISHED goto loop
     /// end:    system call
     /// ```
-    fn observer() -> Vec<u8>;
+    fn observer(filler: usize) -> Vec<u8>;
 
     /// An instruction that branches to itself.
     fn endless_loop() -> Vec<u8>;
@@ -77,8 +81,9 @@ trait Thread: Send + Sized {
 impl Thread for A64UserCpu {
     const NAME: &'static str = "aarch64";
 
-    fn observer() -> Vec<u8> {
-        let mut program = vec![0x9b0a_7d29; FILLER]; // mul x9, x9, x10
+    fn observer(filler: usize) -> Vec<u8> {
+        let mut program = vec![0x9b0a_7d29; filler]; // mul x9, x9, x10
+        let back = distance(filler + 6) & 0x3fff;
         program.extend([
             0xb940_01a5, // ldr w5, [x13]
             0xd503_39bf, // dmb ishld
@@ -86,9 +91,9 @@ impl Thread for A64UserCpu {
             0x3400_0066, // cbz w6, .+12
             0x6b05_00df, // cmp w6, w5
             0x5400_0043, // b.lo .+8
-            0x36ff_e645, // tbz w5, #31, .-824
-            0xd400_0001, // svc #0
         ]);
+        program.push(0x36f8_0005 | back << 5); // tbz w5, #31, loop
+        program.push(0xd400_0001); // svc #0
         words(&program)
     }
 
@@ -131,8 +136,10 @@ impl Thread for A64UserCpu {
 impl Thread for A32UserCpu {
     const NAME: &'static str = "arm";
 
-    fn observer() -> Vec<u8> {
-        let mut program = vec![0xe001_0291; FILLER]; // mul r1, r1, r2
+    fn observer(filler: usize) -> Vec<u8> {
+        let mut program = vec![0xe001_0291; filler]; // mul r1, r1, r2
+        // The PC is two instructions ahead.
+        let back = distance(filler + 8 + 2) & 0x00ff_ffff;
         program.extend([
             0xe598_5000, // ldr r5, [r8]
             0xf57f_f05b, // dmb ish
@@ -142,9 +149,9 @@ impl Thread for A32UserCpu {
             0xe156_0005, // cmp r6, r5
             0x3a00_0001, // blo .+12
             0xe355_0000, // cmp r5, #0
-            0x5aff_ff2e, // bpl .-832
-            0xef00_0000, // svc #0
         ]);
+        program.push(0x5a00_0000 | back); // bpl loop
+        program.push(0xef00_0000); // svc #0
         words(&program)
     }
 
@@ -186,17 +193,21 @@ impl Thread for A32UserCpu {
 impl Thread for RvUserCpu {
     const NAME: &'static str = "riscv64";
 
-    fn observer() -> Vec<u8> {
-        let mut program = vec![0x02a4_84b3; FILLER]; // mul x9, x9, x10
+    fn observer(filler: usize) -> Vec<u8> {
+        let mut program = vec![0x02a4_84b3; filler]; // mul x9, x9, x10
+        let back = distance(4 * (filler + 5));
+        // Bits 12 and 10:5 of the distance, and its bits 4:1 and 11.
+        let high = (back >> 12 & 1) << 31 | (back >> 5 & 0x3f) << 25;
+        let low = (back >> 1 & 0xf) << 8 | (back >> 11 & 1) << 7;
         program.extend([
             0x0006_a283, // lw x5, (x13)
             0x0220_000f, // fence r, r
             0x0007_2303, // lw x6, (x14)
             0x0003_0463, // beqz x6, .+8
             0x0053_6463, // bltu x6, x5, .+8
-            0xcc02_d6e3, // bgez x5, .-820
-            0x0000_0073, // ecall
         ]);
+        program.push(0x0002_d063 | high | low); // bgez x5, loop
+        program.push(0x0000_0073); // ecall
         words(&program)
     }
 
@@ -238,8 +249,8 @@ impl Thread for RvUserCpu {
 impl Thread for X86UserCpu {
     const NAME: &'static str = "x86_64";
 
-    fn observer() -> Vec<u8> {
-        let mut program = [0x48, 0x0f, 0xaf, 0xc3].repeat(FILLER); // imul rax, rbx
+    fn observer(filler: usize) -> Vec<u8> {
+        let mut program = [0x48, 0x0f, 0xaf, 0xc3].repeat(filler); // imul rax, rbx
         program.extend([
             0x44, 0x8b, 0x06, // mov r8d, [rsi]
             0x8b, 0x17, // mov edx, [rdi]
@@ -248,9 +259,11 @@ impl Thread for X86UserCpu {
             0x44, 0x39, 0xc2, // cmp edx, r8d
             0x72, 0x09, // jb .+11
             0x45, 0x85, 0xc0, // test r8d, r8d
-            0x0f, 0x89, 0xc9, 0xfc, 0xff, 0xff, // jns .-817
-            0x0f, 0x05, // syscall, which changes rcx and r11
+            0x0f, 0x89, // jns loop
         ]);
+        let end = program.len() + 4;
+        program.extend(distance(end).to_le_bytes());
+        program.extend([0x0f, 0x05]); // syscall, which changes rcx and r11
         program
     }
 
@@ -292,6 +305,11 @@ impl Thread for X86UserCpu {
     }
 }
 
+/// The distance of a branch back.
+fn distance(back: usize) -> u32 {
+    (back as u32).wrapping_neg()
+}
+
 fn space(program: &[u8]) -> AddressSpace {
     let space = AddressSpace::new(SpaceConfig {
         va_limit: 1 << 32,
@@ -326,9 +344,9 @@ impl Drop for Finish<'_> {
 /// Another thread replaces a page, writes to the new page and announces it. A
 /// thread that has seen the announcement does not see the old page any more,
 /// though it uses the page all the time and nothing ends its run.
-fn a_replaced_page_is_gone_when_the_call_returns<T: Thread>() {
+fn a_replaced_page_is_gone_when_the_call_returns<T: Thread>(filler: usize) {
     const REPLACEMENTS: u32 = 3000;
-    let space = space(&T::observer());
+    let space = space(&T::observer(filler));
     let mut thread = T::new(&space);
     // The thread that replaces the page has a CPU as well. `RAX_JIT_VERIFY`
     // compares a run only while no other CPU can change the memory.
@@ -383,29 +401,49 @@ fn a_replaced_page_is_gone_when_the_call_returns<T: Thread>() {
 
 #[test]
 fn a_replaced_page_is_gone_when_the_call_returns_aarch64() {
-    a_replaced_page_is_gone_when_the_call_returns::<A64UserCpu>();
+    a_replaced_page_is_gone_when_the_call_returns::<A64UserCpu>(LONG_FILLER);
 }
 
 #[test]
 fn a_replaced_page_is_gone_when_the_call_returns_arm() {
-    a_replaced_page_is_gone_when_the_call_returns::<A32UserCpu>();
+    a_replaced_page_is_gone_when_the_call_returns::<A32UserCpu>(LONG_FILLER);
 }
 
 #[test]
 fn a_replaced_page_is_gone_when_the_call_returns_riscv64() {
-    a_replaced_page_is_gone_when_the_call_returns::<RvUserCpu>();
+    a_replaced_page_is_gone_when_the_call_returns::<RvUserCpu>(LONG_FILLER);
 }
 
 #[test]
 fn a_replaced_page_is_gone_when_the_call_returns_x86_64() {
-    a_replaced_page_is_gone_when_the_call_returns::<X86UserCpu>();
+    a_replaced_page_is_gone_when_the_call_returns::<X86UserCpu>(LONG_FILLER);
+}
+
+#[test]
+fn a_short_loop_does_not_keep_a_replaced_page_aarch64() {
+    a_replaced_page_is_gone_when_the_call_returns::<A64UserCpu>(SHORT_FILLER);
+}
+
+#[test]
+fn a_short_loop_does_not_keep_a_replaced_page_arm() {
+    a_replaced_page_is_gone_when_the_call_returns::<A32UserCpu>(SHORT_FILLER);
+}
+
+#[test]
+fn a_short_loop_does_not_keep_a_replaced_page_riscv64() {
+    a_replaced_page_is_gone_when_the_call_returns::<RvUserCpu>(SHORT_FILLER);
+}
+
+#[test]
+fn a_short_loop_does_not_keep_a_replaced_page_x86_64() {
+    a_replaced_page_is_gone_when_the_call_returns::<X86UserCpu>(SHORT_FILLER);
 }
 
 /// A thread that maps, uses and unmaps memory of its own interrupts none of the
 /// others, unless they have used the memory.
 fn a_change_of_other_memory_calls_nobody<T: Thread>() {
     const OTHER: u64 = 0x40_0000;
-    let space = space(&T::observer());
+    let space = space(&T::observer(LONG_FILLER));
     let mut thread = T::new(&space);
     space.write(FLAG, &FINISHED.to_le_bytes()).unwrap();
     for has_run in [false, true] {

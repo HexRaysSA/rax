@@ -6,6 +6,12 @@
 
 use crate::lower::LowerError;
 use crate::lower::cross::riscv::engine::masm::{Cc, Label};
+use crate::lower::cross::riscv::engine::return_tables::ReturnTables;
+use crate::lower::return_table::TableIndex;
+use crate::lower::x86_64::older_hosts::steps::Insn;
+use crate::lower::x86_64::older_hosts::{
+    Source, VexInstruction, replace, replace_cipher, replace_mix_columns,
+};
 
 pub(super) const RAX: u8 = 0;
 pub(super) const RCX: u8 = 1;
@@ -22,7 +28,7 @@ pub(super) enum Rm {
     At(u8, i32),
     /// `[base + index * 2^shift + displacement]`. The index is not `rsp`.
     Indexed(u8, u8, u32, i32),
-    /// Constant behind the code.
+    /// Constant behind the code, or a place in it.
     Constant(Label),
 }
 
@@ -101,9 +107,22 @@ pub(super) struct Code {
     labels: Vec<Option<usize>>,
     fixups: Vec<Fixup>,
     constants: Vec<(Vec<u8>, Label)>,
+    return_tables: ReturnTables,
+    /// Whether [`Self::vex`] writes legacy instructions.
+    lacks_avx: bool,
+    /// First instruction for which there are none.
+    missing: Option<Op>,
 }
 
 impl Code {
+    /// Code for a host that may lack AVX.
+    pub fn new(lacks_avx: bool) -> Self {
+        Self {
+            lacks_avx,
+            ..Self::default()
+        }
+    }
+
     pub fn new_label(&mut self) -> Label {
         self.labels.push(None);
         Label(self.labels.len() - 1)
@@ -129,14 +148,37 @@ impl Code {
         Rm::Constant(label)
     }
 
-    /// Place the constants and resolve every reference.
+    /// Operand that refers to the table for `places`, with its index.
+    pub fn return_table(&mut self, places: &[(u64, Label)]) -> Option<(Rm, TableIndex)> {
+        let new_label = || {
+            self.labels.push(None);
+            Label(self.labels.len() - 1)
+        };
+        let (label, index) = self.return_tables.table_for(places, new_label)?;
+        Some((Rm::Constant(label), index))
+    }
+
+    /// Place the constants and tables, and resolve every reference.
     pub fn finish(&mut self) -> Result<Vec<u8>, LowerError> {
+        if let Some(op) = self.missing {
+            return Err(LowerError::UnsupportedOp {
+                op: format!("{op:02x?} on a host without AVX"),
+            });
+        }
         while !self.bytes.len().is_multiple_of(16) {
             self.bytes.push(0xcc);
         }
         for (bytes, label) in std::mem::take(&mut self.constants) {
             self.bind(label);
             self.bytes.extend_from_slice(&bytes);
+        }
+        let offset_of = |label: Label| self.labels[label.0];
+        let tables = self.return_tables.take_entries(self.bytes.len(), offset_of);
+        for (label, entries) in tables {
+            self.bind(label);
+            for value in entries.concat() {
+                self.bytes.extend_from_slice(&value.to_le_bytes());
+            }
         }
         for fixup in std::mem::take(&mut self.fixups) {
             let Some(target) = self.labels[fixup.label.0] else {
@@ -173,6 +215,12 @@ impl Code {
     /// `JMP rel32`
     pub fn jump(&mut self, label: Label) {
         self.bytes.push(0xe9);
+        self.reference(label, 0);
+    }
+
+    /// `CALL rel32`
+    pub fn call(&mut self, label: Label) {
+        self.bytes.push(0xe8);
         self.reference(label, 0);
     }
 
@@ -272,8 +320,15 @@ impl Code {
         self.bytes.extend_from_slice(immediate);
     }
 
-    /// 128-bit VEX encoding with `first` in `VEX.vvvv`.
+    /// 128-bit VEX encoding with `first` in `VEX.vvvv`, or legacy instructions with
+    /// the same effect on a host without AVX.
     pub fn vex(&mut self, op: Op, reg: u8, first: u8, rm: Rm, immediate: &[u8]) {
+        if self.lacks_avx {
+            if self.replace_vex(op, reg, first, rm, immediate).is_none() {
+                self.missing.get_or_insert(op);
+            }
+            return;
+        }
         let (x, b) = Self::extensions(rm);
         let prefix = match op.prefix {
             0x66 => 1,
@@ -294,6 +349,92 @@ impl Code {
         self.bytes.push(op.opcode);
         self.operand(reg, rm, immediate.len());
         self.bytes.extend_from_slice(immediate);
+    }
+
+    /// Legacy instructions up to SSE4.2 with the effect of one of AES-NI or PCLMULQDQ
+    /// that has the sources `reg` and `source`.
+    pub fn cipher_steps(&mut self, op: Op, reg: u8, source: u8, immediate: &[u8]) {
+        let replacement = replace_cipher(VexInstruction {
+            insn: op.into(),
+            register: reg,
+            first: reg,
+            source: Source::Register(source),
+            immediate: immediate.first().copied(),
+        });
+        match replacement {
+            Some(steps) => {
+                self.bytes.extend(steps.before);
+                self.bytes.extend(steps.after);
+            }
+            None => {
+                self.missing.get_or_insert(op);
+            }
+        }
+    }
+
+    /// MixColumns of AES for `register`.
+    pub fn mix_columns_steps(&mut self, register: u8) {
+        self.bytes
+            .extend(replace_mix_columns(register, register).before);
+    }
+
+    fn replace_vex(&mut self, op: Op, reg: u8, first: u8, rm: Rm, immediate: &[u8]) -> Option<()> {
+        if op.long {
+            return None;
+        }
+        let source = match rm {
+            Rm::Reg(source) => Source::Register(source),
+            // The frame of a region and its constants are aligned.
+            Rm::At(RSP, offset) => Source::Memory {
+                is_aligned: offset % 16 == 0,
+            },
+            Rm::Constant(_) => Source::Memory { is_aligned: true },
+            Rm::At(..) | Rm::Indexed(..) => Source::Memory { is_aligned: false },
+        };
+        let replacement = replace(VexInstruction {
+            insn: op.into(),
+            register: reg,
+            first,
+            source,
+            immediate: immediate.first().copied(),
+        })?;
+        self.bytes.extend(replacement.before);
+        if let Some(step) = replacement.memory {
+            let rm = match rm {
+                Rm::At(RSP, offset) => Rm::At(RSP, offset + step.depth),
+                Rm::Indexed(RSP, index, shift, offset) => {
+                    Rm::Indexed(RSP, index, shift, offset + step.depth)
+                }
+                _ => rm,
+            };
+            let immediate = step.immediate.as_slice();
+            self.legacy(step.insn.into(), step.register, rm, immediate);
+        }
+        self.bytes.extend(replacement.after);
+        Some(())
+    }
+}
+
+impl From<Op> for Insn {
+    fn from(op: Op) -> Self {
+        Self {
+            map: op.map,
+            prefix: match op.prefix {
+                0x66 => 1,
+                0xf3 => 2,
+                0xf2 => 3,
+                _ => 0,
+            },
+            opcode: op.opcode,
+            wide: op.wide,
+        }
+    }
+}
+
+impl From<Insn> for Op {
+    fn from(insn: Insn) -> Self {
+        let prefix = [0, 0x66, 0xf3, 0xf2][usize::from(insn.prefix & 3)];
+        op(prefix, insn.map, insn.opcode).wide(insn.wide)
     }
 }
 

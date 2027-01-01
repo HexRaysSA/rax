@@ -16,6 +16,7 @@ use rax_core::error::{GuestMemoryFault, MemoryAccessKind, MemoryFaultKind};
 use rax_core::sync::{VcpuKick, kick_bits};
 use rax_isa_arm::aarch64::{AArch64Config, AArch64Cpu};
 use rax_memory::atomic_ram::{self, RamAtomicOp};
+use rax_memory::reservations::OpenedGranule;
 use rax_model_arm::common::cpu::{AccessType, ArmCpu, ArmError, CpuExit, MemoryFaultType};
 use rax_model_arm::common::memory::{ArmMemory, MemResult, MemoryError, MmioHandler};
 use rax_user_core::mm::AddressSpace;
@@ -134,6 +135,10 @@ impl<M: CpuAddressSpace> ArmMemory for MemoryWithSpace<M> {
         false
     }
 
+    fn has_single_quadword(&self, _addr: u64) -> bool {
+        true
+    }
+
     fn read(&self, addr: u64, buf: &mut [u8]) -> MemResult<()> {
         self.space
             .read(addr, buf)
@@ -199,6 +204,17 @@ impl<M: CpuAddressSpace> ArmMemory for MemoryWithSpace<M> {
         if let Some(host) = self.space.jit_ram_page_host_ptr(page, false) {
             self.exclusive.readmit_direct_stores(host as usize);
         }
+    }
+
+    fn open_granule(&mut self, addr: u64) -> Option<OpenedGranule> {
+        self.space.writable_page(addr & !0xfff)?;
+        let physical = self.exclusive_physical(addr, 1, MemoryAccessKind::Write);
+        self.exclusive.open_granule(physical.ok()?)
+    }
+
+    fn adopt_open_granule(&mut self, addr: u64, size: u8, version: u64) -> bool {
+        let physical = self.exclusive_physical(addr, usize::from(size), MemoryAccessKind::Read);
+        physical.is_ok_and(|physical| self.exclusive.adopt_open_granule(physical, size, version))
     }
 
     fn atomic_rmw_le(
@@ -360,6 +376,8 @@ pub struct CpuWithSpace<M: CpuAddressSpace = AddressSpace> {
     cpu: AArch64Cpu,
     space: M,
     entry: super::execution::Entry,
+    /// See [`Self::ended_early`].
+    ended_early: bool,
     #[cfg(all(
         feature = "smir-jit",
         any(target_arch = "x86_64", target_arch = "aarch64")
@@ -416,6 +434,7 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
             code_epoch: space.code_epoch(),
             space,
             entry: super::execution::Entry::new(),
+            ended_early: false,
             #[cfg(all(
                 feature = "smir-jit",
                 any(target_arch = "x86_64", target_arch = "aarch64")
@@ -544,6 +563,13 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
         A64Exit::Undefined { pc, reason }
     }
 
+    /// Whether the last run ended with [`A64Exit::Yield`] before its budget was spent,
+    /// because native code needs more instructions than were left. The program does
+    /// not wait for anything then.
+    pub fn ended_early(&self) -> bool {
+        self.ended_early
+    }
+
     /// Runs at most `budget` instructions, stopping at the first operating
     /// system event. Uses the unified multi-block CFG JIT when eligible.
     pub fn run(&mut self, budget: u64) -> A64Exit {
@@ -631,6 +657,7 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
         native: bool,
         mut observe: impl FnMut(u64, u64, &M) -> Result<(), String>,
     ) -> A64Exit {
+        self.ended_early = false;
         if let Err(error) = self.admit() {
             return A64Exit::Internal(error);
         }
@@ -717,7 +744,8 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
             feature = "smir-jit",
             any(target_arch = "x86_64", target_arch = "aarch64")
         ))]
-        let mut sampled_jump = false;
+        // Another run ends where this one begins, for example at a system call.
+        let mut sampled_jump = true;
         while ordinal < budget {
             if let Some((lo, hi)) = self.cpu.pc_bounds() {
                 let cur_pc = self.cpu.get_pc();
@@ -747,13 +775,29 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
                 }
                 self.refresh_native_code();
             }
+            // The interpreter would execute the rest of the slice, and in the next slice
+            // the rest of a pass through the region. Every slice uses at least half of
+            // its budget, so that a small one makes progress.
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            if native
+                && !is_observed
+                && sampled_jump
+                && budget - ordinal <= budget / 2
+                && self.cpu.jit_region_exceeds(budget - ordinal)
+            {
+                self.ended_early = true;
+                return A64Exit::Yield;
+            }
             let mut pc = self.cpu.get_pc();
             #[cfg(all(
                 feature = "smir-jit",
                 any(target_arch = "x86_64", target_arch = "aarch64")
             ))]
-            let native_exit = if native && !is_observed && (sampled_jump || ordinal == 0) {
-                match self.cpu.run_user_jit_burst(budget - ordinal, sampled_jump) {
+            let native_exit = if native && !is_observed && sampled_jump {
+                match self.cpu.run_user_jit_burst(budget - ordinal, true) {
                     Some((retired, fb_exit)) => {
                         ordinal += retired;
                         if let Some(res) = fb_exit {

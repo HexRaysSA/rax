@@ -468,9 +468,14 @@ impl X86_64Lowerer {
     /// what its frame names.
     pub(crate) fn emit_helper_vector_state(&mut self, base: PhysReg, store: bool) {
         self.emit_vector_register_state(base, store);
-        if !self.has_guest_mxcsr() {
-            return;
+        if self.has_guest_mxcsr() {
+            self.emit_mxcsr_state(base, store);
         }
+    }
+
+    /// Save the guest MXCSR in the state at `base` and install the one of the host,
+    /// or install the guest value.
+    pub(in super::super) fn emit_mxcsr_state(&mut self, base: PhysReg, store: bool) {
         if store {
             // Capture guest MXCSR before entering a Rust helper.
             self.code.emit_u8(0x0F);

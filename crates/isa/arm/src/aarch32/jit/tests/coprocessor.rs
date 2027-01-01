@@ -559,10 +559,10 @@ fn a_kernel_can_switch_wireless_mmx_lazily() {
     }
 }
 
-/// `cargo test --release -- --ignored accumulator_loop_time --nocapture`
+/// `cargo test --release -- --ignored measure_accumulator_loop --nocapture`
 #[test]
 #[ignore = "measures time"]
-fn accumulator_loop_time() {
+fn measure_accumulator_loop() {
     const BUDGET: u32 = 20_000_000;
     let mut env = looping(
         xscale_cores()[0],

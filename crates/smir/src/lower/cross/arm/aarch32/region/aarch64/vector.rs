@@ -16,7 +16,7 @@ use crate::lower::cross::arm::aarch32::region::vector::{
     Constant, Crypto, Float, FloatUnary, Integer, Logic, Permute, Product, Unary, Vector,
 };
 
-/// Holds the result of an operation that does not read its destination.
+/// Holds the result of an operation of several instructions.
 const D: Reg = 0;
 /// Hold operands that the code changes first.
 const N: Reg = 1;
@@ -68,28 +68,12 @@ fn three_same_extra(op: u32, size: u8) -> u32 {
     0x0e00_8400 | (op >> 4) << 29 | u32::from(size) << 22 | (op & 0xf) << 11
 }
 
-/// Whether the host has the instructions for `vector`.
+/// Whether the host has the instructions for `vector`, or replacements of them.
 pub(super) fn is_supported(vector: &Vector, features: &HostFeatures) -> bool {
     let is_half = match *vector {
-        Vector::RoundingAccumulate { .. } => return features.rdm,
-        Vector::Complex { size, .. } => {
-            if !features.fcma {
-                return false;
-            }
-            size == 1
-        }
         Vector::Product { op, .. } => {
-            return match op {
-                Product::Sdot | Product::Udot => features.dotprod,
-                Product::Usdot
-                | Product::Sudot
-                | Product::Smmla
-                | Product::Ummla
-                | Product::Usmmla => features.i8mm,
-                Product::Bfdot | Product::Bfmmla | Product::Bfmlalb | Product::Bfmlalt => {
-                    features.bf16
-                }
-            };
+            let is_brain_only = matches!(op, Product::Bfdot | Product::Bfmmla);
+            return !is_brain_only || features.bf16;
         }
         Vector::FloatUnary {
             op: FloatUnary::Bfcvtn,
@@ -97,18 +81,11 @@ pub(super) fn is_supported(vector: &Vector, features: &HostFeatures) -> bool {
         } => return features.bf16,
         Vector::Float { size, .. }
         | Vector::MultiplyAccumulate { size, .. }
+        | Vector::Complex { size, .. }
         | Vector::Step { size, .. }
         | Vector::FloatUnary { size, .. } => size == 1,
         Vector::MultiplyAccumulateLong { .. } => return features.fhm,
         Vector::Shift { op, immediate, .. } => op.is_conversion() && immediate < 32,
-        Vector::Crypto { op, .. } => {
-            return match op {
-                Crypto::Aese | Crypto::Aesd | Crypto::Aesmc | Crypto::Aesimc | Crypto::Pmull64 => {
-                    features.aes
-                }
-                _ => features.sha2,
-            };
-        }
         _ => false,
     };
     !is_half || features.fp16
@@ -147,11 +124,13 @@ impl Emitter {
                     self.result_with_garbage(D, registers(d, false));
                     return;
                 }
-                let target = self.target(d, quad, op.accumulates());
+                let result = registers(d, quad);
+                let old = self.old_value(result, op.accumulates());
                 let n = self.operand(registers(n, quad));
                 let m = self.second_operand(m, size, quad, lane);
+                let target = self.target(old, result);
                 self.asm.word(three_registers(base, quad, target, n, m));
-                self.result(target, registers(d, quad));
+                self.result(target, result);
             }
             Vector::Float {
                 op,
@@ -162,12 +141,14 @@ impl Emitter {
                 m,
                 lane,
             } => {
-                let target = self.target(d, quad, op.accumulates());
+                let result = registers(d, quad);
+                let old = self.old_value(result, op.accumulates());
                 let n = self.operand(registers(n, quad));
                 let m = self.second_operand(m, size, quad, lane);
                 let base = three_same_float(op as u32, size);
+                let target = self.target(old, result);
                 self.asm.word(three_registers(base, quad, target, n, m));
-                self.result(target, registers(d, quad));
+                self.result(target, result);
             }
             Vector::MultiplyAccumulate {
                 subtract,
@@ -178,7 +159,7 @@ impl Emitter {
                 m,
                 lane,
             } => {
-                let sum = self.target(d, quad, true);
+                let sum = self.update(registers(d, quad));
                 let n = self.operand(registers(n, quad));
                 let m = self.second_operand(m, size, quad, lane);
                 let multiply = three_same_float(Float::Fmul as u32, size);
@@ -214,7 +195,7 @@ impl Emitter {
                 const FMLAL: u32 = 0x0e20_ec00;
                 const FMLSL: u32 = 0x0ea0_ec00;
                 let words = if quad { 2 } else { 1 };
-                let sum = self.target(d, quad, true);
+                let sum = self.update(registers(d, quad));
                 let n = self.operand(View { first: n, words });
                 let mut m = self.operand(View { first: m, words });
                 if let Some(lane) = lane {
@@ -232,16 +213,18 @@ impl Emitter {
                 d,
                 m,
             } => {
-                let target = self.target(d, quad, op.accumulates());
+                let result = registers(d, quad);
+                let old = self.old_value(result, op.accumulates());
                 let lengthens = op == Unary::Shll;
                 let m = self.operand(registers(m, quad && !lengthens || op.narrows()));
                 let base = 0x0e20_0800
                     | (op as u32 >> 5) << 29
                     | u32::from(size) << 22
                     | (op as u32 & 0x1f) << 12;
+                let target = self.target(old, result);
                 self.asm
                     .word(two_registers(base, quad && !lengthens, target, m));
-                self.result(target, registers(d, quad));
+                self.result(target, result);
             }
             Vector::FloatUnary {
                 op,
@@ -254,8 +237,11 @@ impl Emitter {
                 let narrows = matches!(op, FloatUnary::Fcvtn | FloatUnary::Bfcvtn);
                 let m = self.operand(registers(m, quad && !lengthens || narrows));
                 let base = miscellaneous_float(op as u32, size);
-                self.asm.word(two_registers(base, quad && !lengthens, D, m));
-                self.result(D, registers(d, quad));
+                let result = registers(d, quad);
+                let target = self.destination(result);
+                self.asm
+                    .word(two_registers(base, quad && !lengthens, target, m));
+                self.result(target, result);
             }
             Vector::Long {
                 op,
@@ -266,15 +252,17 @@ impl Emitter {
                 lane,
             } => {
                 let narrows = op.narrows();
-                let target = self.target(d, true, op.accumulates());
+                let result = registers(d, !narrows);
+                let old = self.old_value(result, op.accumulates());
                 let n = self.operand(registers(n, narrows || op.is_wide()));
                 let m = self.second_operand(m, size, narrows, lane);
                 let base = 0x0e20_0000
                     | (op as u32 >> 4) << 29
                     | u32::from(size) << 22
                     | (op as u32 & 0xf) << 12;
+                let target = self.target(old, result);
                 self.asm.word(three_registers(base, false, target, n, m));
-                self.result(target, registers(d, !narrows));
+                self.result(target, result);
             }
             Vector::Shift {
                 op,
@@ -287,18 +275,21 @@ impl Emitter {
                     | (op as u32 >> 5) << 29
                     | u32::from(immediate) << 16
                     | (op as u32 & 0x1f) << 11;
-                let target = self.target(d, quad, op.accumulates());
+                let result = registers(d, quad);
+                let old = self.old_value(result, op.accumulates());
                 let has_doublewords = immediate >= 64;
                 if has_doublewords && !quad {
                     self.load_operand(M, registers(m, false));
+                    let target = self.target(old, result);
                     self.asm.word(two_registers(base, true, target, M));
-                    self.result_with_garbage(target, registers(d, false));
+                    self.result_with_garbage(target, result);
                     return;
                 }
                 let operand_quad = quad && !op.lengthens();
                 let m = self.operand(registers(m, operand_quad || op.narrows()));
+                let target = self.target(old, result);
                 self.asm.word(two_registers(base, operand_quad, target, m));
-                self.result(target, registers(d, quad));
+                self.result(target, result);
             }
             Vector::Extract {
                 byte,
@@ -325,8 +316,10 @@ impl Emitter {
                 m,
             } => {
                 let m = self.operand(registers(m, false));
-                self.duplicate_element(D, m, size, lane, quad);
-                self.result(D, registers(d, quad));
+                let result = registers(d, quad);
+                let target = self.destination(result);
+                self.duplicate_element(target, m, size, lane, quad);
+                self.result(target, result);
             }
             Vector::Constant { op, value, quad, d } => self.combine_constant(op, value, quad, d),
             Vector::Permute {
@@ -371,7 +364,7 @@ impl Emitter {
             } => {
                 const SQRDMLAH: u32 = 0b1_0000;
                 const SQRDMLSH: u32 = 0b1_0001;
-                let sum = self.target(d, quad, true);
+                let sum = self.update(registers(d, quad));
                 let n = self.operand(registers(n, quad));
                 let m = self.second_operand(m, size, quad, lane);
                 let op = if subtract { SQRDMLSH } else { SQRDMLAH };
@@ -388,15 +381,17 @@ impl Emitter {
                 m,
                 lane,
             } => {
-                let target = self.target(d, quad, op.accumulates());
+                let result = registers(d, quad);
+                let old = self.old_value(result, op.accumulates());
                 let n = self.operand(registers(n, quad));
                 // A complex number has the size of two elements. A
                 // doubleword holds one of two words.
                 let lane = lane.filter(|_| size == 1 || quad);
                 let m = self.second_operand(m, size + 1, quad, lane);
                 let base = three_same_extra(op as u32, size);
+                let target = self.target(old, result);
                 self.asm.word(three_registers(base, quad, target, n, m));
-                self.result(target, registers(d, quad));
+                self.result(target, result);
             }
             Vector::Product {
                 op,
@@ -407,7 +402,7 @@ impl Emitter {
                 lane,
             } => {
                 let size = if op.is_fused() { 1 } else { 2 };
-                let sum = self.target(d, quad, true);
+                let sum = self.update(registers(d, quad));
                 let n = self.operand(registers(n, quad));
                 let m = self.second_operand(m, size, quad, lane);
                 self.product(op, quad, sum, n, m);
@@ -419,21 +414,25 @@ impl Emitter {
     /// Emits an operation on two registers with its result in a third, of
     /// which it can also use the old value.
     fn three_operands(&mut self, base: u32, quad: bool, reads_target: bool, d: u8, n: u8, m: u8) {
-        let target = self.target(d, quad, reads_target);
+        let result = registers(d, quad);
+        let old = self.old_value(result, reads_target);
         let n = self.operand(registers(n, quad));
         let m = self.operand(registers(m, quad));
+        let target = self.target(old, result);
         self.asm.word(three_registers(base, quad, target, n, m));
-        self.result(target, registers(d, quad));
+        self.result(target, result);
     }
 
-    /// The host register for the result of an operation, with the old value
-    /// of the destination if the operation reads it.
-    fn target(&mut self, d: u8, quad: bool, is_read: bool) -> Reg {
-        if is_read {
-            self.update(registers(d, quad))
-        } else {
-            D
-        }
+    /// The host register with the old value of the destination, if the operation
+    /// reads it.
+    fn old_value(&mut self, destination: View, is_read: bool) -> Option<Reg> {
+        is_read.then(|| self.update(destination))
+    }
+
+    /// The host register for the result of an operation of one instruction: that
+    /// of the `old` value, or another one. Comes after all operands.
+    fn target(&mut self, old: Option<Reg>, destination: View) -> Reg {
+        old.unwrap_or_else(|| self.destination(destination))
     }
 
     /// Adds products of `n` and `m` to `d`.
@@ -572,23 +571,26 @@ impl Emitter {
         }
         let length = u32::from(quadwords - 1) << 13;
         let is_exact = count % 2 == 0;
-        let target = self.target(d, false, keeps && is_exact);
+        let result = registers(d, false);
+        let old = self.old_value(result, keeps && is_exact);
         let m = self.operand(registers(m, false));
         if !keeps || is_exact {
             let base = if keeps { TBX } else { TBL };
+            let target = self.target(old, result);
             self.asm
                 .word(three_registers(base | length, false, target, TABLE, m));
-        } else {
-            self.asm
-                .word(three_registers(TBL | length, false, N, TABLE, m));
-            let bytes = u32::from(count) * 8;
-            self.modified_immediate(MOVI_BYTES, TEMPORARY, bytes, false);
-            self.asm
-                .word(three_registers(CMHI_BYTES, false, target, TEMPORARY, m));
-            let old = self.operand(registers(d, false));
-            self.asm.word(three_registers(BSL, false, target, N, old));
+            self.result(target, result);
+            return;
         }
-        self.result(target, registers(d, false));
+        self.asm
+            .word(three_registers(TBL | length, false, N, TABLE, m));
+        let bytes = u32::from(count) * 8;
+        self.modified_immediate(MOVI_BYTES, TEMPORARY, bytes, false);
+        self.asm
+            .word(three_registers(CMHI_BYTES, false, D, TEMPORARY, m));
+        let old = self.operand(result);
+        self.asm.word(three_registers(BSL, false, D, N, old));
+        self.result(D, result);
     }
 
     /// `rd = value`, a constant of 64 bits.
@@ -621,16 +623,18 @@ impl Emitter {
             Constant::Or => Some(Logic::Orr),
             Constant::And => Some(Logic::And),
         };
-        let vd = if logic.is_some() { TEMPORARY } else { D };
-        self.asm
-            .word(DUPLICATE_X | u32::from(constant) << 5 | u32::from(vd));
+        let duplicate = DUPLICATE_X | u32::from(constant) << 5;
         let Some(op) = logic else {
-            self.result(D, result);
+            let target = self.destination(result);
+            self.asm.word(duplicate | u32::from(target));
+            self.result(target, result);
             return;
         };
+        self.asm.word(duplicate | u32::from(TEMPORARY));
         let target = self.update(result);
+        let base = logic_base(op);
         self.asm
-            .word(three_registers(logic_base(op), quad, target, target, vd));
+            .word(three_registers(base, quad, target, target, TEMPORARY));
         self.result(target, result);
     }
 
@@ -664,15 +668,19 @@ impl Emitter {
         );
         let quad = op != Crypto::Pmull64;
         let is_read = quad && !matches!(op, Crypto::Aesmc | Crypto::Aesimc | Crypto::Sha1h);
-        let target = self.target(d, true, is_read);
+        let result = registers(d, true);
+        let old = self.old_value(result, is_read);
         let m = self.operand(registers(m, quad));
         if has_two_operands {
+            let target = self.target(old, result);
             self.asm.word(two_registers(word, false, target, m));
+            self.result(target, result);
         } else {
             let n = self.operand(registers(n, quad));
+            let target = self.target(old, result);
             self.asm.word(three_registers(word, false, target, n, m));
+            self.result(target, result);
         }
-        self.result(target, registers(d, true));
     }
 }
 

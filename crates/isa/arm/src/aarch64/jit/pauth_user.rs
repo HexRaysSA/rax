@@ -42,12 +42,27 @@ impl AArch64Cpu {
                     }
                 }
                 let pc_before = self.pc;
+                self.jit_count_interpreted();
                 let result = self.step_direct(false);
                 if matches!(result, Ok(CpuExit::Continue)) {
                     self.sample_user_pauth_backedge(pc_before);
                 }
                 return result;
             }
+            self.jit_count_interpreted();
+        }
+        self.step_direct(false)
+    }
+
+    /// As [`Self::step_user_pauth`] without native code, for an instruction that native
+    /// code or the verifier leaves to the interpreter.
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    pub(super) fn step_user_interpreted(&mut self) -> Result<CpuExit, ArmError> {
+        if let Some(error) = self.execution.native_fault.take() {
+            return Err(error);
         }
         self.step_direct(false)
     }

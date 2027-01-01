@@ -289,7 +289,8 @@ impl Aarch64Lowerer {
                 _ => {
                     let position = self.code.position();
                     for word in bytes.chunks_exact(4) {
-                        self.emit(u32::from_le_bytes([word[0], word[1], word[2], word[3]]));
+                        self.code
+                            .emit_u32(u32::from_le_bytes([word[0], word[1], word[2], word[3]]));
                     }
                     current = Some((bytes, position));
                     position

@@ -1,7 +1,8 @@
 //! System-register access and the translation configuration derived from it
 
+use crate::aarch32::execute::fp_traps::ENABLES;
 use crate::aarch64::cpu::AArch64Cpu;
-use crate::aarch64::execute::math::mask_fpsr;
+use crate::aarch64::execute::math::{FPCR_NEP, mask_fpsr};
 use crate::aarch64::execute::tags::TAG_BLOCK_SIZE;
 use crate::aarch64::memory::mmu::{MmuConfig, TranslationGranule};
 use crate::aarch64::sysregs::HSTR_EL2;
@@ -29,6 +30,17 @@ impl AArch64Cpu {
     /// Call it before the CPU runs, because compiled code depends on the feature.
     pub fn enable_alternate_fp(&mut self) {
         self.sysregs.id_aa64mmfr1_el1 = self.sysregs.id_aa64mmfr1_el1 & !(0xF << 44) | (1 << 44);
+    }
+
+    /// FPCR as the instructions of the current mode follow it. Streaming mode ignores
+    /// NEP and the enable bits of the exceptions, because no CPU has FEAT_SME_FA64
+    /// (`IsMerging`, `FPProcessException`; shared pseudocode of 2025-12).
+    pub(in crate::aarch64) fn effective_fpcr(&self) -> u32 {
+        if self.is_streaming() {
+            self.fpcr & !(FPCR_NEP | ENABLES)
+        } else {
+            self.fpcr
+        }
     }
 
     // =========================================================================

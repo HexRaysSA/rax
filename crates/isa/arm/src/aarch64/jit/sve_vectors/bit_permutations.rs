@@ -4,13 +4,16 @@
 //! sections 7-4 and 7-5 of Hacker's Delight (Warren, second edition). A bit has as
 //! many places to move as the mask has zeros below it. `PMUL` finds the parity of that
 //! number for all bits of a byte at once. Shifts by the number of selected bits then
-//! join the results of the bytes of larger elements.
+//! join the results of the bytes of larger elements. An x86-64 host without BMI2 does
+//! the same.
 //!
-//! An x86-64 host has `PEXT` and `PDEP`, for doublewords. They serve for smaller
-//! elements with a second mask, which has the low bits of each element that belong to
-//! the selected ones.
+//! BMI2 has `PEXT` and `PDEP`, for doublewords. They serve for smaller elements with a
+//! second mask, which has the low bits of each element that belong to the selected
+//! ones.
 
 use super::builder::*;
+#[cfg(target_arch = "x86_64")]
+use rax_core::extensions::x86_64::Extensions;
 
 const BYTES: u32 = 0;
 const CNT: u32 = 0x4e20_5800;
@@ -42,7 +45,12 @@ impl Builder {
     /// `BEXT`, `BDEP` and `BGRP` for elements of `1 << size` bytes.
     pub(super) fn bit_permutation(&mut self, size: u32, opcode: u32) -> Option<()> {
         let permutation = Permutation::decode(opcode)?;
-        self.permute_bits(size, permutation);
+        #[cfg(target_arch = "x86_64")]
+        if rax_core::extensions::x86_64::host().contains(Extensions::BMI2) {
+            self.permute_doublewords(size, permutation);
+            return Some(());
+        }
+        self.permute_bytes(size, permutation);
         Some(())
     }
 
@@ -56,8 +64,8 @@ impl Builder {
     }
 }
 
-#[cfg(target_arch = "aarch64")]
-mod host {
+/// Permutations of the bits of each byte.
+mod bytes {
     use super::*;
 
     const PMUL: u32 = 0x6e20_9c00;
@@ -79,7 +87,7 @@ mod host {
     }
 
     impl Builder {
-        pub(super) fn permute_bits(&mut self, size: u32, permutation: Permutation) {
+        pub(super) fn permute_bytes(&mut self, size: u32, permutation: Permutation) {
             let [zd, zn, zm] = [self.zd(), self.zn(), self.zm()];
             let groups = permutation == Permutation::Group;
             let levels = if groups { size + 1 } else { size };
@@ -192,8 +200,9 @@ mod host {
     }
 }
 
+/// `PEXT` and `PDEP`.
 #[cfg(target_arch = "x86_64")]
-mod host {
+mod doublewords {
     use super::*;
     use rax_smir::ir::ops::ArmStep;
 
@@ -205,7 +214,7 @@ mod host {
     const TBL: u32 = 0x4e00_0000;
 
     impl Builder {
-        pub(super) fn permute_bits(&mut self, size: u32, permutation: Permutation) {
+        pub(super) fn permute_doublewords(&mut self, size: u32, permutation: Permutation) {
             let [zd, zn, zm] = [self.zd(), self.zn(), self.zm()];
             if size == DOUBLEWORDS && permutation != Permutation::Group {
                 let deposits = permutation == Permutation::Deposit;

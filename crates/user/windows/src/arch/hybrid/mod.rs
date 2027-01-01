@@ -180,12 +180,12 @@ impl Arm64EcCpu {
         // preserve the representable architectural subset; PF/AF/DF remain
         // in the canonical x64 state, with no ARM64 register alias.
         let flags = self.x64.vcpu().user_rflags();
-        let nzcv = ((flags >> 7) & 1) << 31
-            | ((flags >> 6) & 1) << 30
-            | (flags & 1) << 29
-            | ((flags >> 11) & 1) << 28;
-        core.set_pstate_bits((core.pstate_bits() & !0xf000_0000) | nzcv)
-            .expect("only validated EL0 condition flags changed");
+        let nzcv = ((flags >> 7) & 1) << 3
+            | ((flags >> 6) & 1) << 2
+            | (flags & 1) << 1
+            | ((flags >> 11) & 1);
+        // No other bit of PSTATE changes, so compiled code remains valid.
+        core.set_nzcv_bits(nzcv as u8);
         let mxcsr = self.x64.vcpu().mxcsr();
         let rounding = ((mxcsr >> 13) & 1) << 23 | ((mxcsr >> 14) & 1) << 22;
         let enables =
@@ -537,6 +537,8 @@ impl WinCpu {
         }
         let mut result = CpuStop::Yield;
         let mut ordinal = 0u64;
+        // The instruction that the time refreshes are counted from.
+        let mut epoch = 0u64;
         while ordinal < budget {
             let (pc, active, context) = match self {
                 Self::Arm64Ec(cpu) => (
@@ -594,7 +596,7 @@ impl WinCpu {
                 && cur_pc < hi
             {
                 let refresh_insns = crate::time::system::REFRESH_INSNS;
-                let offset_in_epoch = ordinal % refresh_insns;
+                let offset_in_epoch = (ordinal - epoch) % refresh_insns;
                 if offset_in_epoch == 0 {
                     let space = match self {
                         Self::X86(cpu, _) => cpu.space(),
@@ -651,17 +653,27 @@ impl WinCpu {
                         break;
                     }
                     if retired < chunk && lo <= after_pc && after_pc < hi {
-                        // Early wait yield (e.g. WFI/WFE) inside the range.
-                        break;
+                        let ended_early = match self {
+                            Self::X86(..) => false,
+                            Self::Arm64(cpu) => cpu.ended_early(),
+                            Self::Arm64Ec(cpu) => cpu.active && cpu.arm64.ended_early(),
+                        };
+                        if !ended_early {
+                            // Early wait yield (e.g. WFI/WFE) inside the range.
+                            break;
+                        }
+                        // Native code has left the rest to the next chunk, which gets
+                        // the full length.
+                        epoch = ordinal;
                     }
                     continue;
                 }
             }
             result = match self {
-                Self::X86(cpu, _) => step_x64(cpu, ordinal),
-                Self::Arm64(cpu) => step_arm64(cpu, ordinal),
-                Self::Arm64Ec(cpu) if cpu.active => step_arm64(&mut cpu.arm64, ordinal),
-                Self::Arm64Ec(cpu) => step_x64(&mut cpu.x64, ordinal),
+                Self::X86(cpu, _) => step_x64(cpu, ordinal - epoch),
+                Self::Arm64(cpu) => step_arm64(cpu, ordinal - epoch),
+                Self::Arm64Ec(cpu) if cpu.active => step_arm64(&mut cpu.arm64, ordinal - epoch),
+                Self::Arm64Ec(cpu) => step_x64(&mut cpu.x64, ordinal - epoch),
             };
             ordinal += 1;
             if matches!(result, CpuStop::X86Event(event) if event.vector == 1)

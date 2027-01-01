@@ -188,15 +188,93 @@ fn float_operation(random: &mut Random) -> u32 {
     }
 }
 
+/// An atomic instruction, a misaligned access or CBO.ZERO at a register of a
+/// device or in RAM. Devices refuse most of them.
+fn unusual_access(random: &mut Random) -> Vec<u32> {
+    // SWAP, ADD, XOR, AND, OR, MIN, MAX, MINU and MAXU
+    const OPERATIONS: [u32; 9] = [1, 0, 4, 12, 8, 16, 20, 24, 28];
+    let pointer = random.pick(&[POINTER, COMPARE, TIMER, SOFTWARE, PEER, UART]);
+    let value = 5 + random.below(4) as u32;
+    let other = 5 + random.below(4) as u32;
+    let width = random.pick(&[2, 3]);
+    let atomic = |operation: u32, operand: u32| {
+        operation << 27 | operand << 20 | pointer << 15 | width << 12 | value << 7 | 0x2f
+    };
+    match random.below(6) {
+        0..=2 => vec![atomic(random.pick(&OPERATIONS), other)],
+        // LR and SC
+        3 => vec![atomic(2, 0), atomic(3, other)],
+        4 => {
+            let distance = random.pick(&[1, 4, 6, 7]);
+            let access = [ld(value, MOVING, 0), sd(value, MOVING), sw(value, MOVING)];
+            vec![addi(MOVING, pointer, distance), random.pick(&access)]
+        }
+        // CBO.ZERO
+        _ => vec![4 << 20 | pointer << 15 | 2 << 12 | 0x0f],
+    }
+}
+
+/// Loads or stores of vectors that a mask, a stride, an index or several fields
+/// spread over the registers of a device or over RAM. V0 and V16 have new values
+/// before some of them.
+fn vector_transfer(random: &mut Random) -> Vec<u32> {
+    const INDICES: u32 = 16;
+    let pointer = random.pick(&[POINTER, COMPARE, TIMER, SOFTWARE, UART]);
+    let is_load = random.below(2) == 0;
+    // The width of the elements in an access, and in a vector type.
+    let [(width, element), (_, data)] = [(); 2].map(|()| {
+        let size = random.below(4) as u32;
+        ([0, 5, 6, 7][size as usize], size << 3)
+    });
+    let stride = random.pick(&[0, ONE, PERIOD, COUNT]);
+    let form = match random.below(6) {
+        0 => 0b10 << 26 | stride << 20,
+        1 | 2 => random.pick(&[0b01, 0b11]) << 26 | INDICES << 20,
+        // Fault-only-first
+        3 if is_load => 0b1_0000 << 20,
+        _ => 0,
+    };
+    let is_indexed = form >> 26 & 1 != 0;
+    let fields = random.pick(&[0, 0, 0, 1, 2]);
+    let unmasked = random.below(2) as u32;
+    let opcode = if is_load { 0x07 } else { 0x27 };
+    let access =
+        fields << 29 | form | unmasked << 25 | pointer << 15 | width << 12 | 8 << 7 | opcode;
+    // The registers of a group: one, two or half of one.
+    let group = random.pick(&[0, 0, 1, 7]);
+    let setting = if is_indexed { data } else { element } | group;
+    let count = 1 + random.below(8) as u32;
+    let vector = |operation: u32, vs2: u32, vs1: u32, kind: u32, vd: u32| {
+        operation << 26 | 1 << 25 | vs2 << 20 | vs1 << 15 | kind << 12 | vd << 7 | 0x57
+    };
+    // vsetivli x0, count, setting
+    let mut words = vec![0b11 << 30 | setting << 20 | count << 15 | 7 << 12 | 0x57];
+    if random.below(2) == 0 {
+        let mask = 5 + random.below(4) as u32;
+        let scale = random.below(4) as u32;
+        words.extend([
+            // vmv.v.x v0, mask
+            vector(0b01_0111, 0, mask, 0b100, 0),
+            // vid.v v16 and vsll.vi v16, v16, scale
+            vector(0b01_0100, 0, 0b1_0001, 0b010, INDICES),
+            vector(0b10_0101, INDICES, scale, 0b011, INDICES),
+        ]);
+    }
+    words.push(access);
+    words
+}
+
 /// A sequence without branches to other ones, except for the jump through the
 /// table.
 fn item(random: &mut Random) -> Vec<u32> {
     let value = 5 + random.below(4) as u32;
     let other = 5 + random.below(4) as u32;
-    match random.below(33) {
+    match random.below(37) {
         26..=28 => pointer_loop(random),
         29 | 30 => table_jump(random),
         31 => vec![float_operation(random), float_operation(random)],
+        33 | 34 => unusual_access(random),
+        35 | 36 => vector_transfer(random),
         32 => {
             let rounding = random.below(5) as u32;
             // csrrwi x0, frm, rounding
@@ -567,9 +645,10 @@ fn setting(name: &str, default: u64) -> u64 {
 #[test]
 fn random_machines_match_direct_execution() {
     let first = setting("RAX_RISCV_JIT_SEED", SEED);
+    let programs = setting("RAX_RISCV_JIT_PROGRAMS", PROGRAMS);
     let mut executions = 0;
     let mut results = std::collections::BTreeMap::<String, u64>::new();
-    for index in 0..setting("RAX_RISCV_JIT_PROGRAMS", PROGRAMS) {
+    for index in 0..programs {
         let seed = first
             .wrapping_add(index)
             .wrapping_mul(0x9e37_79b9_7f4a_7c15)
@@ -602,6 +681,10 @@ fn random_machines_match_direct_execution() {
     }
     println!("seed {first:#x}: {executions} native executions, {results:?}");
     assert!(executions > 0);
+    // Only the default programs are known to end in every way.
+    if (first, programs) != (SEED, PROGRAMS) {
+        return;
+    }
     for outcome in [
         "BudgetExhausted",
         "StateChange",

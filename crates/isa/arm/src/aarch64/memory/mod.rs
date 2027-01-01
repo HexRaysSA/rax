@@ -10,6 +10,7 @@ mod fault;
 mod log;
 #[cfg(test)]
 mod log_tests;
+mod pair;
 mod range;
 mod smir;
 #[cfg(test)]

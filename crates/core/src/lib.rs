@@ -4,6 +4,7 @@ pub mod attempt;
 pub mod checkpoint_serde;
 pub mod codec;
 pub mod error;
+pub mod extensions;
 pub mod guest;
 pub mod registers;
 pub mod scheduling;

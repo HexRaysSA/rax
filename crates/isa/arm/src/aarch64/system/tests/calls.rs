@@ -153,8 +153,31 @@ fn the_controls_of_a_level_of_the_guest_apply_to_its_calls() {
 #[test]
 fn a_debugger_gets_the_breakpoint_that_it_has_set() {
     let mut cpu = cpu_at(1, 1, BRK);
-    cpu.breakpoints.insert(4);
+    cpu.breakpoints.insert(0);
     let outcome = cpu.step_system_interpreted(false).unwrap();
-    assert_eq!(outcome, CpuExit::Breakpoint(IMMEDIATE as u32));
-    assert_eq!(cpu.current_el, 1);
+    assert_eq!(outcome, CpuExit::Breakpoint(0));
+    assert_eq!((cpu.current_el, cpu.pc), (1, 0));
+
+    // One at the next instruction does not take the BRK from the guest.
+    let mut cpu = cpu_at(1, 1, BRK);
+    cpu.breakpoints.insert(4);
+    check("BRK", cpu, Exception(1, 0x3c, FROM_SAME, 0));
+}
+
+/// AArch64_TakeException() may only clear SPSR.BTYPE for other exceptions, among them
+/// those of calls (docs/specifications/arm/pauth/shared_pseudocode-2025-12.xml).
+#[test]
+fn a_software_breakpoint_saves_the_type_of_the_branch_to_it() {
+    for branch_type in 0..4 {
+        for initial in 1..=3 {
+            let mut cpu = cpu_at(initial, initial, BRK);
+            cpu.config.features |= ArmFeatures::BTI;
+            cpu.btype = branch_type;
+            let outcome = cpu.step_system_interpreted(false).unwrap();
+            assert_eq!(outcome, CpuExit::Continue);
+            let saved = cpu.sysregs.bank(initial).spsr >> 10 & 0b11;
+            assert_eq!(saved, u64::from(branch_type), "EL{initial}");
+            assert_eq!(cpu.btype, 0, "EL{initial}");
+        }
+    }
 }

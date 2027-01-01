@@ -79,13 +79,7 @@ impl FrameArena {
             }),
             size,
             reserved: reserved.to_vec(),
-            state: Arc::new(Mutex::new(ArenaState {
-                bump: 0,
-                free: Vec::new(),
-                in_use: 0,
-                top: size,
-                free_extents: Vec::new(),
-            })),
+            state: Arc::new(Mutex::new(ArenaState::new(size))),
             ebr: Arc::new(rax_core::sync::EpochDomain::new()),
         })
     }

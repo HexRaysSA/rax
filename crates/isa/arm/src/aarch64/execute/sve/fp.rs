@@ -1248,6 +1248,8 @@ impl AArch64Cpu {
                 };
             let cont = src_sz.max(dst_sz);
             let elements = 16 / cont;
+            // FPConvertSVE() clears AHP.
+            let fpcr = self.fpcr & !FPCR_AHP;
             let pred = self.sve_p[pg];
             let operand = self.v[zn].to_le_bytes();
             let mut dst = self.v[zd].to_le_bytes();
@@ -1258,27 +1260,26 @@ impl AArch64Cpu {
                 }
                 let convert = |x: u64| -> u64 {
                     if bf {
-                        f32_to_bf16_with_fpcr(x as u32, self.fpcr) as u64
+                        f32_to_bf16_with_fpcr(x as u32, fpcr) as u64
                     } else {
-                        fp_cvt_elem(x, src_sz, dst_sz, round_odd, self.fpcr)
+                        fp_cvt_elem(x, src_sz, dst_sz, round_odd, fpcr)
                     }
                 };
                 if narrow {
                     let x = read_elem(&operand, coff, src_sz);
                     let res = convert(x);
                     self.fpsr |= if bf {
-                        fp_status_bfcvt_with_fpcr(x as u32, res as u16, self.fpcr)
+                        fp_status_bfcvt_with_fpcr(x as u32, res as u16, fpcr)
                     } else {
                         fp_status_cvt_precision_with_fpcr_rounding(
-                            x, src_sz, dst_sz, res, round_odd, self.fpcr,
+                            x, src_sz, dst_sz, res, round_odd, fpcr,
                         )
                     };
                     write_elem(&mut dst, coff + dst_sz, dst_sz, res); // top half
                 } else {
                     let x = read_elem(&operand, coff + src_sz, src_sz); // top half
                     let res = convert(x);
-                    self.fpsr |=
-                        fp_status_cvt_precision_with_fpcr(x, src_sz, dst_sz, res, self.fpcr);
+                    self.fpsr |= fp_status_cvt_precision_with_fpcr(x, src_sz, dst_sz, res, fpcr);
                     write_elem(&mut dst, coff, dst_sz, res);
                 }
             }

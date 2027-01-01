@@ -28,6 +28,28 @@ pub(super) struct CalloutAccess {
     pub(super) bytes: u32,
     /// `Aarch64GuestRegs::ACCESS_*` bits.
     pub(super) access: u64,
+    /// Position of the inline code, if the runtime can ask for its repetition.
+    start: Option<usize>,
+}
+
+impl CalloutAccess {
+    /// An access of `bytes` bytes. `access` has the `Aarch64GuestRegs::ACCESS_*` bits.
+    pub(super) fn new(bytes: u32, access: u64) -> Self {
+        Self {
+            bytes,
+            access,
+            start: None,
+        }
+    }
+
+    /// Permit the repetition of the inline code at `start` once the TLB has the page.
+    pub(super) fn retried_at(self, start: usize) -> Self {
+        Self {
+            access: self.access | Aarch64GuestRegs::ACCESS_RETRIES,
+            start: Some(start),
+            ..self
+        }
+    }
 }
 
 impl Aarch64X86_64Lowerer {
@@ -45,12 +67,15 @@ impl Aarch64X86_64Lowerer {
     /// while every other register may already have been stored and destroyed.
     ///
     /// If the callback returns 0, the function leaves at the PC in the guest
-    /// state. If it is missing, the function leaves at the instruction.
+    /// state. If it is missing, the function leaves at the instruction. With `start`,
+    /// the position of the code for the instruction, the callback can also ask for its
+    /// repetition with [`Aarch64GuestRegs::ACCESS_REPEATS`].
     fn emit_instruction_call(
         &mut self,
         position: Position,
         callback: i32,
         sixth: Option<i64>,
+        start: Option<usize>,
         arguments: impl FnOnce(&mut Self),
     ) -> Result<(), LowerError> {
         {
@@ -60,6 +85,7 @@ impl Aarch64X86_64Lowerer {
         }
         let missing = self.emit_jcc_placeholder(X86Cond::E);
         let live = self.homes.live_temporaries(self.operation);
+        self.publish_nzcv_before_exit()?;
         self.emit_spill_temporaries(&live)?;
         self.emit_publish_guest_state();
         arguments(self);
@@ -74,15 +100,18 @@ impl Aarch64X86_64Lowerer {
         self.emit_reload_temporaries(&live)?;
         self.asm().emit_test_rr(ACC, ACC, OpWidth::W64);
         let leaves = self.emit_jcc_placeholder(X86Cond::E);
+        if let Some(start) = start {
+            let repeats = Aarch64GuestRegs::ACCESS_REPEATS as i64;
+            self.asm().emit_test_ri(ACC, repeats, OpWidth::W32);
+            let again = self.emit_jcc_placeholder(X86Cond::Ne);
+            self.patch_rel32(again, start)?;
+        }
         self.emit_cold_path(vec![leaves], |s| {
             s.asm().emit_mov_rm(ACC, STATE, A64_PC_OFFSET, OpWidth::W64);
             s.emit_exit_to_acc_with_reason(Aarch64GuestRegs::EXIT_REASON_FALLBACK_BAIL, 0);
             Ok(())
         });
-        self.emit_cold_path(vec![missing], move |s| {
-            s.emit_fault_bail(position.guest_pc);
-            Ok(())
-        });
+        self.emit_cold_path(vec![missing], move |s| s.emit_fault_bail(position.guest_pc));
         Ok(())
     }
 
@@ -94,13 +123,14 @@ impl Aarch64X86_64Lowerer {
         raw: u32,
     ) -> Result<(), LowerError> {
         let callback = Aarch64GuestRegs::INSTRUCTION_HELPER_FN_OFFSET;
-        self.emit_instruction_call(position, callback, None, |s| {
+        self.emit_instruction_call(position, callback, None, None, |s| {
             s.emit_mov_imm(RHS, i64::from(raw), OpWidth::W64);
         })
     }
 
-    /// Let the interpreter execute the load or store at `position`, whose address
-    /// is in `address`, and use the inline TLB for its pages from then on.
+    /// Let the runtime complete the load or store at `position`, whose address is in
+    /// `address`, and use the inline TLB for its pages from then on. The runtime
+    /// interprets the instruction, or repeats the inline code if `callout` permits it.
     pub(super) fn emit_access_callout(
         &mut self,
         position: Position,
@@ -112,7 +142,7 @@ impl Aarch64X86_64Lowerer {
         self.asm()
             .emit_mov_mr(PhysReg::Rbp, slot, address, OpWidth::W64);
         let access = Some(callout.access as i64);
-        self.emit_instruction_call(position, callback, access, move |s| {
+        self.emit_instruction_call(position, callback, access, callout.start, move |s| {
             s.asm().emit_mov_rm(RHS, PhysReg::Rbp, slot, OpWidth::W64);
             s.emit_mov_imm(B0, i64::from(callout.bytes), OpWidth::W64);
         })

@@ -1,6 +1,9 @@
 //! Switches between processes, and what each `TLBI` takes from them.
 
+use super::exceptions::DEVICE_MEMORY;
 use super::*;
+use crate::aarch64::cpu::CoreCheckpoint;
+use crate::aarch64::jit::interpreted::CalloutCause;
 use crate::aarch64::jit::tests::walker::Random;
 
 const LOAD_X9: u32 = 0xf940_0029; // ldr x9, [x1]
@@ -152,6 +155,25 @@ fn a_process_finds_its_translations_after_a_switch() {
     let stats = cpu.jit.stats.as_ref().unwrap();
     assert_eq!(stats.tlb_fills, fills, "no page was translated again");
     assert_eq!(stats.resumed_spaces, 9);
+}
+
+/// The CPU was prepared with the tables of another process. That one runs next.
+#[test]
+fn a_restored_cpu_starts_in_the_address_space_of_the_checkpoint() {
+    let mut cpu = process(&[LOAD_X9]);
+    switch_to(&mut cpu, 1, FIRST);
+    let checkpoint = CoreCheckpoint::capture(&cpu).unwrap();
+    let mut restored = process(&[LOAD_X9]);
+    switch_to(&mut restored, 2, SECOND);
+    checkpoint.install_in_prepared(&mut restored).unwrap();
+    for (asid, root) in [(1, FIRST), (2, SECOND), (1, FIRST)] {
+        switch_to(&mut restored, asid, root);
+        for _ in 0..3 {
+            let expected = word_in(&restored, target_of(root));
+            assert_eq!(load(&mut restored), expected, "{root:#x}");
+        }
+        assert!(is_cached(&restored), "{root:#x}");
+    }
 }
 
 #[test]
@@ -325,6 +347,8 @@ impl ChangingTables {
         let cpus = [true, false].map(|jit| {
             let mut cpu = setup.cpu(&program, jit);
             add_processes(&mut cpu);
+            // MAIR_EL1.Attr1 is zero, which is Device-nGnRnE.
+            cpu.sysregs.el1.mair = 0x00ff;
             cpu.sysregs.el1.ttbr1 = KERNEL_TABLES;
             switch_to(&mut cpu, PROCESSES[0].0, PROCESSES[0].1);
             cpu
@@ -338,7 +362,7 @@ impl ChangingTables {
     }
 
     /// Map a page of a process or of the kernel to another frame, with other
-    /// permissions, or not at all.
+    /// permissions or another memory type, or not at all.
     fn change_a_page(&mut self) {
         let random = &mut self.random;
         let page = random.pick(&PAGES);
@@ -355,6 +379,9 @@ impl ChangingTables {
             PAGE | READ_WRITE,
             PAGE | READ_ONLY,
             PAGE | KERNEL_READ_WRITE,
+            PAGE | READ_WRITE | DEVICE_MEMORY,
+            PAGE | READ_ONLY | DEVICE_MEMORY,
+            PAGE | KERNEL_READ_WRITE | DEVICE_MEMORY,
             0,
         ]);
         let is_global = in_kernel && random.below(2) == 0;
@@ -443,8 +470,8 @@ impl ChangingTables {
     }
 }
 
-/// Every page changes its frame and its permissions while native code uses it
-/// through several registers, in each of the processes and in the kernel.
+/// Every page changes its frame, its permissions and its memory type while native code
+/// uses it through several registers, in each of the processes and in the kernel.
 #[test]
 fn native_code_sees_every_change_of_the_tables() {
     const STEPS: u64 = 10_000;
@@ -460,6 +487,9 @@ fn native_code_sees_every_change_of_the_tables() {
         }
         let native = native_instructions(&tables.cpus[0]);
         assert!(native > STEPS, "seed {seed:#x}: only {native} native");
+        let stats = tables.cpus[0].jit.stats.as_ref().unwrap();
+        let devices = stats.callouts(CalloutCause::Device);
+        assert!(devices > STEPS / 10, "seed {seed:#x}: only {devices}");
     }
 }
 
@@ -485,27 +515,35 @@ fn only_a_tlbi_for_code_checks_the_regions_again() {
 #[test]
 fn a_tlbi_covers_the_block_of_its_address() {
     const BLOCK: u64 = 0x20_0000;
-    let mut cpu = process(&[LOAD_X9]);
-    // The second process maps a block of 2 MiB at `BLOCK`.
-    let block = |target: u64| target | (1 << 10) | (3 << 8) | READ_WRITE | NOT_GLOBAL | 0b01;
-    cpu.memory.write_u64(SECOND + 0x2008, block(0)).unwrap();
-    switch_to(&mut cpu, 2, SECOND);
-    let address = BLOCK + PHYSICAL + USER_DATA;
-    let load = |cpu: &mut AArch64Cpu| {
-        cpu.set_pc(CODE);
-        cpu.set_x(1, address);
-        run_until(cpu, CODE + 4, "load");
-        cpu.get_x(9)
-    };
-    assert_eq!(load(&mut cpu), word_in(&cpu, USER_DATA));
-    assert!(cpu.jit.fast_tlb.lookup_read(0, address).is_some());
-    // Any address of a block names all of it.
-    tlbi(
-        &mut cpu,
-        TLBI_VAE1_X8,
-        2 << ASID | (BLOCK + 0x1f_f000) >> 12,
-    );
-    assert_eq!(cpu.jit.fast_tlb.lookup_read(0, address), None);
+    for memory_type in [0, DEVICE_MEMORY] {
+        let mut cpu = process(&[LOAD_X9]);
+        // MAIR_EL1.Attr1 is zero, which is Device-nGnRnE.
+        cpu.sysregs.el1.mair = 0x00ff;
+        // The second process maps a block of 2 MiB at `BLOCK`.
+        let block = (1 << 10) | (3 << 8) | READ_WRITE | NOT_GLOBAL | memory_type | 0b01;
+        cpu.memory.write_u64(SECOND + 0x2008, block).unwrap();
+        switch_to(&mut cpu, 2, SECOND);
+        let address = BLOCK + PHYSICAL + USER_DATA;
+        let load = |cpu: &mut AArch64Cpu| {
+            cpu.set_pc(CODE);
+            cpu.set_x(1, address);
+            run_until(cpu, CODE + 4, "load");
+            cpu.get_x(9)
+        };
+        let is_known = |cpu: &AArch64Cpu| {
+            let tlb = &cpu.jit.fast_tlb;
+            match memory_type {
+                0 => tlb.lookup_read(0, address).is_some(),
+                _ => tlb.lookup_device(0, address, false).is_some(),
+            }
+        };
+        assert_eq!(load(&mut cpu), word_in(&cpu, USER_DATA));
+        assert!(is_known(&cpu), "type {memory_type}");
+        // Any address of a block names all of it.
+        let operand = 2 << ASID | (BLOCK + 0x1f_f000) >> 12;
+        tlbi(&mut cpu, TLBI_VAE1_X8, operand);
+        assert!(!is_known(&cpu), "type {memory_type}");
+    }
 }
 
 #[test]

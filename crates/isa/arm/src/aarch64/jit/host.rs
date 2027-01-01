@@ -3,172 +3,71 @@
 //! An AArch64 host executes them. On an x86-64 host, the lowerer translates the
 //! encodings that have no SMIR.
 
-#[cfg(target_arch = "aarch64")]
-use std::arch::is_aarch64_feature_detected;
-#[cfg(target_arch = "aarch64")]
-use std::sync::OnceLock;
-
 use super::*;
 use crate::aarch64::execute::fp_profile::instruction_features;
+#[cfg(target_arch = "aarch64")]
+use rax_core::extensions::aarch64::{self as extensions, Extensions};
+#[cfg(target_arch = "x86_64")]
+use rax_core::extensions::x86_64::{self as extensions, Extensions};
 use rax_smir::ir::flags::FlagUpdate;
 use rax_smir::ir::ops::{ArmHostAccess, ArmHostOp, ArmWriteback, OpKind};
 use rax_smir::ir::types::{
     Address, ArchReg, ArmReg, DispSize, ExtendOp, OpWidth, SrcOperand, VReg,
 };
+#[cfg(target_arch = "aarch64")]
+use rax_smir::lower::aarch64::executes_on_host;
 #[cfg(target_arch = "x86_64")]
 use rax_smir::lower::cross::arm::aarch64::x86_64::lowers_encoded_instruction;
 
-/// Cryptographic extensions and FEAT_RDM, which the guest's FP/SIMD profile does
-/// not select. Bits are private to this module.
-#[cfg(target_arch = "aarch64")]
-mod extension {
-    pub(super) const AES: u8 = 1 << 0;
-    pub(super) const PMULL: u8 = 1 << 1;
-    pub(super) const SHA2: u8 = 1 << 2;
-    pub(super) const SHA3: u8 = 1 << 3;
-    pub(super) const SM4: u8 = 1 << 4;
-    pub(super) const RDM: u8 = 1 << 5;
-}
-
-/// (mask, value, extension) of the instructions in the Advanced SIMD encoding
-/// space that need an extension of [`extension`]. Arm DDI 0602, sections
-/// "Cryptographic AES" to "Cryptographic four-register" and SQRDML[AS]H.
-#[cfg(target_arch = "aarch64")]
-const EXTENSION_ENCODINGS: &[(u32, u32, u8)] = &[
-    // AESE, AESD, AESMC and AESIMC.
-    (0xffff_cc00, 0x4e28_4800, extension::AES),
-    // PMULL and PMULL2 of 64-bit elements.
-    (0xbfe0_fc00, 0x0ee0_e000, extension::PMULL),
-    // SHA1 and SHA256 with three and with two registers.
-    (0xffe0_8c00, 0x5e00_0000, extension::SHA2),
-    (0xffff_cc00, 0x5e28_0800, extension::SHA2),
-    // EOR3 and BCAX, XAR, RAX1.
-    (0xffc0_8000, 0xce00_0000, extension::SHA3),
-    (0xffe0_0000, 0xce80_0000, extension::SHA3),
-    (0xffe0_fc00, 0xce60_8c00, extension::SHA3),
-    // SHA512H, SHA512H2 and SHA512SU1, SHA512SU0. The host reports both
-    // extensions together.
-    (0xffe0_f800, 0xce60_8000, extension::SHA3),
-    (0xffe0_fc00, 0xce60_8800, extension::SHA3),
-    (0xffff_fc00, 0xcec0_8000, extension::SHA3),
-    // SM3SS1, SM3TT, SM3PARTW and SM4EKEY, SM4E. The host reports SM3 and SM4
-    // together.
-    (0xffe0_8000, 0xce40_0000, extension::SM4),
-    (0xffe0_c000, 0xce40_8000, extension::SM4),
-    (0xffe0_f000, 0xce60_c000, extension::SM4),
-    (0xffff_fc00, 0xcec0_8400, extension::SM4),
-    // SQRDMLAH and SQRDMLSH, by vector and by element.
-    (0x9f20_f400, 0x1e00_8400, extension::RDM),
-    (0x9f20_f400, 0x0e00_8400, extension::RDM),
-    (0xaf00_d400, 0x2f00_d000, extension::RDM),
-];
+/// Whether the lowerer takes atomic operations and exclusive accesses to one register
+/// in their original encoding. The one for AArch64 hosts has loops for the atomic
+/// operations if the host lacks FEAT_LSE. For x86-64 hosts, they have SMIR operations.
+const HAS_ENCODED_ATOMICS: bool = cfg!(target_arch = "aarch64");
 
 /// The optional accesses to general-purpose registers that the host supports in
 /// their original encoding.
 #[derive(Clone, Copy)]
 struct HostAccesses {
-    /// FEAT_LSE: atomic memory operations and compare and swap.
-    atomics: bool,
-    /// Exclusive accesses to pairs of registers, with the monitor of
-    /// [`super::exclusive`] or that of the lowerer for x86-64.
-    exclusive_pairs: bool,
     /// FEAT_LRCPC: `LDAPR`.
     load_acquire_rcpc: bool,
     /// FEAT_LRCPC2: `LDAPUR` and `STLUR`.
     rcpc_offsets: bool,
-}
-
-/// What the host supports.
-#[cfg(target_arch = "aarch64")]
-struct Host {
-    /// Features that the guest profile names, and the FP and SIMD base.
-    profile: ArmFeatures,
-    extensions: u8,
-    flag_manipulation: bool,
-    accesses: HostAccesses,
+    /// FEAT_LSE2: `LDP` and `STP` are one access to 16 aligned bytes. The lowerer
+    /// for x86-64 has such code if the host has AVX.
+    single_quadword: bool,
 }
 
 #[cfg(target_arch = "aarch64")]
 fn host_accesses() -> HostAccesses {
-    host().accesses
+    let host = extensions::host();
+    HostAccesses {
+        load_acquire_rcpc: host.contains(Extensions::RCPC),
+        rcpc_offsets: host.contains(Extensions::RCPC2),
+        single_quadword: host.contains(Extensions::LSE2),
+    }
 }
 
-/// Every x86-64 host supports ordered loads and stores. The atomic operations and
-/// the exclusive accesses to one register have SMIR operations.
+/// Every x86-64 host supports ordered loads and stores.
 #[cfg(target_arch = "x86_64")]
 fn host_accesses() -> HostAccesses {
     HostAccesses {
-        atomics: false,
-        exclusive_pairs: true,
         load_acquire_rcpc: true,
         rcpc_offsets: true,
+        single_quadword: extensions::host().contains(Extensions::AVX),
     }
-}
-
-#[cfg(target_arch = "aarch64")]
-fn host() -> &'static Host {
-    static HOST: OnceLock<Host> = OnceLock::new();
-    HOST.get_or_init(|| {
-        let mut profile = ArmFeatures::empty();
-        profile.set(ArmFeatures::FP16, is_aarch64_feature_detected!("fp16"));
-        profile.set(ArmFeatures::FHM, is_aarch64_feature_detected!("fhm"));
-        profile.set(ArmFeatures::JSCVT, is_aarch64_feature_detected!("jsconv"));
-        profile.set(ArmFeatures::FCMA, is_aarch64_feature_detected!("fcma"));
-        profile.set(
-            ArmFeatures::FRINTTS,
-            is_aarch64_feature_detected!("frintts"),
-        );
-        profile.set(ArmFeatures::BF16, is_aarch64_feature_detected!("bf16"));
-        profile.set(ArmFeatures::I8MM, is_aarch64_feature_detected!("i8mm"));
-        profile.set(
-            ArmFeatures::DOTPROD,
-            is_aarch64_feature_detected!("dotprod"),
-        );
-        let extensions = [
-            (is_aarch64_feature_detected!("aes"), extension::AES),
-            (is_aarch64_feature_detected!("pmull"), extension::PMULL),
-            (is_aarch64_feature_detected!("sha2"), extension::SHA2),
-            (is_aarch64_feature_detected!("sha3"), extension::SHA3),
-            (is_aarch64_feature_detected!("sm4"), extension::SM4),
-            (is_aarch64_feature_detected!("rdm"), extension::RDM),
-        ];
-        Host {
-            profile,
-            extensions: extensions
-                .iter()
-                .filter(|(present, _)| *present)
-                .fold(0, |all, (_, extension)| all | extension),
-            flag_manipulation: is_aarch64_feature_detected!("flagm"),
-            accesses: HostAccesses {
-                atomics: is_aarch64_feature_detected!("lse"),
-                exclusive_pairs: is_aarch64_feature_detected!("lse"),
-                load_acquire_rcpc: is_aarch64_feature_detected!("rcpc"),
-                rcpc_offsets: is_aarch64_feature_detected!("rcpc2"),
-            },
-        }
-    })
 }
 
 /// The operation that executes `word` on this host in its original encoding, or
-/// `None` if the host does not implement the instruction, or if it is not in a
-/// class that [`ArmHostOp`] represents.
+/// `None` if it is not in a class that [`ArmHostOp`] represents, or if the host does
+/// not implement the instruction and the lowerer has no replacement for it.
 #[cfg(target_arch = "aarch64")]
 pub(super) fn host_instruction(word: u32) -> Option<ArmHostOp> {
     let operation = ArmHostOp::decode(word)?;
-    let host = host();
-    if !matches!((word >> 25) & 15, 7 | 15) {
-        return host.flag_manipulation.then_some(operation);
-    }
-    // `None` stands for unallocated words. The FP8 multiplications are newer than
-    // the features that a host can report here.
-    let features = instruction_features(word)?;
+    let changes_flags_only = !matches!((word >> 25) & 15, 7 | 15);
+    // The FP8 multiplications are newer than what `extensions` knows.
     let is_fp8 = word & 0xbfc0_f400 == 0x0fc0_0000;
-    let needs = EXTENSION_ENCODINGS
-        .iter()
-        .filter(|(mask, value, _)| word & mask == *value)
-        .fold(0, |needs, (_, _, extension)| needs | extension);
-    let supported = !is_fp8 && host.profile.contains(features) && host.extensions & needs == needs;
-    supported.then_some(operation)
+    let allocated = changes_flags_only || !is_fp8 && instruction_features(word).is_some();
+    (allocated && executes_on_host(word)).then_some(operation)
 }
 
 /// The operation for `word`, or `None` if the lowerer has no x86-64 code for the
@@ -194,6 +93,14 @@ enum Addressing {
 /// Whether native code can use `LDAPR`.
 pub(super) fn supports_load_acquire_rcpc() -> bool {
     host_accesses().load_acquire_rcpc
+}
+
+/// Whether native code of `LDP` and `STP` can access two registers of `1 << size`
+/// bytes at once if all their bytes are in 16 aligned ones. Two words are one
+/// doubleword for every x86-64 host.
+pub(super) fn supports_single_pair(size: u32) -> bool {
+    const WORD: u32 = 2;
+    host_accesses().single_quadword || cfg!(target_arch = "x86_64") && size == WORD
 }
 
 /// The guest register that holds the base address of a load or store.
@@ -297,22 +204,31 @@ pub(super) fn general_access(word: u32) -> Option<ArmHostAccess> {
     } else if word & 0x3f20_0c00 == 0x1900_0000 && host_features.rcpc_offsets {
         // LDAPUR and STLUR.
         (indexed, offset)
+    } else if word & 0x3fa0_0c00 == 0x1900_0000 {
+        // The same as LDAR and STLR at the address, whose ordering is stronger.
+        let size_and_direction = word & (3 << 30 | 1 << 22);
+        (0x089f_fc00 | size_and_direction | word & 31, offset)
     } else if word & 0x3fbf_7c00 == 0x089f_7c00 {
         // LDAR and STLR. They serve for LDLAR and STLLR too, whose ordering is
         // weaker.
         (direct | 1 << 15, 0)
-    } else if word & 0x3fff_fc00 == 0x38bf_c000 && host_features.load_acquire_rcpc {
-        // LDAPR.
-        (direct, 0)
-    } else if host_features.atomics
+    } else if word & 0x3fff_fc00 == 0x38bf_c000 {
+        // LDAPR, or LDAR in its place.
+        let host = if host_features.load_acquire_rcpc {
+            direct
+        } else {
+            word & 3 << 30 | 0x08df_fc00 | word & 31
+        };
+        (host, 0)
+    } else if HAS_ENCODED_ATOMICS
         && (word & 0x3f20_0c00 == 0x3820_0000 && word >> 12 & 15 <= 8
             || word & 0x3fa0_7c00 == 0x08a0_7c00
             || word & 0xbfa0_7c00 == 0x0820_7c00)
     {
         // Atomic memory operations and SWP, CAS, then CASP.
         (direct, 0)
-    } else if host_features.atomics && word & 0x3fa0_7c00 == 0x0800_7c00
-        || host_features.exclusive_pairs && word & 0xbfa0_0000 == 0x8820_0000
+    } else if HAS_ENCODED_ATOMICS && word & 0x3fa0_7c00 == 0x0800_7c00
+        || word & 0xbfa0_0000 == 0x8820_0000
     {
         // LDXR and STXR, then LDXP and STXP. A status register that is also the
         // base or a source is CONSTRAINED UNPREDICTABLE. As in the interpreter,
@@ -334,6 +250,42 @@ pub(super) fn general_access(word: u32) -> Option<ArmHostAccess> {
         unprivileged,
     };
     access.bytes().is_some().then_some(access)
+}
+
+/// `LDAPURSB`, `LDAPURSH` and `LDAPURSW` on a host without FEAT_LRCPC2: `LDAPUR` or
+/// `LDAR`, and an extension of the register. If the runtime executes the instruction,
+/// the extension changes nothing.
+pub(super) fn signed_ordered_load(word: u32) -> Option<Vec<OpKind>> {
+    let is_signed = word & 0x3fa0_0c00 == 0x1980_0000;
+    if !is_signed || host_accesses().rcpc_offsets {
+        return None;
+    }
+    const LOADS: u32 = 1 << 22;
+    let to_width = if word >> 22 & 1 != 0 {
+        OpWidth::W32
+    } else {
+        OpWidth::W64
+    };
+    let from_width = match (word >> 30, to_width) {
+        (0, _) => OpWidth::W8,
+        (1, _) => OpWidth::W16,
+        (2, OpWidth::W64) => OpWidth::W32,
+        // Not allocated.
+        _ => return None,
+    };
+    let access = general_access(word & !(3 << 22) | LOADS)?;
+    let mut operations = vec![OpKind::ArmHostAccess(access)];
+    let number = word & 31;
+    if number != 31 {
+        let register = VReg::Arch(ArchReg::Arm(ArmReg::X(number as u8)));
+        operations.push(OpKind::SignExtend {
+            dst: register,
+            src: register,
+            from_width,
+            to_width,
+        });
+    }
+    Some(operations)
 }
 
 /// The operations that execute the load or store of vector registers `word` at
@@ -559,6 +511,12 @@ mod tests {
     fn ordered_and_unprivileged_accesses_keep_their_registers() {
         let x = |number| VReg::Arch(ArchReg::Arm(ArmReg::X(number)));
         let sp = VReg::Arch(ArchReg::Arm(ArmReg::Sp));
+        // `LDAR` stands for `LDAPUR` on a host without the latter.
+        let load_with_offset = if host_accesses().rcpc_offsets {
+            0xd940_0003
+        } else {
+            0xc8df_fc03
+        };
         // (word, host word, address, unprivileged)
         let mut accesses = vec![
             // ldtr x3, [x4, #-8]
@@ -568,11 +526,11 @@ mod tests {
             // ldtrsw x5, [x6]
             (0xb880_08c5, 0xb980_0005, Address::Direct(x(6)), true),
             // ldapur x3, [x4, #16]
-            (0xd941_0083, 0xd940_0003, base_offset(x(4), 16), false),
+            (0xd941_0083, load_with_offset, base_offset(x(4), 16), false),
             // ldlar x1, [x2]
             (0xc8df_7c41, 0xc8df_fc01, Address::Direct(x(2)), false),
         ];
-        if host_accesses().atomics {
+        if HAS_ENCODED_ATOMICS {
             accesses.extend([
                 // ldaddal w1, w30, [sp]
                 (0xb8e1_03fe, 0xb8e1_001e, Address::Direct(sp), false),
@@ -654,6 +612,46 @@ mod tests {
         ] {
             assert_eq!(general_access(word), None, "{word:#010x}");
         }
+    }
+
+    /// The profile of the guest and the table of the host describe the same words.
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn features_of_the_guest_are_extensions_of_the_host() {
+        let pairs = [
+            (ArmFeatures::FP16, Extensions::FP16),
+            (ArmFeatures::FHM, Extensions::FHM),
+            (ArmFeatures::JSCVT, Extensions::JSCVT),
+            (ArmFeatures::FCMA, Extensions::FCMA),
+            (ArmFeatures::FRINTTS, Extensions::FRINTTS),
+            (ArmFeatures::BF16, Extensions::BF16),
+            (ArmFeatures::I8MM, Extensions::I8MM),
+            (ArmFeatures::DOTPROD, Extensions::DOTPROD),
+        ];
+        let mut counts = [0; 8];
+        let mut state = 0x9e37_79b9_u32;
+        for _ in 0..4_000_000 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            // Scalar floating point and Advanced SIMD.
+            let word = state & !(15 << 25) | (state >> 28 & 1) << 28 | 7 << 25;
+            let Some(features) = instruction_features(word) else {
+                continue;
+            };
+            let extensions = extensions::needed_by(word);
+            for (index, (feature, extension)) in pairs.into_iter().enumerate() {
+                // FEAT_FHM requires FEAT_FP16, which the profile of the guest checks.
+                let implied = feature == ArmFeatures::FP16 && features.contains(ArmFeatures::FHM);
+                assert_eq!(
+                    features.contains(feature) && !implied,
+                    extensions.contains(extension),
+                    "{word:#010x}: {features:?}, {extensions:?}"
+                );
+                counts[index] += usize::from(extensions.contains(extension));
+            }
+        }
+        assert!(counts.iter().all(|&count| count > 0), "{counts:?}");
     }
 
     #[test]

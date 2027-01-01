@@ -28,6 +28,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 use vm_memory::{GuestAddress, GuestMemory, GuestMemoryError, GuestMemoryMmap, GuestMemoryRegion};
 
 use crate::quadword::{Part, load_misaligned, store_misaligned};
+pub use crate::quadword::{load_quadword, store_quadword};
 
 const SPLIT_LOCK_STRIPES: usize = 256;
 
@@ -173,7 +174,8 @@ fn sign_extend(val: u64, bits: u32) -> i64 {
 /// loads in the largest naturally aligned chunks (8 -> 4 -> 2 -> 1 byte).
 ///
 /// A misaligned value of 2, 4 or 8 bytes is one load of the host, as in native
-/// code. On most hosts, no other access divides it if it is in 16 aligned bytes.
+/// code. On most hosts, no other access divides it if it is in 16 aligned bytes. A
+/// value of 16 bytes at a multiple of 16 is one [`load_quadword`].
 ///
 /// # Safety
 /// `[ptr, ptr + dst.len())` must point into a live mapped guest RAM allocation.
@@ -184,6 +186,14 @@ pub unsafe fn read_bytes_relaxed_ptr(mut ptr: *const u8, mut dst: &mut [u8]) {
         // SAFETY: The caller guarantees the range.
         let value = unsafe { load_misaligned(ptr, width) };
         dst.copy_from_slice(&value.to_le_bytes()[..width]);
+        return;
+    }
+    if ptr as usize % 16 == 0
+        && let Ok(bytes) = <&mut [u8; 16]>::try_from(&mut *dst)
+    {
+        // SAFETY: The caller guarantees the range, which is aligned.
+        let (low, high) = unsafe { load_quadword(ptr) };
+        *bytes = (u128::from(low) | u128::from(high) << 64).to_le_bytes();
         return;
     }
     while !dst.is_empty() {
@@ -218,8 +228,8 @@ pub unsafe fn read_bytes_relaxed_ptr(mut ptr: *const u8, mut dst: &mut [u8]) {
 
 /// Write `src.len()` bytes into shared guest RAM at `ptr` using relaxed atomic
 /// stores in the largest naturally aligned chunks (8 -> 4 -> 2 -> 1 byte). A
-/// misaligned value of 2, 4 or 8 bytes is one store of the host, as for
-/// [`read_bytes_relaxed_ptr`].
+/// misaligned value of 2, 4 or 8 bytes is one store of the host, and an aligned one
+/// of 16 bytes is one [`store_quadword`], as for [`read_bytes_relaxed_ptr`].
 ///
 /// # Safety
 /// `[ptr, ptr + src.len())` must point into a live writable guest RAM allocation.
@@ -231,6 +241,14 @@ pub unsafe fn write_bytes_relaxed_ptr(mut ptr: *mut u8, mut src: &[u8]) {
         value[..width].copy_from_slice(src);
         // SAFETY: The caller guarantees the range.
         unsafe { store_misaligned(ptr, width, u64::from_le_bytes(value)) };
+        return;
+    }
+    if ptr as usize % 16 == 0
+        && let Ok(bytes) = <[u8; 16]>::try_from(src)
+    {
+        let block = u128::from_le_bytes(bytes);
+        // SAFETY: The caller guarantees the range, which is aligned.
+        unsafe { store_quadword(ptr, (block as u64, (block >> 64) as u64)) };
         return;
     }
     while !src.is_empty() {
@@ -693,8 +711,8 @@ pub unsafe fn atomic_cas_le_ptr(
 /// `expected` and `replacement` are `(lo_u64, hi_u64)`.
 /// Returns `((old_lo, old_hi), succeeded)`.
 ///
-/// Uses native hardware `lock cmpxchg16b` (x86-64 with `cmpxchg16b`) or
-/// `ldaxp`/`stlxp` (AArch64) when 16-byte aligned, falling back to
+/// Uses native hardware `lock cmpxchg16b` (x86-64 CPUs that have it, also in a build
+/// for older ones) or `ldaxp`/`stlxp` (AArch64) when 16-byte aligned, falling back to
 /// [`lock_split_stripes`] when unaligned or on other hosts.
 ///
 /// # Safety
@@ -706,8 +724,8 @@ pub unsafe fn atomic_cas_128_le_ptr(
 ) -> ((u64, u64), bool) {
     let addr = ptr as usize;
 
-    #[cfg(all(target_arch = "x86_64", target_feature = "cmpxchg16b"))]
-    if addr & 15 == 0 {
+    #[cfg(target_arch = "x86_64")]
+    if addr & 15 == 0 && crate::quadword::host_exchanges_blocks() {
         let mut lo = expected.0;
         let mut hi = expected.1;
         let success: u8;
@@ -715,7 +733,8 @@ pub unsafe fn atomic_cas_128_le_ptr(
         // that of RSI around the instruction. The compiler can still choose RBX
         // for an operand of the class `reg`. The pointer is read between the
         // exchanges and therefore needs a register with a name.
-        // SAFETY: ptr is 16-byte aligned and points to 16 writable RAM bytes.
+        // SAFETY: The CPU has the instruction. ptr is 16-byte aligned and points to 16
+        // writable RAM bytes.
         unsafe {
             core::arch::asm!(
                 "xchg rbx, rsi",

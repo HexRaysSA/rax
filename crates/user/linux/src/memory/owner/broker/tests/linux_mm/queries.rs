@@ -121,6 +121,9 @@ fn native_residency_output_and_sync_keep_private_shared_workers_and_real_storage
             })
             .unwrap();
     });
+    if isolated(NAME) {
+        return;
+    }
     let lease = Arc::new(ProcessLease::new().unwrap());
     let (mut broker, client, root) = Broker::new(lease.clone(), &space(), metadata()).unwrap();
     let mut file = anonymous_file().unwrap();

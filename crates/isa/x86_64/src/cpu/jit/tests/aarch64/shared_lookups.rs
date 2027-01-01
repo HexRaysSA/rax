@@ -5,6 +5,7 @@ use rax_smir::abi::aarch64::A64_FAST_TLB_BITS;
 use vm_memory::{Bytes, GuestAddress};
 
 use super::super::census::machine::{Machine, Mode};
+use super::super::host::scatter_accesses;
 use super::super::page_loops::{MOVED, PAGE_FLAGS, map_operands};
 use super::super::source_changes::PAGE_TABLE;
 use super::{Pair, host_code, region_at_rip};
@@ -101,6 +102,55 @@ const PROGRAMS: &[Program] = &[
         lookups: 1,
     },
     Program {
+        name: "base and index",
+        body: &[
+            &[0xB8, 5, 0, 0, 0],             // mov eax, 5
+            &[0x48, 0x8B, 0x4C, 0xC3, 0xD8], // mov rcx, [rbx + rax * 8 - 28h]
+            &[0x48, 0x89, 0x4C, 0xC3, 0xE0], // mov [rbx + rax * 8 - 20h], rcx
+            &[0x48, 0xFF, 0xC0],             // inc rax
+            &[0x48, 0x03, 0x54, 0xC3, 0xD8], // add rdx, [rbx + rax * 8 - 28h]
+            &[0x48, 0x01, 0x54, 0xC3, 0xE0], // add [rbx + rax * 8 - 20h], rdx
+        ],
+        lowest: 0,
+        lookups: 1,
+    },
+    Program {
+        name: "another scale or index",
+        body: &[
+            &[0xB8, 1, 0, 0, 0],             // mov eax, 1
+            &[0x48, 0x8B, 0x4C, 0xC3, 0xF8], // mov rcx, [rbx + rax * 8 - 8]
+            &[0x48, 0x8B, 0x54, 0x43, 0xFE], // mov rdx, [rbx + rax * 2 - 2]
+            &[0x48, 0x01, 0xC0],             // add rax, rax
+            &[0x48, 0x89, 0x4C, 0xC3, 0xF0], // mov [rbx + rax * 8 - 10h], rcx
+        ],
+        lowest: 0,
+        lookups: 3,
+    },
+    Program {
+        name: "index without a base",
+        body: &[
+            &[0x48, 0x89, 0xD8],                      // mov rax, rbx
+            &[0x48, 0x8B, 0x0C, 0x05, 0, 0, 0, 0],    // mov rcx, [rax * 1]
+            &[0x48, 0x89, 0x0C, 0x05, 8, 0, 0, 0],    // mov [rax * 1 + 8], rcx
+            &[0x66, 0xFF, 0x04, 0x05, 0x3F, 0, 0, 0], // inc word [rax * 1 + 3Fh]
+        ],
+        lowest: 0,
+        lookups: 1,
+    },
+    Program {
+        name: "distant parts of an object in turn",
+        body: &[
+            &[0x48, 0x8B, 0x03],                         // mov rax, [rbx]
+            &[0x48, 0x89, 0x83, 0x00, 0x04, 0x00, 0x00], // mov [rbx + 400h], rax
+            &[0x48, 0x8B, 0x4B, 0x08],                   // mov rcx, [rbx + 8]
+            &[0x48, 0x89, 0x8B, 0x08, 0x04, 0x00, 0x00], // mov [rbx + 408h], rcx
+            &[0x48, 0x8B, 0x53, 0x10],                   // mov rdx, [rbx + 10h]
+            &[0x48, 0x89, 0x93, 0x10, 0x04, 0x00, 0x00], // mov [rbx + 410h], rdx
+        ],
+        lowest: 0,
+        lookups: 2,
+    },
+    Program {
         name: "interpreter in the middle",
         body: &[
             &[0x48, 0x8B, 0x03],       // mov rax, [rbx]
@@ -174,25 +224,68 @@ fn frequent_code(machine: &mut Machine) -> Vec<u32> {
         .collect()
 }
 
-/// Lookups in [`frequent_code`].
-fn count_lookups(machine: &mut Machine) -> usize {
+/// Lookups in [`frequent_code`]: in the whole fast TLB and in the recent pages in front
+/// of it.
+pub(super) fn count_lookups(machine: &mut Machine) -> [usize; 2] {
     // UBFX X<d>, X<n>, #12, #A64_FAST_TLB_BITS
-    let is_lookup =
-        |word: &&u32| **word & !0x3FF == 0xD340_0000 | 12 << 16 | (11 + A64_FAST_TLB_BITS) << 10;
-    frequent_code(machine).iter().filter(is_lookup).count()
+    let in_table =
+        |word: u32| word & !0x3FF == 0xD340_0000 | 12 << 16 | (11 + A64_FAST_TLB_BITS) << 10;
+    // LDP X<t>, X<u>, [X25 or X26, #offset] with a negative offset
+    let in_recent_pages =
+        |word: u32| word & 0xFFE0_0000 == 0xA960_0000 && matches!(word >> 5 & 0x1F, 25 | 26);
+    let code = frequent_code(machine);
+    let count = |is_lookup: &dyn Fn(u32) -> bool| code.iter().filter(|&&w| is_lookup(w)).count();
+    [count(&in_table), count(&in_recent_pages)]
 }
 
 /// Without a loop, which would look up its pages once for all iterations.
 #[test]
 fn accesses_of_a_run_share_a_lookup() {
+    for is_scattered in [false, true] {
+        let mut pair = machines();
+        pair.native.cpu.jit_host.verify = false;
+        for (program, pc) in PROGRAMS.iter().zip((CODE..).step_by(SLOT as usize)) {
+            if is_scattered {
+                scatter_accesses(&mut pair.native.cpu, pc..pc + SLOT);
+            }
+            pair.load(pc, &once(&program.body.concat()));
+            let base = DATA.wrapping_add_signed(0x8000 - program.lowest);
+            start(&mut pair.native, pc, base, 0);
+            let expected = if is_scattered {
+                [program.lookups, 0]
+            } else {
+                [0, program.lookups]
+            };
+            let lookups = count_lookups(&mut pair.native);
+            assert_eq!(lookups, expected, "{}", program.name);
+        }
+    }
+}
+
+/// Accesses to constant addresses share a lookup if they are in one page.
+#[test]
+fn constant_addresses_of_a_page_share_a_lookup() {
+    let load = |address: u64| {
+        let [a, b, c, d] = (address as u32).to_le_bytes();
+        [0x48, 0x03, 0x04, 0x25, a, b, c, d] // add rax, [address]
+    };
     let mut pair = machines();
     pair.native.cpu.jit_host.verify = false;
-    for (program, pc) in PROGRAMS.iter().zip((CODE..).step_by(SLOT as usize)) {
-        pair.load(pc, &once(&program.body.concat()));
-        let base = DATA.wrapping_add_signed(0x8000 - program.lowest);
-        start(&mut pair.native, pc, base, 0);
-        let lookups = count_lookups(&mut pair.native);
-        assert_eq!(lookups, program.lookups, "{}", program.name);
+    let page = DATA + 0x8000;
+    for (((first, second), lookups), pc) in [
+        ((page + 0x100, page + 0x108), 1),
+        ((page + 0xFF0, page + 0xFF8), 1),
+        ((page + 0xFF8, page + 0x1000), 2),
+        ((page + 0x100, page + 0x208), 2),
+    ]
+    .into_iter()
+    .zip((CODE..).step_by(SLOT as usize))
+    {
+        let label = format!("{first:#x} and {second:#x}");
+        pair.load(pc, &once(&[load(first), load(second)].concat()));
+        pair.both(|machine| start(machine, pc, page, 0));
+        assert_eq!(count_lookups(&mut pair.native), [0, lookups], "{label}");
+        assert_eq!(pair.assert_agrees(200, &label).reason, "end", "{label}");
     }
 }
 

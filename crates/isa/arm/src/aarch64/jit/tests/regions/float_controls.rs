@@ -1,8 +1,10 @@
 //! Floating-point instructions with values of FPCR other than zero. The expected
 //! results and FPSR follow the pseudocode of Arm DDI 0487.
 
+use super::encodings::permit_vectors;
 use super::*;
 use crate::aarch64::execute::math::{FPSR_DZC, FPSR_IDC, FPSR_IOC, FPSR_IXC};
+use rax_model_arm::common::sysreg::Aarch64SysRegEncoding;
 
 const PLUS_INFINITY: u32 = 1 << 22;
 const MINUS_INFINITY: u32 = 2 << 22;
@@ -347,4 +349,72 @@ fn code_after_a_change_of_fpcr_uses_the_new_value() {
     let third = 0x3fd5_5555_5555_5555;
     assert_eq!([cpu.v[0], cpu.v[3], cpu.v[4]], [third + 1, third, third]);
     assert_eq!(cpu.fpsr, FPSR_IXC);
+}
+
+/// Native code ends when a CPU with trapped floating-point exceptions enables one.
+#[test]
+fn a_trap_enable_remains_when_native_code_ends() {
+    const DIVIDE_BY_ZERO: u32 = 1 << 9;
+    let program = [
+        0xd51b_4404, // msr fpcr, x4
+        0xd53b_4405, // mrs x5, fpcr
+        0xd51b_441f, // msr fpcr, xzr
+        0xd53b_4406, // mrs x6, fpcr
+        0x1e62_1820, // fdiv d0, d1, d2
+        0xd100_0694, // sub x20, x20, #1
+        0xb5ff_ff54, // cbnz x20, .-24
+    ];
+    let cpu = compare("trap enables", Setup::at(1), &program, |cpu| {
+        let identification = cpu.sysregs.aarch32_fp_ids()[0] | 1 << 12;
+        let mvfr0 = Aarch64SysRegEncoding::new(3, 0, 0, 3, 0).encode();
+        let registers = &mut cpu.sysregs.impl_defined;
+        registers.insert(mvfr0, identification.into());
+        cpu.clear_jit_cache();
+        cpu.set_x(4, (DIVIDE_BY_ZERO | PLUS_INFINITY).into());
+        cpu.set_x(20, 100);
+        cpu.set_simd(1, 1f64.to_bits().into());
+        cpu.set_simd(2, 0);
+    });
+    let enabled = u64::from(DIVIDE_BY_ZERO | PLUS_INFINITY);
+    assert_eq!([cpu.get_x(5), cpu.get_x(6)], [enabled, 0]);
+    assert_eq!(cpu.fpsr, FPSR_DZC);
+}
+
+/// FPCR.AHP selects the format of halves for conversions of Advanced SIMD and of
+/// scalars, but not for those of SVE.
+#[test]
+fn sve_conversions_have_ieee_halves_whatever_ahp_is() {
+    const ALTERNATIVE_HALF: u32 = 1 << 26;
+    let program = [
+        0xd51b_4404, // msr fpcr, x4
+        0x6588_a023, // fcvt z3.h, p0/m, z1.s
+        0x6488_a024, // fcvtnt z4.h, p0/m, z1.s
+        0x6589_a065, // fcvt z5.s, p0/m, z3.h
+        0x6489_a087, // fcvtlt z7.s, p0/m, z4.h
+        0x1e23_c022, // fcvt h2, s1
+        0x1ee2_4046, // fcvt s6, h2
+        0xd51b_441f, // msr fpcr, xzr
+        0x6588_a028, // fcvt z8.h, p0/m, z1.s
+        0xd100_0694, // sub x20, x20, #1
+        0xb5ff_fed4, // cbnz x20, .-40
+    ];
+    let setup = Setup {
+        features: ArmFeatures::armv9_2_base(),
+        ..Setup::at(1)
+    };
+    let infinity = four(0x7f80_0000);
+    let cpu = compare("halves", setup, &program, |cpu| {
+        permit_vectors(cpu);
+        cpu.set_x(4, ALTERNATIVE_HALF.into());
+        cpu.set_x(20, 100);
+        cpu.set_simd(1, infinity);
+        cpu.set_simd(4, 0);
+        cpu.set_sve_pred(0, 0xffff);
+    });
+    assert_eq!([cpu.v[3], cpu.v[8]], [four(0x7c00); 2]);
+    assert_eq!(cpu.v[4], four(0x7c00_0000));
+    assert_eq!([cpu.v[5], cpu.v[7]], [infinity; 2]);
+    // The largest number of the alternative format, 2^17 - 2^5.
+    assert_eq!([cpu.v[2], cpu.v[6]], [0x7fff, 0x47ff_e000]);
+    assert_eq!(cpu.fpsr, FPSR_IOC);
 }

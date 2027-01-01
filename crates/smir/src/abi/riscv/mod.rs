@@ -4,6 +4,8 @@ pub mod address_space;
 pub mod helpers;
 pub mod registers;
 
+use super::recent_pages::RecentPagesTable;
+
 /// Number of entries (`2^10 = 1024`) in the direct-mapped RISC-V fast TLB.
 pub const RV_FAST_TLB_BITS: u32 = 10;
 pub const RV_FAST_TLB_SIZE: usize = 1 << RV_FAST_TLB_BITS;
@@ -23,6 +25,9 @@ impl RvFastTlbEntry {
         host_addend: 0,
     };
 }
+
+/// A fast TLB for native code that looks at recent pages first.
+pub type RvFastTlbTable = RecentPagesTable<[RvFastTlbEntry; RV_FAST_TLB_SIZE]>;
 
 /// Sticky exception flags in MXCSR.
 pub const MXCSR_FLAGS: u32 = 0x3f;

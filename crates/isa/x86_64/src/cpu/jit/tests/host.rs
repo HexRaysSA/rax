@@ -3,15 +3,16 @@
 //! Regions follow one another in `jit_run_fast_chain` on an x86-64 host. On an
 //! AArch64 host they do that by themselves.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use super::super::JitRegion;
 use crate::cpu::X86_64Vcpu;
 
 #[cfg(target_arch = "x86_64")]
-pub(super) use super::super::compile::with_optimized_regions;
+pub(super) use super::super::compile::{with_optimized_regions, with_spared_registers};
 #[cfg(target_arch = "aarch64")]
-use rax_smir::lower::aarch64::without_afp_for_test;
+use rax_core::extensions::aarch64::{Extensions, without};
 #[cfg(target_arch = "x86_64")]
 pub(super) use rax_smir_x86_64::host::{HostLevel, with_host_level};
 
@@ -22,13 +23,26 @@ pub(super) fn with_optimized_regions<R>(body: impl FnOnce() -> R) -> R {
     body()
 }
 
+/// Run `body`. If `always` is set, its regions keep registers in the state wherever that
+/// is possible. Also returns how many of them do. An AArch64 host has enough registers.
+pub(super) fn with_sparing<R>(always: bool, body: impl FnOnce() -> R) -> (R, u64) {
+    #[cfg(target_arch = "x86_64")]
+    if always {
+        return with_spared_registers(body);
+    }
+    #[cfg(target_arch = "aarch64")]
+    let _ = always;
+    (body(), 0)
+}
+
 /// A host with fewer instructions than this one can have.
 #[cfg(target_arch = "aarch64")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum HostLevel {
-    /// Native code checks floating-point operands and results for the cases in
-    /// which x86 and AArch64 differ.
-    WithoutAfp,
+    /// Armv8.0 with the instructions of FEAT_CRC32. Without FEAT_AFP, native code checks
+    /// floating-point operands and results for the cases in which x86 and AArch64
+    /// differ.
+    Armv8,
 }
 
 /// Run `body` with native code for a processor of `level`. It must not start
@@ -36,7 +50,7 @@ pub(super) enum HostLevel {
 #[cfg(target_arch = "aarch64")]
 pub(super) fn with_host_level<R>(level: HostLevel, body: impl FnOnce() -> R) -> R {
     match level {
-        HostLevel::WithoutAfp => without_afp_for_test(body),
+        HostLevel::Armv8 => without(Extensions::OPTIONAL, body),
     }
 }
 
@@ -45,7 +59,7 @@ pub(super) fn with_host_level<R>(level: HostLevel, body: impl FnOnce() -> R) -> 
 #[cfg(target_arch = "x86_64")]
 pub(super) const REDUCED: HostLevel = HostLevel::Sse42;
 #[cfg(target_arch = "aarch64")]
-pub(super) const REDUCED: HostLevel = HostLevel::WithoutAfp;
+pub(super) const REDUCED: HostLevel = HostLevel::Armv8;
 
 /// Run `region`, which starts at RIP, and the regions behind it up to about
 /// `limit` instructions. An x86-64 host returns to the region table at most
@@ -112,6 +126,16 @@ pub(super) fn compile_region(
         compile()
     };
     region.expect("compilation does not fault").map(Arc::new)
+}
+
+/// Tell the CPU that the accesses of the instructions at `code` are in another page
+/// each time. Regions on an AArch64 host then look into the whole fast TLB at once,
+/// and those on an x86-64 host always do.
+pub(super) fn scatter_accesses(cpu: &mut X86_64Vcpu, code: Range<u64>) {
+    #[cfg(target_arch = "aarch64")]
+    cpu.jit_scatter_accesses(code);
+    #[cfg(target_arch = "x86_64")]
+    let _ = (cpu, code);
 }
 
 /// Forget all regions, because other code is at their addresses.

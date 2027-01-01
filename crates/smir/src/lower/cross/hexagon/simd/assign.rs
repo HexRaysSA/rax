@@ -4,7 +4,7 @@
 //! registers first, and so do values that the frame already holds. There is
 //! no other way to spill. x86 instructions can take one operand from the
 //! frame, which needs no register if it has no other use.
-use super::{Instruction, Kernel, NONE, Node, Op, Place, V, host};
+use super::{Instruction, Kernel, Machine, NONE, Node, Op, Place, V, host};
 use std::ops::Range;
 
 /// Places of the operands that an operation does not have.
@@ -12,6 +12,7 @@ const NOWHERE: [Place; 3] = [Place::Register(0); 3];
 
 struct Assignment<'a> {
     nodes: &'a [Node],
+    machine: Machine,
     /// Frame cells of a block.
     size: usize,
     /// Positions of the uses, the next one last.
@@ -52,6 +53,21 @@ impl Assignment<'_> {
         self.place[id as usize].take()
     }
 
+    /// Take a register for the result of a node. If the instruction overwrites one of its
+    /// operands, that register is best, and another operand must keep its own.
+    fn take_result(&mut self, node: &Node, from: &[Place; 3]) -> Option<u8> {
+        if let Some(index) = host::overwritten_operand(node.op, self.machine) {
+            let is_operand = |register: &u8| from.contains(&Place::Register(*register));
+            let overwritten = |register: &u8| from[index] == Place::Register(*register);
+            let best = self.free.iter().position(overwritten);
+            let best = best.or_else(|| self.free.iter().rposition(|free| !is_operand(free)));
+            if let Some(best) = best {
+                return Some(self.free.remove(best));
+            }
+        }
+        self.take(&[])
+    }
+
     fn hold(&mut self, id: V, register: u8) {
         self.place[id as usize] = Some(register);
         self.held.push(id);
@@ -78,7 +94,7 @@ impl Assignment<'_> {
             }
             let once = node.from.iter().filter(|&&other| other == id).count() == 1;
             if once
-                && host::memory_operand(node.op, self.size) == Some(index)
+                && host::memory_operand(node.op, self.size, self.machine) == Some(index)
                 && let Some(cell) = self.in_frame(id)
             {
                 places[index] = Place::Cell(cell);
@@ -271,6 +287,7 @@ impl Kernel {
         }
         let mut state = Assignment {
             nodes,
+            machine: self.machine,
             size: self.size,
             uses,
             place: vec![None; nodes.len()],
@@ -289,7 +306,7 @@ impl Kernel {
             let to = if matches!(node.op, Op::Store(_) | Op::Write(_)) {
                 0
             } else {
-                let register = state.take(&[])?;
+                let register = state.take_result(node, &from)?;
                 state.hold(id, register);
                 register
             };

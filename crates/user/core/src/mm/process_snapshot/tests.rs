@@ -159,39 +159,46 @@ fn explicit_file_copies_preserve_warm_private_and_untouched_cow_pages() {
 
 #[test]
 fn nested_snapshots_keep_allocator_reuse_reservations_and_lifetime() {
+    let frame = |space: &AddressSpace, page| space.translate(page, MemoryAccessKind::Read).unwrap();
+    let (freed, kept, waiting) = (BASE, BASE + PAGE_SIZE, BASE + 4 * PAGE_SIZE);
     let parent = space();
     parent
         .map(BASE, 2 * PAGE_SIZE, Mapping::anonymous(RW))
         .unwrap();
-    parent.write(BASE, &[5]).unwrap();
-    parent.write(BASE + PAGE_SIZE, &[9]).unwrap();
-    assert_eq!(parent.translate(BASE, MemoryAccessKind::Read).unwrap(), 0);
-    assert_eq!(
-        parent
-            .translate(BASE + PAGE_SIZE, MemoryAccessKind::Read)
-            .unwrap(),
-        2 * PAGE_SIZE
-    );
-    parent.unmap(BASE, PAGE_SIZE).unwrap();
+    parent.write(freed, &[5]).unwrap();
+    parent.write(kept, &[9]).unwrap();
+    let [first, second] = [freed, kept].map(|page| frame(&parent, page));
+    parent.unmap(freed, PAGE_SIZE).unwrap();
     let child = parent.process_snapshot().unwrap();
-    let added = BASE + 4 * PAGE_SIZE;
-    child.map(added, PAGE_SIZE, Mapping::anonymous(RW)).unwrap();
-    child.write(added, &[77]).unwrap();
-    assert_eq!(child.translate(added, MemoryAccessKind::Read).unwrap(), 0);
+    child.map(freed, PAGE_SIZE, Mapping::anonymous(RW)).unwrap();
+    child.write(freed, &[77]).unwrap();
+    assert_eq!(frame(&child, freed), first);
     let nested = child.process_snapshot().unwrap();
-    child.write(added, &[11]).unwrap();
-    assert_eq!(byte(&nested, added), 77);
-    assert_eq!(byte(&nested, BASE + PAGE_SIZE), 9);
+    child.write(freed, &[11]).unwrap();
+    assert_eq!(byte(&nested, freed), 77);
+    assert_eq!(byte(&nested, kept), 9);
     drop(parent);
     drop(child);
-    nested.unmap(BASE + PAGE_SIZE, PAGE_SIZE).unwrap();
-    nested.map(BASE, PAGE_SIZE, Mapping::anonymous(RW)).unwrap();
-    assert_eq!(byte(&nested, BASE), 0);
-    assert_eq!(
-        nested.translate(BASE, MemoryAccessKind::Read).unwrap(),
-        2 * PAGE_SIZE
-    );
-    assert_eq!(byte(&nested, added), 77);
+    nested.unmap(kept, PAGE_SIZE).unwrap();
+    nested.map(kept, PAGE_SIZE, Mapping::anonymous(RW)).unwrap();
+    assert_eq!(byte(&nested, kept), 0);
+    assert_eq!(frame(&nested, kept), second);
+    assert_eq!(byte(&nested, freed), 77);
+
+    // The snapshot has every frame of the arena but the reserved one, also those that
+    // wait for the neighbours of a page.
+    let pages = 8 * EXTENT / PAGE_SIZE;
+    let all = Mapping::anonymous(RW);
+    nested.map(waiting, pages * PAGE_SIZE, all).unwrap();
+    assert_eq!(byte(&nested, waiting), 0);
+    assert_eq!(frame(&nested, waiting), first + 4 * PAGE_SIZE);
+    let mut frames = vec![first, second];
+    let touched = (0..pages).map(|index| waiting + index * PAGE_SIZE);
+    frames.extend(touched.map_while(|page| nested.translate(page, MemoryAccessKind::Read).ok()));
+    frames.sort_unstable();
+    let expected = (0..pages).filter(|&index| index != 1);
+    let expected: Vec<u64> = expected.map(|index| index * PAGE_SIZE).collect();
+    assert_eq!(frames, expected);
 }
 
 #[test]

@@ -2,12 +2,15 @@
 //!
 //! If the elements of an operand lie in one page of the TLB, the host runs the
 //! same instruction with host addresses in RSI and RDI. DF of the host is the
-//! one of the guest. This holds for single elements and for repeated ones other
-//! than those of `LODS`. A string with DF = 1 has code of its own behind the hot
+//! one of the guest. A string with DF = 1 has code of its own behind the hot
 //! code, because its first element is the last one in memory. The helper runs
 //! all others, and long strings with DF = 1, whose elements the host moves one
-//! by one. A comparison needs its complete count in the page, although it can
-//! end early.
+//! by one.
+//!
+//! A repeated `LODS` replaces the accumulator with each element, so the host only
+//! loads the last one. A repeated comparison with DF = 1 needs its complete count
+//! in the page, although it can end early. With DF = 0, it searches for its last
+//! element, see `string_skips.rs`.
 //!
 //! Indices and counts with fewer bits than the registers of the host are masked
 //! in front of the instruction. An operand with 16-bit indices reaches neither
@@ -16,17 +19,19 @@
 
 use super::super::{X86_64Lowerer, X86Cond, X86Emitter};
 use super::fast_tlb::{FastTlbAddr, NarrowOffset, host_supports_lahf_lm};
+use super::string_skips::SLOT_BYTES;
 use crate::regalloc::PhysReg;
 use crate::{LowerError, X86_GUEST_READ_TLB_OFFSET, X86_GUEST_WRITE_TLB_OFFSET};
 use rax_smir::ir::ops::{OpKind, SmirOp, X86RepMode, X86StringKind};
 use rax_smir::ir::types::{Address, ArchReg, MemWidth, OpWidth, VReg, X86Reg};
 
 // Slots of the frame of the probe.
-const SAVED_RDI: i32 = 8;
-const SAVED_RSI: i32 = 16;
-const SAVED_RAX: i32 = 24;
-/// Host address of the destination, only with two operands.
-const DESTINATION: i32 = 32;
+pub(super) const SAVED_RDI: i32 = 8;
+pub(super) const SAVED_RSI: i32 = 16;
+pub(super) const SAVED_RAX: i32 = 24;
+/// Host address of the destination, only with two operands or a comparison in
+/// blocks.
+pub(super) const DESTINATION: i32 = 32;
 /// Bits 63:16 of RCX while the host counts with 16 bits. The slot holds no
 /// address then.
 const COUNT_BITS_ABOVE: i32 = DESTINATION;
@@ -46,26 +51,26 @@ fn longest_upwards() -> u32 {
     PAGE_BYTES
 }
 
-const RSI: u8 = 6;
-const RDI: u8 = 7;
+pub(super) const RSI: u8 = 6;
+pub(super) const RDI: u8 = 7;
 
 /// A string instruction that can run with host addresses.
 #[derive(Clone, Copy)]
-struct HostString {
-    kind: X86StringKind,
-    rep: X86RepMode,
-    width: MemWidth,
+pub(super) struct HostString {
+    pub(super) kind: X86StringKind,
+    pub(super) rep: X86RepMode,
+    pub(super) width: MemWidth,
     /// Address size of RSI and RDI if it is below 64 bits.
-    index: Option<NarrowOffset>,
+    pub(super) index: Option<NarrowOffset>,
     /// Bits of RCX that count, if there can be others above them.
-    count: Option<NarrowOffset>,
-    source: Option<FastTlbAddr>,
-    destination: Option<FastTlbAddr>,
+    pub(super) count: Option<NarrowOffset>,
+    pub(super) source: Option<FastTlbAddr>,
+    pub(super) destination: Option<FastTlbAddr>,
 }
 
 /// Direction of the elements in memory.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Direction {
+pub(super) enum Direction {
     Upwards,
     Downwards,
     /// A single element, for which DF decides about the next index only.
@@ -73,7 +78,7 @@ enum Direction {
 }
 
 impl HostString {
-    fn is_repeated(self) -> bool {
+    pub(super) fn is_repeated(self) -> bool {
         self.rep != X86RepMode::None
     }
 
@@ -85,7 +90,7 @@ impl HostString {
         matches!(self.kind, X86StringKind::Movs | X86StringKind::Stos)
     }
 
-    fn sets_flags(self) -> bool {
+    pub(super) fn sets_flags(self) -> bool {
         matches!(self.kind, X86StringKind::Scas | X86StringKind::Cmps)
     }
 
@@ -93,12 +98,18 @@ impl HostString {
         self.count == Some(NarrowOffset::Bits16)
     }
 
-    /// Whether the frame has the slot [`DESTINATION`].
-    fn has_slot(self) -> bool {
-        self.has_two_operands() || self.counts_16_bits()
+    /// Bytes of the frame from the slot [`DESTINATION`] on.
+    fn slot_bytes(self) -> u8 {
+        if self.compares_blocks() {
+            SLOT_BYTES
+        } else if self.has_two_operands() || self.counts_16_bits() {
+            8
+        } else {
+            0
+        }
     }
 
-    fn size_shift(self) -> u8 {
+    pub(super) fn size_shift(self) -> u8 {
         self.width.bytes().trailing_zeros() as u8
     }
 }
@@ -146,9 +157,6 @@ impl X86_64Lowerer {
             return None;
         };
         let is_repeated = rep != X86RepMode::None;
-        if is_repeated && kind == X86StringKind::Lods {
-            return None;
-        }
         let is_segmented = self.x86_mode32 || self.x86_mode16;
         // In 64-bit mode, an index that wraps at 32 bits does not continue at the
         // next linear address behind a segment base.
@@ -220,9 +228,7 @@ impl X86_64Lowerer {
     fn emit_inline_string(&mut self, op: &SmirOp, string: HostString) -> Result<(), LowerError> {
         let mut jumps = Vec::new();
         let mut downwards = None;
-        if string.has_slot() {
-            self.code.emit_u8(0x50); // push rax
-        }
+        self.emit_stack_move(-i32::from(string.slot_bytes()));
         self.emit_fast_tlb_frame(host_supports_lahf_lm());
         let mut direction = Direction::Either;
         if string.is_repeated() {
@@ -243,6 +249,14 @@ impl X86_64Lowerer {
         Ok(())
     }
 
+    /// Move the stack pointer without changing the flags.
+    fn emit_stack_move(&mut self, bytes: i32) {
+        if bytes != 0 {
+            let rsp = PhysReg::Rsp;
+            X86Emitter::new(&mut self.code).emit_lea(rsp, rsp, bytes);
+        }
+    }
+
     /// Run the instruction inside the frame of the probe, and release the frame.
     /// The jumps leave with the frame and with all registers of the guest.
     fn emit_string_in_direction(
@@ -251,10 +265,26 @@ impl X86_64Lowerer {
         direction: Direction,
         jumps: &mut Vec<usize>,
     ) -> Result<(), LowerError> {
-        let (rsi, rdi, rsp) = (PhysReg::Rsi, PhysReg::Rdi, PhysReg::Rsp);
-        if string.is_repeated() {
-            jumps.push(self.emit_string_count_check(string, direction));
+        if string.compares_blocks() && direction == Direction::Upwards {
+            return self.emit_block_comparison(string, jumps);
         }
+        if string.is_repeated() {
+            self.emit_string_count(string, 0);
+            self.code.emit_bytes(&[0x48, 0xFF, 0xC8]); // dec rax
+            jumps.push(self.emit_string_count_limit(string, direction));
+        }
+        self.emit_complete_string(string, direction, jumps)
+    }
+
+    /// Run an instruction whose count is not zero and at most the one of
+    /// [`Self::emit_string_count_limit`], like [`Self::emit_string_in_direction`].
+    pub(super) fn emit_complete_string(
+        &mut self,
+        string: HostString,
+        direction: Direction,
+        jumps: &mut Vec<usize>,
+    ) -> Result<(), LowerError> {
+        let (rsi, rdi, rsp) = (PhysReg::Rsi, PhysReg::Rdi, PhysReg::Rsp);
         if let Some(address) = string.destination {
             let table = if string.writes_memory() {
                 X86_GUEST_WRITE_TLB_OFFSET
@@ -276,11 +306,11 @@ impl X86_64Lowerer {
                 X86Emitter::new(&mut self.code).emit_mov_rm(rdi, rsp, DESTINATION, OpWidth::W64);
             }
         }
-        self.emit_host_string(string)
+        self.emit_host_string(string, direction)
     }
 
     /// Copy the count to RAX or RDI.
-    fn emit_string_count(&mut self, string: HostString, register: u8) {
+    pub(super) fn emit_string_count(&mut self, string: HostString, register: u8) {
         debug_assert!(matches!(register, 0 | RDI));
         match string.count {
             None => self.code.emit_bytes(&[0x48, 0x89, 0xC8 | register]), // mov r64, rcx
@@ -293,17 +323,20 @@ impl X86_64Lowerer {
         }
     }
 
-    /// Leave without an element and with too many of them. Changes RAX and the
-    /// flags.
-    fn emit_string_count_check(&mut self, string: HostString, direction: Direction) -> usize {
+    /// Leave without an element and with too many of them. RAX is the count minus
+    /// one.
+    pub(super) fn emit_string_count_limit(
+        &mut self,
+        string: HostString,
+        direction: Direction,
+    ) -> usize {
         let mut most = PAGE_BYTES / string.width.bytes();
-        if direction == Direction::Downwards {
+        // The host loads one element of a LODS with any count.
+        if direction == Direction::Downwards && string.kind != X86StringKind::Lods {
             most = most.min(LONGEST_DOWNWARDS);
         } else if string.writes_memory() {
             most = most.min(longest_upwards());
         }
-        self.emit_string_count(string, 0);
-        self.code.emit_bytes(&[0x48, 0xFF, 0xC8]); // dec rax
         self.code.emit_bytes(&[0x48, 0x3D]); // cmp rax, imm32
         self.code.emit_u32(most - 1);
         self.emit_jcc_placeholder(X86Cond::A)
@@ -395,13 +428,9 @@ impl X86_64Lowerer {
         jumps.push(self.emit_jcc_placeholder(X86Cond::A));
     }
 
-    /// Run the instruction with the host addresses in RSI and RDI, and release
-    /// the frame.
-    fn emit_host_string(&mut self, string: HostString) -> Result<(), LowerError> {
-        let (rax, rsi, rdi, rsp) = (PhysReg::Rax, PhysReg::Rsi, PhysReg::Rdi, PhysReg::Rsp);
-
-        // The slots keep the distance from the host address to the guest
-        // register, which the instruction does not change.
+    /// Turn the slots of the index registers into the distances from the host
+    /// addresses in RSI and RDI to them, which the instruction does not change.
+    pub(super) fn emit_operand_distances(&mut self, string: HostString) {
         if string.destination.is_some() {
             self.code.emit_bytes(&[0x48, 0x29, 0x7C, 0x24]); // sub [rsp + disp8], rdi
             self.code.emit_u8(SAVED_RDI as u8);
@@ -409,6 +438,43 @@ impl X86_64Lowerer {
         if string.source.is_some() {
             self.code.emit_bytes(&[0x48, 0x29, 0x74, 0x24]); // sub [rsp + disp8], rsi
             self.code.emit_u8(SAVED_RSI as u8);
+        }
+    }
+
+    /// Move RSI to the last element of a repeated LODS and end its count. RDI is
+    /// free.
+    fn emit_last_load(&mut self, string: HostString, direction: Direction) {
+        self.emit_string_count(string, RDI);
+        self.code.emit_bytes(&[0x48, 0xFF, 0xCF]); // dec rdi
+        self.code
+            .emit_bytes(&[0x48, 0xC1, 0xE7, string.size_shift()]); // shl rdi, shift
+        let opcode = if direction == Direction::Downwards {
+            0x29 // sub
+        } else {
+            0x01 // add
+        };
+        self.code.emit_bytes(&[0x48, opcode, 0xFE]); // add or sub rsi, rdi
+        if string.counts_16_bits() {
+            self.code.emit_u8(0x66); // operand size
+        }
+        self.code.emit_bytes(&[0x31, 0xC9]); // xor ecx, ecx
+    }
+
+    /// Run the instruction with the host addresses in RSI and RDI, and release
+    /// the frame.
+    pub(super) fn emit_host_string(
+        &mut self,
+        mut string: HostString,
+        direction: Direction,
+    ) -> Result<(), LowerError> {
+        let (rax, rsp) = (PhysReg::Rax, PhysReg::Rsp);
+
+        self.emit_operand_distances(string);
+        let slot_bytes = string.slot_bytes();
+        if string.kind == X86StringKind::Lods && string.is_repeated() {
+            self.emit_last_load(string, direction);
+            string.rep = X86RepMode::None;
+            string.count = None;
         }
         match string.count {
             None => {}
@@ -436,6 +502,15 @@ impl X86_64Lowerer {
         } else {
             self.emit_restore_status_flags(host_supports_lahf_lm());
         }
+        self.emit_released_string(string, slot_bytes);
+        Ok(())
+    }
+
+    /// Set the registers of the guest behind the instruction and release the frame,
+    /// which begins with the slot of RDI. Keeps the flags. With a count of 16 bits,
+    /// CX has the number of elements left, and a slot the other bits of RCX.
+    pub(super) fn emit_released_string(&mut self, string: HostString, slot_bytes: u8) {
+        let (rax, rsi, rdi, rsp) = (PhysReg::Rax, PhysReg::Rsi, PhysReg::Rdi, PhysReg::Rsp);
         for (register, operand) in [(rdi, string.destination), (rsi, string.source)] {
             if operand.is_some() {
                 self.code.emit_u8(0x58); // pop rax
@@ -457,10 +532,7 @@ impl X86_64Lowerer {
             self.code.emit_bytes(&[0x48, 0x8D, 0x0C, 0x01]); // lea rcx, [rcx + rax]
         }
         self.code.emit_u8(0x58); // pop rax
-        if string.has_slot() {
-            self.emit_flag_preserving_stack_pop8();
-        }
-        Ok(())
+        self.emit_stack_move(slot_bytes.into());
     }
 
     /// Emit the code of all string instructions at the tail of the function:
@@ -485,9 +557,7 @@ impl X86_64Lowerer {
             }
             self.unpublished_retirement = retired;
             self.emit_fast_tlb_slow_restore(host_supports_lahf_lm());
-            if string.has_slot() {
-                self.emit_flag_preserving_stack_pop8();
-            }
+            self.emit_stack_move(string.slot_bytes().into());
             if string.is_repeated() && string.count.is_none() {
                 // Without an element, the instruction changes nothing.
                 let no_element = self.emit_short_jump(0xE3); // jrcxz

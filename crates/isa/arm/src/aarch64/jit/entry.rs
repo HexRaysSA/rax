@@ -12,8 +12,10 @@
 use std::sync::{Arc, OnceLock};
 
 use super::callout::BurstClock;
-use super::compile::MultiBlockRegion;
+use super::compile::{LARGEST_REGION, MultiBlockRegion};
 use super::exceptions::Refusal;
+use super::interpreted::InterpretCause;
+use super::levels::is_breakpoint;
 use super::run::a64_jit_globally_enabled;
 use super::stats::JitActivity;
 use super::*;
@@ -151,8 +153,9 @@ impl AArch64Cpu {
             && self.jit_branch_may_land(self.pc)
     }
 
-    /// Whether PSTATE.BTYPE permits native code to start at `pc`. If not, the
-    /// interpreter takes the Branch Target Exception.
+    /// Whether PSTATE.BTYPE permits native code to start at `pc`, which clears it.
+    /// If not, the interpreter takes the Branch Target Exception or executes an
+    /// instruction that needs the type.
     #[inline]
     pub(super) fn jit_branch_may_land(&self, pc: u64) -> bool {
         self.btype == 0
@@ -161,9 +164,13 @@ impl AArch64Cpu {
     }
 
     fn jit_branch_lands(&self, pc: u64) -> bool {
+        let word = self.jit_peek_word(pc);
+        if word.is_some_and(is_breakpoint) {
+            return false;
+        }
         // Most targets have a landing pad for the branch, which makes the
         // attributes of the page irrelevant.
-        let landing_pad = self.jit_peek_word(pc).is_some_and(|word| {
+        let landing_pad = word.is_some_and(|word| {
             self.pauth_environment()
                 .check_entry(word, self.pstate_bits(), Some(true))
                 .is_ok()
@@ -279,6 +286,39 @@ impl AArch64Cpu {
         }
     }
 
+    /// Whether the PC has a region whose longest pass exceeds `budget` instructions.
+    ///
+    /// With such a budget the interpreter executes the last instructions of a turn, and
+    /// after the turn the rest of the pass. A caller whose turns may end early gains from
+    /// a new turn instead. The answer is only a hint: nothing compares the region with
+    /// the memory.
+    pub fn jit_region_exceeds(&self, budget: u64) -> bool {
+        budget < LARGEST_REGION as u64
+            && self.jit_state_allows_entry()
+            && self
+                .jit
+                .multi_cache
+                .get(&(self.pc, self.jit_mode_tag()))
+                .is_some_and(|region| {
+                    let in_bounds = self
+                        .pc_bounds
+                        .is_none_or(|(low, high)| region.source.is_within(low, high));
+                    region.max_slice_insns > budget && in_bounds
+                })
+    }
+
+    /// As [`Self::jit_region_exceeds`], where the next
+    /// [`Self::step_system_accelerated`] with this `budget` would look for native code.
+    pub fn jit_turn_is_short(&self, budget: u64) -> bool {
+        if self.jit.next_entry != NextEntry::At(self.pc) {
+            false
+        } else if self.aarch32.is_some() {
+            self.compat_needs_more_than(budget)
+        } else {
+            self.jit_region_exceeds(budget)
+        }
+    }
+
     /// Execute at least one and at most `budget` instructions with full system
     /// semantics, in native code where possible. Returns the outcome and the
     /// number of attempts. An attempt that took an exception did not retire an
@@ -329,6 +369,12 @@ impl AArch64Cpu {
             Err(error) => return (Err(error), 1),
         };
         let ready = matches!(preparation, SystemPreparation::Ready);
+        if ready
+            && self.aarch32.is_some()
+            && let Some(outcome) = self.jit_step_compat(budget, fault_exit)
+        {
+            return outcome;
+        }
         let mut resume = false;
         if ready && budget > 1 && self.jit_state_allows_entry() {
             match self.jit.next_entry {
@@ -337,8 +383,8 @@ impl AArch64Cpu {
                     let budget = budget.min(self.next_timer_budget_insns());
                     match self.jit_find_entry(mode) {
                         Entry::Region(region) => {
-                            if let Some(outcome) = self.jit_step_region(region, budget, fault_exit)
-                            {
+                            let outcome = self.jit_step_region(region, mode, budget, fault_exit);
+                            if let Some(outcome) = outcome {
                                 return outcome;
                             }
                             resume = true;
@@ -348,9 +394,20 @@ impl AArch64Cpu {
                     }
                     self.jit_count_refusal(mode, budget);
                 }
-                NextEntry::After(entry) => resume = entry == pc,
+                NextEntry::After(entry) => {
+                    resume = entry == pc;
+                    if resume {
+                        self.jit_count_cause(InterpretCause::GivenUp);
+                    }
+                }
                 NextEntry::At(_) | NextEntry::None => {}
             }
+        } else if ready && self.jit.next_entry == NextEntry::At(pc) {
+            self.jit_count_cause(if budget <= 1 {
+                InterpretCause::Budget
+            } else {
+                InterpretCause::State
+            });
         }
         self.jit.executed.insert(pc);
         self.jit.exit_pc = pc;
@@ -364,10 +421,12 @@ impl AArch64Cpu {
         (step, 1)
     }
 
-    /// Run native code from `region`. Returns `None` if it made no progress.
+    /// Run native code from `region`, which is the one for the PC and `mode`. Returns
+    /// `None` if it made no progress.
     fn jit_step_region(
         &mut self,
         region: Arc<MultiBlockRegion>,
+        mode: JitModeTag,
         budget: u64,
         fault_exit: bool,
     ) -> Option<(Result<CpuExit, ArmError>, u64)> {
@@ -380,7 +439,7 @@ impl AArch64Cpu {
         } else {
             Refusal::IsExecuted
         };
-        let burst = self.jit_run_burst(region, budget, false, refusal);
+        let burst = self.jit_run_burst(region, mode, budget, false, refusal);
         let ticked = self.jit.burst_clock.take().map_or(1, |clock| clock.ticked);
         if burst.attempts == 0 && burst.fallback_exit.is_none() {
             return None;
@@ -397,9 +456,7 @@ impl AArch64Cpu {
         let attempts = burst.attempts + u64::from(faulted);
         // The preparation advanced the timers for the first attempt, and a
         // callout for all up to its own.
-        if attempts > ticked
-            && let Err(error) = self.tick_system((attempts - ticked) * Self::TIMER_TICKS_PER_INSN)
-        {
+        if let Err(error) = self.jit_tick_behind(attempts.saturating_sub(ticked)) {
             return Some((Err(error), attempts));
         }
         let fault = match burst.fallback_exit {
@@ -419,7 +476,7 @@ impl AArch64Cpu {
 
     /// Instructions until the next deadline of an enabled timer, so that a
     /// timer that counts instructions fires at the exact one.
-    fn next_timer_budget_insns(&self) -> u64 {
+    pub(super) fn next_timer_budget_insns(&self) -> u64 {
         if self.system_counter.is_some() {
             return 4096;
         }

@@ -181,6 +181,7 @@ fn x86_appended_state_layout_is_exact_and_zero_initialized() {
     assert_eq!(X86_GUEST_INTERRUPT_ENABLE_CPL_OFFSET, 3584);
     assert_eq!(offset_of!(GuestRegs, level_change_fn), 3592);
     assert_eq!(X86_GUEST_LOOP_END_OFFSET, 3600);
+    assert_eq!(X86_GUEST_READS_IN_ORDER_OFFSET, 3608);
     // Behind the padding to the alignment of the slots.
     assert_eq!(X86_GUEST_VECTOR_SPILL_OFFSET, 3648);
     assert_eq!(size_of::<GuestRegs>(), 3648 + 16 * X86_VECTOR_SPILL_SLOTS);
@@ -203,6 +204,7 @@ fn x86_appended_state_layout_is_exact_and_zero_initialized() {
     assert_eq!(regs.insn_fallback_fn, 0);
     assert_eq!(regs.string_op_fn, 0);
     assert_eq!((regs.loop_limit, regs.loop_end), (0, 0));
+    assert_eq!(regs.reads_in_order, 1);
     assert_eq!(regs.cs_base, 0);
     assert_eq!(regs.ds_base, 0);
     assert_eq!(regs.es_base, 0);
@@ -254,6 +256,18 @@ fn a_disabled_inline_table_has_no_entry_for_an_address() {
     };
     assert!(regs.has_read_tlb());
     assert!(!regs.has_write_tlb());
+}
+
+/// Native code multiplies the slot by the size and adds the offsets.
+#[test]
+fn chain_entries_have_the_layout_that_links_expect() {
+    assert_eq!(size_of::<X86ChainEntry>(), 64);
+    assert_eq!(align_of::<X86ChainEntry>(), 64);
+    assert_eq!(offset_of!(X86ChainEntry, guest_pc), 0);
+    assert_eq!(offset_of!(X86ChainEntry, host_address), 8);
+    assert_eq!(offset_of!(X86ChainEntry, region_address), 16);
+    assert_eq!(offset_of!(X86ChainEntry, linked_address), 24);
+    assert_eq!(offset_of!(X86ChainEntry, mxcsr_address), 32);
 }
 
 #[test]

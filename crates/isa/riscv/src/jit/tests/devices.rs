@@ -215,6 +215,58 @@ fn devices_are_accessed_during_a_slice() {
     assert!(steps.0 * 5 < steps.1 || verify_enabled(), "{steps:?}");
 }
 
+/// The embedder acts before the next block also in the copy of a loop whose guard
+/// has looked up the page of `x26`. The guard does not know the address in `x25`, so
+/// it must not answer for the slice. A store ends the slice at once, and a load at the
+/// end of its block.
+#[test]
+fn devices_end_the_slice_of_a_copied_loop() {
+    const OTHER: i32 = 72; // from x1 to a register without an effect
+    for (what, access, behind) in [("store", sw(5, 25, 0), 0), ("load", lw(12, 25, 0), 3)] {
+        let program = [
+            // One of 16 addresses in a table of 400 is that of REQUEST.
+            auipc(26, 0x2000),
+            addi(27, 26, 0),
+            addi(28, 1, OTHER),
+            andi(13, 5, 15),
+            add(29, 28, 0),
+            bne(13, 0, 8),
+            add(29, 4, 0),
+            sd(29, 27, 0),
+            addi(27, 27, 8),
+            addi(5, 5, -1),
+            bne(5, 0, -28),
+            addi(5, 0, 400),
+            ld(25, 26, 0),
+            access,
+            add(10, 10, 12),
+            andi(13, 5, 1),
+            bne(13, 0, 8),
+            addi(11, 11, 1),
+            addi(26, 26, 8),
+            addi(5, 5, -1),
+            bne(5, 0, -32),
+            ECALL,
+        ];
+        let native = run_devices(Isa::rv64gc(), &program, &[MRET], true);
+        let direct = run_devices(Isa::rv64gc(), &program, &[MRET], false);
+        assert_eq!(direct.requests.len(), 25, "{what}");
+        assert_eq!(native.requests.len(), 25, "{what}");
+        for (taken, made) in native.requests.iter().zip(&direct.requests) {
+            let range = *made..=made + behind;
+            assert!(range.contains(taken), "{what}: {taken}, not {range:?}");
+        }
+        assert_eq!(native.device_writes, direct.device_writes, "{what}");
+        assert!(
+            native.cpu.checkpoint_state() == direct.cpu.checkpoint_state(),
+            "{what}"
+        );
+        let steps = (native.steps, direct.steps);
+        let is_native = steps.0 * 4 < steps.1;
+        assert!(is_native || verify_enabled(), "{what}: {steps:?}");
+    }
+}
+
 /// One pass over `body` for every value of x5. The first passes run in short
 /// slices, the others in one. Returns the hart, the traffic of the device, the
 /// instructions that the interpreter fetched and those that the runtime executed

@@ -9,23 +9,29 @@ use super::masm::{Alu, Cc, Gpr, LEAST_NORMALS, Label, Masm, Shift};
 use super::values::{float_offset, state_offset, vector_offset};
 use super::vector::decoded;
 use super::{Engine, State, analysis, frame};
+use crate::abi::recent_pages::RecentPages;
 use crate::abi::riscv::address_space::RV_CONTEXT_KINDS;
 use crate::abi::riscv::registers::RiscVGuestRegs as Regs;
 use crate::abi::riscv::{
-    RV_CALLOUT_CHAIN, RV_CALLOUT_NEXT, RV_CHAIN_INDEX_SHIFT, RV_CHAIN_MASK, RvChainEntry,
-    RvFastTlbEntry,
+    RV_CALLOUT_CHAIN, RV_CALLOUT_NEXT, RV_CHAIN_INDEX_SHIFT, RV_CHAIN_MASK, RV_FAST_TLB_SIZE,
+    RvChainEntry, RvFastTlbEntry, RvFastTlbTable,
 };
 use crate::ir::ops::OpKind;
-use crate::ir::types::VReg;
+use crate::ir::types::{BlockId, VReg};
 use crate::lower::LowerError;
 use crate::lower::cross::riscv::region::RiscVCallout;
 
-/// Number of entries of a fast TLB, selected by address bits 21:12.
-const TLB_ENTRIES: usize = 1024;
 /// Table used while the runtime has disarmed the fast TLB. No tag matches.
-static EMPTY_TLB: [RvFastTlbEntry; TLB_ENTRIES] = [RvFastTlbEntry::INVALID; TLB_ENTRIES];
+static EMPTY_TLB: RvFastTlbTable = RvFastTlbTable {
+    recent: RecentPages::EMPTY,
+    table: [RvFastTlbEntry::INVALID; RV_FAST_TLB_SIZE],
+};
 /// Exit request word used without a request pointer.
 static NO_REQUEST: AtomicU32 = AtomicU32::new(0);
+/// Instructions after which a region with exact bounds looks at the exit request. The
+/// one comparison at the start of each block then serves for the budget as well as for
+/// requests. A region has fewer instructions than that.
+pub(in crate::lower::cross::riscv) const SLICE: i32 = 1 << 14;
 
 /// Exits with equal keys share their code after the PC is in `T0`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -129,7 +135,7 @@ impl<'a, M: Masm> Engine<'a, M> {
         } else {
             Regs::READ_TLB_PTR_OFFSET
         };
-        self.load_pointer(dst, offset, EMPTY_TLB.as_ptr() as u64);
+        self.load_pointer(dst, offset, EMPTY_TLB.address());
     }
 
     /// Set up everything blocks rely on: pinned registers, retirement counter
@@ -138,7 +144,10 @@ impl<'a, M: Masm> Engine<'a, M> {
     pub(super) fn enter_region(&mut self, entry: usize) -> Result<(), LowerError> {
         let pc = self.func.blocks[entry].guest_pc;
         self.state.pc = pc;
-        self.load_retirement(0);
+        self.load_retired_count();
+        if self.exact_budget {
+            self.begin_slice();
+        }
 
         if self.regions.has_vector {
             let resume = self.cold(move |e| e.resume_vector(entry));
@@ -239,44 +248,70 @@ impl<'a, M: Masm> Engine<'a, M> {
         }
     }
 
-    /// Set the retirement register from the state, with `count` instructions
-    /// already taken.
-    fn load_retirement(&mut self, count: u64) {
+    /// Load the retired count from the state into the retirement register.
+    fn load_retired_count(&mut self) {
         let retire = self.retire_pin();
         self.m
             .load(retire, M::STATE, Regs::RETIRED_COUNT_OFFSET, 8, false);
-        if count != 0 {
-            self.m.add_keep_flags(retire, retire, count as i32);
-        }
-        if self.exact_budget {
-            self.set_remaining(retire);
-        }
     }
 
-    /// Set the retirement register to what the budget in the state leaves
-    /// after the retired count in `retired`. Changes `T2`.
-    fn set_remaining(&mut self, retired: Gpr) {
+    /// Begin a slice after the retired count in the retirement register. Changes
+    /// `T1` and `T2`.
+    fn begin_slice(&mut self) {
+        let retire = self.retire_pin();
+        self.m.add_keep_flags(M::T1, retire, SLICE);
+        self.end_slice_at(M::T1);
+    }
+
+    /// End the slice at the retired count in `end`, or earlier if the budget in the
+    /// state ends there. Takes the retired count in the retirement register, which
+    /// then has the number of instructions that are left. Changes `T2`.
+    fn end_slice_at(&mut self, end: Gpr) {
         let retire = self.retire_pin();
         self.m
             .load(M::T2, M::STATE, Regs::RETIREMENT_BUDGET_OFFSET, 8, false);
-        self.m.cmp(true, M::T2, retired);
-        self.m.select(Cc::Ult, M::T2, retired, M::T2);
+        self.m.cmp(true, M::T2, end);
+        self.m.select(Cc::Ult, M::T2, M::T2, end);
+        self.m.cmp(true, M::T2, retire);
+        self.m.select(Cc::Ult, M::T2, retire, M::T2);
         self.m.store(M::T2, M::FRAME, frame::BUDGET, 8);
-        self.m.alu(Alu::Sub, true, retire, M::T2, retired);
+        self.m.alu(Alu::Sub, true, retire, M::T2, retire);
     }
 
-    /// Take over a budget that a callback changed. A callback of a store can
-    /// lower it to end native execution at the next block. A store to compiled
-    /// code does not rely on that: its callback fails and the interpreter
-    /// repeats the instruction. Changes `T1` and `T2`.
+    /// Take over a budget that a callback changed. A callback of a load or a store
+    /// can lower it to end native execution at the next block. A store to compiled
+    /// code does not rely on that: its callback fails and the interpreter repeats
+    /// the instruction. The slice does not get longer, because only its end looks
+    /// at requests. Changes `T1` and `T2`.
     pub(super) fn refresh_budget(&mut self) {
         if !self.exact_budget {
             return;
         }
         let retire = self.retire_pin();
         self.m.load(M::T1, M::FRAME, frame::BUDGET, 8, false);
-        self.m.alu(Alu::Sub, true, M::T1, M::T1, retire);
-        self.set_remaining(M::T1);
+        self.m.alu(Alu::Sub, true, retire, M::T1, retire);
+        self.end_slice_at(M::T1);
+    }
+
+    /// The end of a slice: begin the next one unless the runtime asks the hart to
+    /// leave native code, and jump to the address in `T0`.
+    pub(super) fn emit_next_slice(&mut self) {
+        self.state = State::default();
+        self.m.bind(self.next_slice);
+        let retire = self.retire_pin();
+        let none = self.m.new_label();
+        let requested = self.m.new_label();
+        self.m
+            .load(M::T1, M::STATE, Regs::EXIT_REQUEST_PTR_OFFSET, 8, false);
+        self.m.cmp_imm(true, M::T1, 0);
+        self.m.jump_if(Cc::Eq, none);
+        self.m.jump_if_word(M::T1, requested);
+        self.m.bind(none);
+        self.m.load(M::T1, M::FRAME, frame::BUDGET, 8, false);
+        self.m.alu(Alu::Sub, true, retire, M::T1, retire);
+        self.begin_slice();
+        self.m.bind(requested);
+        self.m.jump_register(M::T0);
     }
 
     /// Store the exact retired count. Changes `T1`.
@@ -364,21 +399,60 @@ impl<'a, M: Masm> Engine<'a, M> {
         }
     }
 
-    /// Start a block only when all of its instructions fit in the budget.
-    pub(super) fn emit_budget_check(&mut self, pc: u64, count: u64) -> Result<(), LowerError> {
-        let Ok(count) = u32::try_from(count) else {
-            return super::unsupported("block instruction count");
-        };
+    /// Take the instructions of a block out of the slice, which covers them.
+    pub(super) fn count_covered_block(&mut self, count: u64) -> Result<(), LowerError> {
+        let instructions = Self::instructions_of_block(count)?;
         let retire = self.retire_pin();
-        self.state.counted = u64::from(count);
-        let exhausted = self.cold(move |e| e.emit_exit(pc, Regs::EXIT_BUDGET));
-        self.m.sub_compare(retire, retire, count);
-        self.m.jump_if(Cc::Ult, exhausted);
+        self.state.counted = count;
+        self.m.add_keep_flags(retire, retire, -instructions);
         Ok(())
     }
 
-    /// Go to `stop` when the runtime asks the hart to leave native code.
-    pub(super) fn emit_request_test(&mut self, stop: Label) {
+    fn instructions_of_block(count: u64) -> Result<i32, LowerError> {
+        match i32::try_from(count) {
+            Ok(count) if count <= SLICE => Ok(count),
+            _ => super::unsupported("block instruction count"),
+        }
+    }
+
+    /// Start a block only when all of its instructions fit in the budget, and in the
+    /// slice or in another one.
+    pub(super) fn emit_budget_check(&mut self, pc: u64, count: u64) -> Result<(), LowerError> {
+        let count = Self::instructions_of_block(count)?;
+        let retire = self.retire_pin();
+        self.state.counted = count as u64;
+        let enough = self.m.new_label();
+        let exhausted = self.cold(move |e| {
+            let again = e.m.new_label();
+            e.m.add_keep_flags(retire, retire, count);
+            e.m.label_address(M::T0, again);
+            e.next_slice_used = true;
+            e.m.jump(e.next_slice);
+            e.m.bind(again);
+            e.m.sub_compare(retire, retire, count as u32);
+            e.m.jump_if(Cc::Uge, enough);
+            e.emit_exit(pc, Regs::EXIT_BUDGET)
+        });
+        self.m.sub_compare(retire, retire, count as u32);
+        self.m.jump_if(Cc::Ult, exhausted);
+        self.m.bind(enough);
+        Ok(())
+    }
+
+    /// Guest address at which the edge from block `from` to `to` polls the runtime.
+    /// With exact bounds, every block has its budget check instead, and a slice is
+    /// short enough for requests.
+    pub(super) fn polled_edge(&self, from: BlockId, to: BlockId) -> Option<u64> {
+        if self.exact_budget {
+            return None;
+        }
+        self.options.backedges.get(&(from, to)).copied()
+    }
+
+    /// Leave a loop at `pc` when the runtime asks for it or when a budget is
+    /// exhausted.
+    pub(super) fn emit_backedge_check(&mut self, pc: u64) -> Result<(), LowerError> {
+        let stop = self.cold(move |e| e.emit_exit(pc, Regs::EXIT_BUDGET));
         match self.regions.int_pins[KICK] {
             Some(request) => self.m.jump_if_word(request, stop),
             None => {
@@ -390,17 +464,6 @@ impl<'a, M: Masm> Engine<'a, M> {
                 self.m.jump_if_word(M::T0, stop);
                 self.m.bind(none);
             }
-        }
-    }
-
-    /// Leave a loop at `pc` when the runtime asks for it or, without exact
-    /// bounds, when a budget is exhausted.
-    pub(super) fn emit_backedge_check(&mut self, pc: u64) -> Result<(), LowerError> {
-        let stop = self.cold(move |e| e.emit_exit(pc, Regs::EXIT_BUDGET));
-        self.emit_request_test(stop);
-        if self.exact_budget {
-            // The target block checks its own retirement.
-            return Ok(());
         }
         let retired = self.retire_pin();
         self.m
@@ -528,7 +591,16 @@ impl<'a, M: Masm> Engine<'a, M> {
         self.m.jump_if(Cc::Ne, other);
 
         self.state.counted = 0;
-        self.load_retirement(count);
+        self.load_retired_count();
+        if count != 0 {
+            let retire = self.retire_pin();
+            self.m.add_keep_flags(retire, retire, count as i32);
+        }
+        if self.exact_budget {
+            // As in `refresh_budget`, the slice goes on.
+            self.m.load(M::T1, M::FRAME, frame::BUDGET, 8, false);
+            self.end_slice_at(M::T1);
+        }
         self.load_constants();
         Ok(())
     }

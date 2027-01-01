@@ -4,9 +4,9 @@
 //! frame: address, size and value. The store-exclusive compares the memory with
 //! the recorded value and replaces it in one locked instruction, so a changed
 //! value fails it. Architecturally a store of the same value by another observer
-//! would fail it too. A CPU with peers passes the monitor on to the runtime where
-//! that makes a difference, see `armed_monitor.rs`. Whether a store of the same CPU
-//! clears the monitor is IMPLEMENTATION DEFINED.
+//! would fail it too. A CPU with peers uses a version of the location where that
+//! makes a difference, see `armed_monitor` and `open_granule`. Whether a store of
+//! the same CPU clears the monitor is IMPLEMENTATION DEFINED.
 //!
 //! Every other exclusive access uses the monitor of the runtime. Only one of the
 //! two monitors is ever armed: arming the one in the frame clears the other, and
@@ -21,6 +21,7 @@
 //! for the monitor in the frame, and a callback of its own.
 
 use crate::abi::aarch64::Aarch64GuestRegs;
+use crate::abi::aarch64::exclusive_monitor::A64FrameMonitor;
 use crate::ir::ops::OpKind;
 use crate::ir::types::{Address, DispSize, MemoryOrder, OpWidth, VReg};
 use crate::lower::LowerError;
@@ -30,20 +31,18 @@ use crate::lower::x86_64::X86Cond;
 use super::access::{Outcome, Receiver};
 use super::asm::Mem;
 use super::encoded_access::{Transfer, decode};
+use super::open_granule::ExclusiveStore;
 use super::stubs::Stub;
 use super::{ACC, ADDR, Aarch64X86_64Lowerer, B0, HI, RHS, STATE};
 
-/// Bytes of the monitor in the frame.
+/// Bytes of the monitor in the frame, which begins with an [`A64FrameMonitor`].
 const MONITOR_BYTES: usize = 64;
-/// Size of the access that armed it, or zero.
-const SIZE: i32 = 0;
-const ADDRESS: i32 = 8;
-/// The recorded value. Only a pair of doublewords uses its upper half.
-const VALUE: i32 = 16;
+const SIZE: i32 = A64FrameMonitor::SIZE_OFFSET;
+const ADDRESS: i32 = A64FrameMonitor::ADDRESS_OFFSET;
+const VALUE: i32 = A64FrameMonitor::VALUE_OFFSET;
+const HOST: i32 = A64FrameMonitor::HOST_OFFSET;
 /// Nonzero once the monitor of the runtime has been cleared.
-const RUNTIME_CLEARED: i32 = 32;
-/// The pair of doublewords that a callback has loaded.
-const LOADED: i32 = 40;
+const RUNTIME_CLEARED: i32 = size_of::<A64FrameMonitor>() as i32;
 /// Size of a pair of doublewords.
 const PAIR_SIZE: i64 = 16;
 
@@ -62,7 +61,7 @@ fn or_zero(register: Option<VReg>) -> VReg {
     register.unwrap_or(VReg::Imm(0))
 }
 
-fn access_width(size: i64) -> OpWidth {
+pub(super) fn access_width(size: i64) -> OpWidth {
     match size {
         1 => OpWidth::W8,
         2 => OpWidth::W16,
@@ -83,6 +82,27 @@ pub(super) fn uses_monitor(kind: &OpKind) -> bool {
     }
 }
 
+/// Whether `kind` is a store-exclusive.
+pub(super) fn is_exclusive_store(kind: &OpKind) -> bool {
+    match kind {
+        OpKind::StoreExclusive { .. } => true,
+        OpKind::ArmHostAccess(access) => uses_monitor(kind) && access.stores(),
+        _ => false,
+    }
+}
+
+/// The number of bytes that `kind` loads if it is a load-exclusive.
+pub(super) fn exclusive_load_size(kind: &OpKind) -> Option<u32> {
+    match kind {
+        OpKind::LoadExclusive { width, .. } => Some(width.bytes()),
+        OpKind::ArmHostAccess(access) if !access.stores() => match decode(access.host) {
+            Some(Transfer::ExclusivePair { size, .. }) => Some(2 * u32::from(size)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 impl Aarch64X86_64Lowerer {
     /// Reserve the monitor in the frame.
     pub(super) fn reserve_monitor(&mut self) {
@@ -90,7 +110,7 @@ impl Aarch64X86_64Lowerer {
     }
 
     /// Compare the register `value` with the word of the frame at `slot`.
-    fn compare_with_frame(&mut self, value: PhysReg, slot: i32) {
+    pub(super) fn compare_with_frame(&mut self, value: PhysReg, slot: i32) {
         self.asm().emit_alu_mem_disp(
             0x38, // CMP
             value,
@@ -127,7 +147,7 @@ impl Aarch64X86_64Lowerer {
     /// The register with the up to 8 bytes that an exclusive access stores: the
     /// home of a guest register with undefined bits above them, or `RHS`. May
     /// change `HI`.
-    fn read_exclusive(&mut self, value: ExclusiveValue) -> Result<PhysReg, LowerError> {
+    pub(super) fn read_exclusive(&mut self, value: ExclusiveValue) -> Result<PhysReg, LowerError> {
         let registers = match value {
             ExclusiveValue::Single(register) => return self.read_gpr(register, RHS),
             ExclusiveValue::Words(registers) => registers.map(or_zero),
@@ -199,9 +219,14 @@ impl Aarch64X86_64Lowerer {
     /// Disarm the monitor in the frame. The runtime may have armed its own.
     pub(super) fn emit_reset_monitor(&mut self) {
         if let Some(monitor) = self.monitor {
-            self.set_frame_word(monitor + SIZE, 0);
+            self.disarm_frame_monitor(monitor);
+            self.set_frame_word(monitor + HOST, 0);
             self.set_frame_word(monitor + RUNTIME_CLEARED, 0);
         }
+    }
+
+    pub(super) fn disarm_frame_monitor(&mut self, monitor: i32) {
+        self.set_frame_word(monitor + SIZE, 0);
     }
 
     /// Pass an armed monitor on to the runtime. Everything a callback may destroy
@@ -222,30 +247,17 @@ impl Aarch64X86_64Lowerer {
             let mut e = self.asm();
             // The return address leaves RSP misaligned.
             e.emit_sub_ri(PhysReg::Rsp, 8, OpWidth::W64);
-            e.emit_mov_rm(ADDR, PhysReg::Rbp, monitor + ADDRESS, OpWidth::W64);
-        }
-        self.compare_frame_word(monitor + SIZE, PAIR_SIZE);
-        let pair = self.emit_jcc_placeholder(X86Cond::E);
-        {
-            let mut e = self.asm();
-            e.emit_mov_rm(HI, PhysReg::Rbp, monitor + SIZE, OpWidth::W64);
-            e.emit_mov_rm(
-                ACC,
-                STATE,
-                Aarch64GuestRegs::LOAD_EXCL_FN_OFFSET,
-                OpWidth::W64,
-            );
+            e.emit_lea(ADDR, PhysReg::Rbp, monitor);
+            let callback = Aarch64GuestRegs::PASS_ON_MONITOR_FN_OFFSET;
+            e.emit_mov_rm(ACC, STATE, callback, OpWidth::W64);
             e.emit_test_rr(ACC, ACC, OpWidth::W64);
         }
-        let absent = self.emit_jcc_placeholder(X86Cond::E);
-        // The runtime reads the memory again. If the value has changed, or if the
-        // access is refused, no monitor may stay armed.
-        self.emit_ctx_helper_call(ACC, true);
-        self.asm().emit_test_rr(HI, HI, OpWidth::W64);
-        let refused = self.emit_jcc_placeholder(X86Cond::E);
-        self.compare_with_frame(ACC, monitor + VALUE);
-        let armed = self.emit_jcc_placeholder(X86Cond::E);
-        self.patch_rel32_to_current(refused)?;
+        let missing = self.emit_jcc_placeholder(X86Cond::E);
+        // pass_on_monitor_fn(ctx, monitor) -> armed. If it is not, no monitor may stay
+        // armed.
+        self.emit_ctx_helper_call(ACC, false);
+        self.asm().emit_test_rr(ACC, ACC, OpWidth::W64);
+        let armed = self.emit_jcc_placeholder(X86Cond::Ne);
         let refusal = self.code.position();
         self.emit_clear_runtime_monitor()?;
         self.asm().emit_alu_mi_disp(
@@ -258,42 +270,44 @@ impl Aarch64X86_64Lowerer {
         );
         let cleared = self.emit_jmp_placeholder();
 
-        self.patch_rel32_to_current(pair)?;
-        {
-            let mut e = self.asm();
-            e.emit_lea(HI, PhysReg::Rbp, monitor + LOADED);
-            e.emit_mov_rm(
-                ACC,
-                STATE,
-                Aarch64GuestRegs::EXCLUSIVE_PAIR_FN_OFFSET,
-                OpWidth::W64,
-            );
-            e.emit_test_rr(ACC, ACC, OpWidth::W64);
-        }
-        let missing = self.emit_jcc_placeholder(X86Cond::E);
-        self.patch_rel32(missing, refusal)?;
-        self.emit_mov_imm(RHS, 0, OpWidth::W64);
-        self.emit_ctx_helper_call(ACC, true);
-        self.asm().emit_test_rr(HI, HI, OpWidth::W64);
-        let refused = self.emit_jcc_placeholder(X86Cond::E);
-        self.patch_rel32(refused, refusal)?;
-        for half in [0, 8] {
-            self.asm()
-                .emit_mov_rm(ACC, PhysReg::Rbp, monitor + LOADED + half, OpWidth::W64);
-            self.compare_with_frame(ACC, monitor + VALUE + half);
-            let changed = self.emit_jcc_placeholder(X86Cond::Ne);
-            self.patch_rel32(changed, refusal)?;
-        }
-        let pair_armed = self.emit_jmp_placeholder();
-
-        self.patch_rel32_to_current(absent)?;
-        self.emit_arm_state_monitor(HI);
-        self.patch_all_to_current(&[armed, cleared, pair_armed])?;
+        self.patch_rel32_to_current(missing)?;
+        self.emit_repeated_load(monitor, refusal)?;
+        self.patch_all_to_current(&[armed, cleared])?;
         self.asm().emit_add_ri(PhysReg::Rsp, 8, OpWidth::W64);
         self.patch_rel32_to_current(idle)?;
         self.emit_reset_monitor();
         self.asm().emit_ret();
         Ok(())
+    }
+
+    /// Arm the monitor of a runtime without `pass_on_monitor_fn` by another load, or
+    /// go to `refusal` if that does not return the value in the frame.
+    fn emit_repeated_load(&mut self, monitor: i32, refusal: usize) -> Result<(), LowerError> {
+        // Such a runtime has no pairs of doublewords.
+        self.compare_frame_word(monitor + SIZE, PAIR_SIZE);
+        let pair = self.emit_jcc_placeholder(X86Cond::E);
+        {
+            let mut e = self.asm();
+            e.emit_mov_rm(ADDR, PhysReg::Rbp, monitor + ADDRESS, OpWidth::W64);
+            e.emit_mov_rm(HI, PhysReg::Rbp, monitor + SIZE, OpWidth::W64);
+            let callback = Aarch64GuestRegs::LOAD_EXCL_FN_OFFSET;
+            e.emit_mov_rm(ACC, STATE, callback, OpWidth::W64);
+            e.emit_test_rr(ACC, ACC, OpWidth::W64);
+        }
+        let present = self.emit_jcc_placeholder(X86Cond::Ne);
+        self.emit_arm_state_monitor(HI);
+        let recorded = self.emit_jmp_placeholder();
+
+        self.patch_rel32_to_current(present)?;
+        self.emit_ctx_helper_call(ACC, true);
+        self.asm().emit_test_rr(HI, HI, OpWidth::W64);
+        let refused = self.emit_jcc_placeholder(X86Cond::E);
+        self.compare_with_frame(ACC, monitor + VALUE);
+        let changed = self.emit_jcc_placeholder(X86Cond::Ne);
+        for jump in [pair, refused, changed] {
+            self.patch_rel32(jump, refusal)?;
+        }
+        self.patch_rel32_to_current(recorded)
     }
 
     /// Call `clear_excl_fn(ctx)` if the runtime provides it, and disarm the
@@ -373,7 +387,14 @@ impl Aarch64X86_64Lowerer {
             return self.emit_runtime_load_exclusive(guest_pc, value, address, size);
         };
         let is_pair = size == PAIR_SIZE;
-        let misses = self.emit_aligned_tlb_lookup(guest_pc, address, size, false, B0)?;
+        let misses = if self.needs_open_granule((self.block, self.operation)) {
+            self.emit_open_load(address, size, monitor)
+        } else {
+            if !self.open_loads.is_empty() {
+                self.set_frame_word(monitor + HOST, 0);
+            }
+            self.emit_aligned_tlb_lookup(guest_pc, address, size, false, B0)?
+        };
         // The store-exclusive compares both halves, so their loads need not be
         // atomic together.
         self.emit_host_load(ACC, Mem::at(B0, 0), size.min(8), false);
@@ -507,17 +528,30 @@ impl Aarch64X86_64Lowerer {
         order: MemoryOrder,
     ) -> Result<(), LowerError> {
         let address = self.guest_address(addr, guest_pc)?;
+        let store = ExclusiveStore {
+            guest_pc,
+            status,
+            value,
+            address,
+            size,
+            order,
+        };
         let Some(monitor) = self.frame_monitor(size) else {
             // A load of another size may have armed the one in the frame.
             if let Some(monitor) = self.monitor {
-                self.set_frame_word(monitor + SIZE, 0);
+                self.disarm_frame_monitor(monitor);
             }
-            return self.emit_runtime_store_exclusive(guest_pc, status, value, address, size);
+            return self.emit_runtime_store_exclusive(store);
         };
         self.compare_frame_word(monitor + SIZE, size);
         let other_size = self.emit_jcc_placeholder(X86Cond::Ne);
         self.compare_with_frame(address, monitor + ADDRESS);
         let other_address = self.emit_jcc_placeholder(X86Cond::Ne);
+        let mut has_version = Vec::new();
+        if size != PAIR_SIZE && !self.open_loads.is_empty() {
+            self.compare_frame_word(monitor + HOST, 0);
+            has_version.push(self.emit_jcc_placeholder(X86Cond::Ne));
+        }
         let misses = self.emit_aligned_tlb_lookup(guest_pc, address, size, true, ADDR)?;
         if let ExclusiveValue::Doublewords(registers) = value {
             self.emit_load_new_pair(registers.map(or_zero))?;
@@ -532,12 +566,13 @@ impl Aarch64X86_64Lowerer {
             e.emit_cmpxchg_mr_disp(ADDR, 0, DispSize::Auto, source, width);
         }
         self.emit_exclusive_status(monitor, status)?;
+        self.emit_cold_path(has_version, move |s| s.emit_open_store(store, monitor));
 
         // The monitor of the runtime may be armed instead. If neither matches, the
         // runtime still checks the access, because a fault has priority.
         self.emit_cold_path(vec![other_size, other_address], move |s| {
-            s.set_frame_word(monitor + SIZE, 0);
-            s.emit_runtime_store_exclusive(guest_pc, status, value, address, size)
+            s.disarm_frame_monitor(monitor);
+            s.emit_runtime_store_exclusive(store)
         });
         self.emit_cold_path(misses, move |s| {
             if let ExclusiveValue::Doublewords(registers) = value {
@@ -569,11 +604,11 @@ impl Aarch64X86_64Lowerer {
             e.emit_setcc(X86Cond::Ne, ACC);
             e.emit_movzx(ACC, ACC, OpWidth::W8, OpWidth::W32);
         }
-        self.set_frame_word(monitor + SIZE, 0);
+        self.disarm_frame_monitor(monitor);
         self.write_status(status)
     }
 
-    fn write_status(&mut self, status: Option<VReg>) -> Result<(), LowerError> {
+    pub(super) fn write_status(&mut self, status: Option<VReg>) -> Result<(), LowerError> {
         match status {
             Some(status) => self.store_reg_to(status, ACC, OpWidth::W32),
             None => Ok(()),
@@ -581,14 +616,18 @@ impl Aarch64X86_64Lowerer {
     }
 
     /// Store if the monitor of the runtime permits it.
-    fn emit_runtime_store_exclusive(
+    pub(super) fn emit_runtime_store_exclusive(
         &mut self,
-        guest_pc: u64,
-        status: Option<VReg>,
-        value: ExclusiveValue,
-        address: PhysReg,
-        size: i64,
+        store: ExclusiveStore,
     ) -> Result<(), LowerError> {
+        let ExclusiveStore {
+            guest_pc,
+            status,
+            value,
+            address,
+            size,
+            order: _,
+        } = store;
         if let ExclusiveValue::Doublewords(registers) = value {
             let block = self.call_block();
             for (register, slot) in registers.into_iter().zip([block, block + 8]) {
@@ -609,7 +648,12 @@ impl Aarch64X86_64Lowerer {
         let source = self.read_exclusive(value)?;
         self.emit_copy(HI, source, OpWidth::W64);
         self.emit_copy(ADDR, address, OpWidth::W64);
-        self.emit_mov_imm(RHS, size, OpWidth::W64);
+        let open_granule = if self.open_loads.is_empty() {
+            0
+        } else {
+            A64FrameMonitor::OPEN_GRANULE as i64
+        };
+        self.emit_mov_imm(RHS, size | open_granule, OpWidth::W64);
         self.emit_checked_call(
             guest_pc,
             Aarch64GuestRegs::STORE_EXCL_FN_OFFSET,

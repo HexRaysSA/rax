@@ -315,6 +315,12 @@ fn stack_flags_helper_rejections_are_noncommitting_and_nonobservable() {
     assert_eq!(unsafe { rax_jit_stack_flags(&mut state, 0, 8, 0, 0x2) }, 0);
     assert_eq!(state, noncanonical);
 
+    // The word ends with the address space, where this guest has no memory.
+    state.gpr[4] = 0;
+    let wrapped = state;
+    assert_eq!(unsafe { rax_jit_stack_flags(&mut state, 0, 8, 0, 0x2) }, 0);
+    assert_eq!(state, wrapped);
+
     state = baseline;
     state.gpr[4] = 0x8001;
     state.cr0 |= CR0_AM;

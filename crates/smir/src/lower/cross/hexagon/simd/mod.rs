@@ -469,7 +469,7 @@ impl Kernel {
     }
 
     pub(super) fn emit(&self, code: &mut CodeBuffer, hosts: Hosts) -> Option<()> {
-        host::emit(code, &self.assign(&host::REGISTERS)?, self.size, hosts);
-        Some(())
+        let instructions = self.assign(&host::REGISTERS)?;
+        host::emit(code, &instructions, (self.machine, self.size), hosts)
     }
 }

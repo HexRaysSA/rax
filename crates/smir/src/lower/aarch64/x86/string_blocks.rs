@@ -26,7 +26,7 @@ use super::asm::{Label, Logic, Shift, ZR};
 use super::string::StringOperands;
 use super::{RegionEmitter, ResolvedTsoStrategy, S0, S1, S2};
 
-const PAGE_OFFSET_BITS: u32 = 12;
+pub(super) const PAGE_OFFSET_BITS: u32 = 12;
 
 /// Bytes of one step of the copy loop.
 const STEP: u64 = 64;
@@ -116,13 +116,8 @@ impl RegionEmitter<'_> {
         let address = operands.destination_address(self.options.mode32);
         let destination = self.emit_address(&address, block.destination);
         let destination = (destination, true, block.destination);
-        self.emit_block_size(
-            operands,
-            block,
-            source.map(|(linear, ..)| linear),
-            destination.0,
-            labels.element,
-        );
+        let linear = [source.map(|(linear, ..)| linear), Some(destination.0)];
+        self.emit_block_size(operands, bytes, linear, labels.element);
         for (linear, write, host) in source.into_iter().chain([destination]) {
             self.emit_entry(linear, write, S2);
             self.emit_page_test(linear, 1, refused);
@@ -135,19 +130,7 @@ impl RegionEmitter<'_> {
         self.emit_ordered_block(operands.step, block);
 
         self.asm.bind(moved);
-        // The distance of the next elements has the sign of the step.
-        self.asm.sbfx(true, S0, operands.step, 63, 1);
-        self.asm.eor(true, S1, bytes, S0);
-        self.asm.sub(true, S1, S1, S0);
-        let indices = [
-            block.source.map(|_| operands.source),
-            Some(operands.destination),
-        ];
-        for index in indices.into_iter().flatten() {
-            self.emit_register_sum(index, S1, false, operands.address_bits);
-        }
-        self.asm.lsr_imm(true, S1, bytes, size);
-        self.emit_register_sum(count, S1, true, operands.address_bits);
+        self.emit_block_advance(operands, bytes);
         let left = self.string_count(operands);
         self.asm.cbnz(operands.address_bits == 64, left, page);
         self.asm.b(labels.done);
@@ -171,6 +154,21 @@ impl RegionEmitter<'_> {
         Ok(())
     }
 
+    /// Advance the index registers and the count behind the `bytes` of a block.
+    pub(super) fn emit_block_advance(&mut self, operands: &StringOperands, bytes: u8) {
+        // The distance of the next elements has the sign of the step.
+        self.asm.sbfx(true, S0, operands.step, 63, 1);
+        self.asm.eor(true, S1, bytes, S0);
+        self.asm.sub(true, S1, S1, S0);
+        let source = operands.reads_source().then_some(operands.source);
+        let destination = operands.uses_destination().then_some(operands.destination);
+        for index in [source, destination].into_iter().flatten() {
+            self.emit_register_sum(index, S1, false, operands.address_bits);
+        }
+        self.asm.lsr_imm(true, S1, bytes, operands.size);
+        self.emit_register_sum(operands.count, S1, true, operands.address_bits);
+    }
+
     /// Add `value` to an index register or a count, or subtract it, with the
     /// width of the addresses. Writes `S0` and keeps `value`.
     fn emit_register_sum(&mut self, register: u8, value: u8, subtract: bool, bits: u32) {
@@ -183,20 +181,23 @@ impl RegionEmitter<'_> {
         }
     }
 
-    /// Put the size of the next block into `block.bytes`, or branch to `element`
-    /// if the next element crosses the end of a page or the last offset of a
-    /// segment. The operands begin at the linear addresses `source` and
+    /// Put the size of the next block into the register `bytes`, or branch to
+    /// `element` if the next element crosses the end of a page or the last offset of
+    /// a segment. The operands begin at the linear addresses `source` and
     /// `destination`. Keeps the flags, which are those of the guest.
-    fn emit_block_size(
+    ///
+    /// Moves and stores have refused a count that is negative as a signed number. The
+    /// other strings get the size of 2^63 elements less for it, which is zero for
+    /// that count.
+    pub(super) fn emit_block_size(
         &mut self,
         operands: &StringOperands,
-        block: Block,
-        source: Option<u8>,
-        destination: u8,
+        bytes: u8,
+        [source, destination]: [Option<u8>; 2],
         element: Label,
     ) {
         let asm = &mut self.asm;
-        let size = block.size;
+        let size = operands.size;
         // Without a segment base, an index wraps at the end of a page. The linear
         // addresses of 32-bit code wrap like a 32-bit index.
         let wraps_in_page = match operands.address_bits {
@@ -210,11 +211,11 @@ impl RegionEmitter<'_> {
         // first one of the first element, or downwards those in front of its last
         // one.
         let limits = [
-            Some(page(destination)),
+            destination.map(page),
             source.map(page),
             operands
                 .destination_segment
-                .filter(|_| !wraps_in_page)
+                .filter(|_| !wraps_in_page && destination.is_some())
                 .map(|_| segment(operands.destination)),
             operands
                 .source_segment
@@ -236,7 +237,7 @@ impl RegionEmitter<'_> {
             asm.logic(true, Logic::Eor, true, limit, last, step, Shift::Asr, 63);
             asm.ubfx(true, limit, limit, 0, bits);
             if index != 0 {
-                asm.minimum(S0, S1, block.bytes);
+                asm.minimum(S0, S1, bytes);
             }
         }
         let encoded = asm.try_addsub_imm(true, false, false, S0, S0, 1);
@@ -246,9 +247,9 @@ impl RegionEmitter<'_> {
             asm.cbz(true, S0, element);
         }
         let count = match operands.address_bits {
-            64 => operands.count,
+            64 if operands.writes_memory() => operands.count,
             bits => {
-                asm.ubfx(true, S1, operands.count, 0, bits);
+                asm.ubfx(true, S1, operands.count, 0, bits.min(63));
                 S1
             }
         };
@@ -256,9 +257,9 @@ impl RegionEmitter<'_> {
         // of the next instructions do not wait for the limits.
         let ends_first = asm.label();
         asm.sub(true, S2, S0, count);
-        asm.lsl_imm(true, block.bytes, count, size);
+        asm.lsl_imm(true, bytes, count, size);
         asm.tbz_near(S2, 63, ends_first);
-        asm.lsl_imm(true, block.bytes, S0, size);
+        asm.lsl_imm(true, bytes, S0, size);
         asm.bind(ends_first);
     }
 
@@ -521,7 +522,7 @@ impl RegionEmitter<'_> {
 impl super::asm::Asm {
     /// Set `rd` to the smaller one of `rd` and `rn`, which are positive as signed
     /// numbers, without changing the flags.
-    fn minimum(&mut self, rd: u8, rn: u8, rest: u8) {
+    pub(super) fn minimum(&mut self, rd: u8, rn: u8, rest: u8) {
         self.sub(true, rest, rn, rd);
         self.logic(true, Logic::And, false, rest, rest, rest, Shift::Asr, 63);
         self.add(true, rd, rd, rest);
@@ -529,7 +530,7 @@ impl super::asm::Asm {
 
     /// Fill the 128 bits of a vector register with copies of the low
     /// `8 << size` bits of `rn`.
-    fn dup(&mut self, rd: u8, rn: u8, size: u32) {
+    pub(super) fn dup(&mut self, rd: u8, rn: u8, size: u32) {
         let element = 1 << size;
         self.word(0x4e00_0c00 | (element << 16) | (u32::from(rn) << 5) | u32::from(rd));
     }

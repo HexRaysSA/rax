@@ -8,7 +8,7 @@ use super::super::op::{
 };
 use super::asm::{Arith, Cond, RAX, RCX, RDX, Reg, Rm, ShiftOp};
 use super::sse::Packed;
-use super::{Class, Emitter, GE_MASK, SATURATED, guest};
+use super::{Class, Emitter, GE_MASK, SATURATED};
 
 /// XMM registers of the packed operations.
 const FIRST: Reg = 0;
@@ -72,13 +72,13 @@ impl Emitter {
             Op::CountLeadingZeros { rd, rm } => {
                 // BSR leaves the bit index, or sets ZF for zero.
                 self.asm.mov_imm(Rm::Reg(RCX), 63);
-                self.asm.bit_scan_reverse(RAX, guest(rm));
+                self.asm.bit_scan_reverse(RAX, self.guest(rm));
                 self.asm.cmov(Cond::Equal, RAX, Rm::Reg(RCX));
                 self.asm.arith_imm(Arith::Xor, LOW, 31);
-                self.asm.store(guest(rd), RAX);
+                self.asm.store(self.guest(rd), RAX);
             }
             Op::ReverseBits { rd, rm } => {
-                self.asm.mov(RAX, guest(rm));
+                self.asm.mov(RAX, self.guest(rm));
                 self.asm.bswap(RAX);
                 for (mask, shift) in [(0x0f0f_0f0f, 4), (0x3333_3333, 2), (0x5555_5555, 1)] {
                     self.asm.mov(RCX, LOW);
@@ -88,24 +88,25 @@ impl Emitter {
                     self.asm.shift_imm(ShiftOp::Shl, Rm::Reg(RCX), shift);
                     self.asm.arith(Arith::Or, RAX, Rm::Reg(RCX));
                 }
-                self.asm.store(guest(rd), RAX);
+                self.asm.store(self.guest(rd), RAX);
             }
             Op::ReverseBytes { rd, rm } => {
-                self.asm.mov(RAX, guest(rm));
-                self.asm.bswap(RAX);
-                self.asm.store(guest(rd), RAX);
+                let result = self.result_register(rd, &[]);
+                self.asm.mov(result, self.guest(rm));
+                self.asm.bswap(result);
+                self.asm.store(self.guest(rd), result);
             }
             Op::ReverseBytes16 { rd, rm } => {
-                self.asm.mov(RAX, guest(rm));
+                self.asm.mov(RAX, self.guest(rm));
                 self.asm.bswap(RAX);
                 self.asm.shift_imm(ShiftOp::Rol, LOW, 16);
-                self.asm.store(guest(rd), RAX);
+                self.asm.store(self.guest(rd), RAX);
             }
             Op::ReverseBytesSignedHalf { rd, rm } => {
-                self.asm.mov(RAX, guest(rm));
+                self.asm.mov(RAX, self.guest(rm));
                 self.asm.shift_imm_16(ShiftOp::Rol, LOW, 8);
                 self.asm.sign_extend_16(RAX, LOW);
-                self.asm.store(guest(rd), RAX);
+                self.asm.store(self.guest(rd), RAX);
             }
             Op::BitfieldExtract {
                 rd,
@@ -114,23 +115,38 @@ impl Emitter {
                 width,
                 signed,
             } => {
-                self.asm.mov(RAX, guest(rn));
-                self.asm.shift_imm(ShiftOp::Shl, LOW, 32 - lsb - width);
-                let right = if signed { ShiftOp::Sar } else { ShiftOp::Shr };
-                self.asm.shift_imm(right, LOW, 32 - width);
-                self.asm.store(guest(rd), RAX);
+                let result = self.result_register(rd, &[]);
+                let source = self.guest(rn);
+                match (lsb, width, signed) {
+                    (0, 8, false) => self.asm.zero_extend_8(result, source),
+                    (0, 8, true) => self.asm.sign_extend_8(result, source),
+                    (0, 16, false) => self.asm.zero_extend_16(result, source),
+                    (0, 16, true) => self.asm.sign_extend_16(result, source),
+                    _ => {
+                        self.asm.mov(result, source);
+                        let field = Rm::Reg(result);
+                        let above = 32 - lsb - width;
+                        if above != 0 {
+                            self.asm.shift_imm(ShiftOp::Shl, field, above);
+                        }
+                        let right = if signed { ShiftOp::Sar } else { ShiftOp::Shr };
+                        self.asm.shift_imm(right, field, 32 - width);
+                    }
+                }
+                self.asm.store(self.guest(rd), result);
             }
             Op::BitfieldInsert { rd, rn, lsb, width } => {
+                const FIELD: Rm = Rm::Reg(RCX);
                 let mask = (((1u64 << width) - 1) << lsb) as u32;
-                self.asm.mov(RAX, guest(rd));
-                self.asm.arith_imm(Arith::And, LOW, !mask);
                 if let Some(rn) = rn {
-                    self.asm.mov(RCX, guest(rn));
-                    self.asm.shift_imm(ShiftOp::Shl, Rm::Reg(RCX), lsb);
-                    self.asm.arith_imm(Arith::And, Rm::Reg(RCX), mask);
-                    self.asm.arith(Arith::Or, RAX, Rm::Reg(RCX));
+                    self.asm.mov(RCX, self.guest(rn));
+                    self.asm.shift_imm(ShiftOp::Shl, FIELD, lsb);
+                    self.asm.arith_imm(Arith::And, FIELD, mask);
                 }
-                self.asm.store(guest(rd), RAX);
+                self.asm.arith_imm(Arith::And, self.guest(rd), !mask);
+                if rn.is_some() {
+                    self.asm.arith_store(Arith::Or, self.guest(rd), RCX);
+                }
             }
             Op::Extend {
                 rd,
@@ -154,10 +170,10 @@ impl Emitter {
                 };
                 self.shifted(rm, kind, shift);
                 self.asm.arith_imm(Arith::And, LOW, shifted_half);
-                self.asm.mov(RCX, guest(rn));
+                self.asm.mov(RCX, self.guest(rn));
                 self.asm.arith_imm(Arith::And, Rm::Reg(RCX), plain_half);
                 self.asm.arith(Arith::Or, RAX, Rm::Reg(RCX));
-                self.asm.store(guest(rd), RAX);
+                self.asm.store(self.guest(rd), RAX);
             }
             Op::Saturate {
                 rd,
@@ -177,23 +193,23 @@ impl Emitter {
             } => self.saturate_halves(rd, rn, bits, signed),
             Op::SaturatingAddSub { rd, rn, rm, kind } => self.saturating_sum(rd, rn, rm, kind),
             Op::SumAbsoluteDifferences { rd, rn, rm, ra } => {
-                self.asm.movd_to_xmm(FIRST, guest(rn));
-                self.asm.movd_to_xmm(SECOND, guest(rm));
+                self.asm.movd_to_xmm(FIRST, self.guest(rn));
+                self.asm.movd_to_xmm(SECOND, self.guest(rm));
                 self.asm
                     .packed(Packed::SumAbsoluteDifferences, FIRST, SECOND);
                 self.asm.movd_from_xmm(LOW, FIRST);
                 if let Some(ra) = ra {
-                    self.asm.arith(Arith::Add, RAX, guest(ra));
+                    self.asm.arith(Arith::Add, RAX, self.guest(ra));
                 }
-                self.asm.store(guest(rd), RAX);
+                self.asm.store(self.guest(rd), RAX);
             }
             Op::SelectBytes { rd, rn, rm } => {
-                self.asm.mov(RAX, guest(rn));
-                self.asm.mov(RCX, guest(rm));
+                self.asm.mov(RAX, self.guest(rn));
+                self.asm.mov(RCX, self.guest(rm));
                 self.asm.arith(Arith::Xor, RAX, Rm::Reg(RCX));
                 self.asm.arith(Arith::And, RAX, GE_MASK);
                 self.asm.arith(Arith::Xor, RAX, Rm::Reg(RCX));
-                self.asm.store(guest(rd), RAX);
+                self.asm.store(self.guest(rd), RAX);
             }
             Op::Parallel {
                 rd,
@@ -210,7 +226,7 @@ impl Emitter {
     /// Loads `rm` shifted by a constant into EAX. An amount of 32 is valid
     /// for ASR.
     fn shifted(&mut self, rm: u8, kind: ShiftKind, amount: u8) {
-        self.asm.mov(RAX, guest(rm));
+        self.asm.mov(RAX, self.guest(rm));
         match (kind, amount) {
             (_, 0) => {}
             (ShiftKind::Lsl, _) => self.asm.shift_imm(ShiftOp::Shl, LOW, amount),
@@ -229,34 +245,62 @@ impl Emitter {
         kind: ExtendKind,
         signed: bool,
     ) {
+        if kind != ExtendKind::TwoBytes {
+            return self.extend_low_part(rd, rn, rm, rotate, kind, signed);
+        }
         self.shifted(rm, ShiftKind::Ror, rotate);
-        match (kind, signed) {
-            (ExtendKind::Byte, false) => self.asm.zero_extend_8(RAX, LOW),
-            (ExtendKind::Byte, true) => self.asm.sign_extend_8(RAX, LOW),
-            (ExtendKind::Half, false) => self.asm.zero_extend_16(RAX, LOW),
-            (ExtendKind::Half, true) => self.asm.sign_extend_16(RAX, LOW),
-            (ExtendKind::TwoBytes, false) => self.asm.arith_imm(Arith::And, LOW, 0x00ff_00ff),
-            (ExtendKind::TwoBytes, true) => {
-                self.asm.sign_extend_8(RCX, LOW);
-                self.asm.zero_extend_16(RCX, Rm::Reg(RCX));
-                self.asm.shift_imm(ShiftOp::Shl, LOW, 8);
-                self.asm.shift_imm(ShiftOp::Sar, LOW, 8);
-                self.asm.arith_imm(Arith::And, LOW, 0xffff_0000);
-                self.asm.arith(Arith::Or, RAX, Rm::Reg(RCX));
-            }
+        if signed {
+            self.asm.sign_extend_8(RCX, LOW);
+            self.asm.zero_extend_16(RCX, Rm::Reg(RCX));
+            self.asm.shift_imm(ShiftOp::Shl, LOW, 8);
+            self.asm.shift_imm(ShiftOp::Sar, LOW, 8);
+            self.asm.arith_imm(Arith::And, LOW, 0xffff_0000);
+            self.asm.arith(Arith::Or, RAX, Rm::Reg(RCX));
+        } else {
+            self.asm.arith_imm(Arith::And, LOW, 0x00ff_00ff);
         }
         if let Some(rn) = rn {
-            if kind == ExtendKind::TwoBytes {
-                // The halves are added without a carry between them.
-                self.asm.movd_to_xmm(FIRST, LOW);
-                self.asm.movd_to_xmm(SECOND, guest(rn));
-                self.asm.packed(Packed::AddWords, FIRST, SECOND);
-                self.asm.movd_from_xmm(LOW, FIRST);
-            } else {
-                self.asm.arith(Arith::Add, RAX, guest(rn));
-            }
+            // The halves are added without a carry between them.
+            self.asm.movd_to_xmm(FIRST, LOW);
+            self.asm.movd_to_xmm(SECOND, self.guest(rn));
+            self.asm.packed(Packed::AddWords, FIRST, SECOND);
+            self.asm.movd_from_xmm(LOW, FIRST);
         }
-        self.asm.store(guest(rd), RAX);
+        self.asm.store(self.guest(rd), RAX);
+    }
+
+    /// Extends the low byte or halfword of `rm`, rotated right by `rotate`
+    /// bits, and adds it to `rn` if there is one.
+    fn extend_low_part(
+        &mut self,
+        rd: u8,
+        rn: Option<u8>,
+        rm: u8,
+        rotate: u8,
+        kind: ExtendKind,
+        signed: bool,
+    ) {
+        let result = self.result_register(rd, rn.as_slice());
+        let source = if rotate == 0 {
+            self.guest(rm)
+        } else {
+            self.shifted(rm, ShiftKind::Ror, rotate);
+            LOW
+        };
+        match (kind, signed) {
+            (ExtendKind::Byte, false) => self.asm.zero_extend_8(result, source),
+            (ExtendKind::Byte, true) => self.asm.sign_extend_8(result, source),
+            (_, false) => self.asm.zero_extend_16(result, source),
+            (_, true) => self.asm.sign_extend_16(result, source),
+        }
+        match rn {
+            Some(rn) if rn == rd => {
+                return self.asm.arith_store(Arith::Add, self.guest(rd), result);
+            }
+            Some(rn) => self.asm.arith(Arith::Add, result, self.guest(rn)),
+            None => {}
+        }
+        self.asm.store(self.guest(rd), result);
     }
 
     /// Stores the signed value in EAX saturated to `bits` bits and sets Q
@@ -275,7 +319,7 @@ impl Emitter {
         }
         self.asm.arith(Arith::Cmp, RDX, LOW);
         self.set_saturated_if(Cond::NotEqual);
-        self.asm.store(guest(rd), RAX);
+        self.asm.store(self.guest(rd), RAX);
     }
 
     fn saturate_halves(&mut self, rd: u8, rn: u8, bits: u8, signed: bool) {
@@ -285,7 +329,7 @@ impl Emitter {
             (0, (1i32 << bits) - 1)
         };
         let both = |value: i32| (value as u32 & 0xffff) * 0x1_0001;
-        self.asm.movd_to_xmm(FIRST, guest(rn));
+        self.asm.movd_to_xmm(FIRST, self.guest(rn));
         for (limit, op) in [
             (high, Packed::MinSignedWords),
             (low, Packed::MaxSignedWords),
@@ -294,28 +338,28 @@ impl Emitter {
             self.asm.packed(op, FIRST, SECOND);
         }
         self.asm.movd_from_xmm(LOW, FIRST);
-        self.asm.arith(Arith::Cmp, RAX, guest(rn));
+        self.asm.arith(Arith::Cmp, RAX, self.guest(rn));
         self.set_saturated_if(Cond::NotEqual);
-        self.asm.store(guest(rd), RAX);
+        self.asm.store(self.guest(rd), RAX);
     }
 
     /// QADD, QSUB, QDADD and QDSUB: `rm` plus or minus `rn` or its double.
     fn saturating_sum(&mut self, rd: u8, rn: u8, rm: u8, kind: SaturatingKind) {
         let doubles = matches!(kind, SaturatingKind::DoubleAdd | SaturatingKind::DoubleSub);
         let subtracts = matches!(kind, SaturatingKind::Sub | SaturatingKind::DoubleSub);
-        self.asm.mov(RAX, guest(rn));
+        self.asm.mov(RAX, self.guest(rn));
         if doubles {
             self.asm.mov(RDX, LOW);
             self.asm.arith(Arith::Add, RAX, LOW);
             self.replace_overflow();
         }
         self.asm.mov(RCX, LOW);
-        self.asm.mov(RAX, guest(rm));
+        self.asm.mov(RAX, self.guest(rm));
         self.asm.mov(RDX, LOW);
         let op = if subtracts { Arith::Sub } else { Arith::Add };
         self.asm.arith(op, RAX, Rm::Reg(RCX));
         self.replace_overflow();
-        self.asm.store(guest(rd), RAX);
+        self.asm.store(self.guest(rd), RAX);
     }
 
     /// If the preceding operation overflowed, sets Q and replaces the result
@@ -336,10 +380,10 @@ impl Emitter {
         } else {
             &HALVES
         };
-        self.asm.movd_to_xmm(FIRST, guest(rn));
+        self.asm.movd_to_xmm(FIRST, self.guest(rn));
         match shape {
             ParallelShape::AddSubExchange | ParallelShape::SubAddExchange => {
-                self.asm.mov(RAX, guest(rm));
+                self.asm.mov(RAX, self.guest(rm));
                 self.asm.shift_imm(ShiftOp::Ror, LOW, 16);
                 self.asm.movd_to_xmm(SECOND, LOW);
                 // One operation gives the bottom halfword and the other the
@@ -353,12 +397,12 @@ impl Emitter {
                 self.asm.blend_words(SELECT, BOTTOM_SELECT, 1);
             }
             _ => {
-                self.asm.movd_to_xmm(SECOND, guest(rm));
+                self.asm.movd_to_xmm(SECOND, self.guest(rm));
                 let subtracts = matches!(shape, ParallelShape::Sub16 | ParallelShape::Sub8);
                 self.packed(mode, subtracts, lanes);
             }
         }
-        self.asm.movd_from_xmm(guest(rd), RESULT);
+        self.asm.movd_from_xmm(self.guest(rd), RESULT);
         if matches!(mode, ParallelMode::Signed | ParallelMode::Unsigned) {
             self.asm.movd_from_xmm(GE_MASK, SELECT);
         }

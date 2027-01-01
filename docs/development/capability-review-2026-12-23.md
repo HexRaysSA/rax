@@ -133,7 +133,7 @@ not reproduced.
 | `make run-microkernel` and `examples/run_microkernel.rs` load the image at 1 MiB, but it is linked at 16 MiB. The PGO training step has the same problem and hides it. | `examples/run_microkernel.rs`, `tools/build/pgo-build.sh` | Source |
 | `make clean` leaves the microkernel images, and `make test-microkernel` then boots the old ones. | `Makefile`, `guests/microkernel/run-all.sh` | Source |
 | `make linux` sets no architecture, so an Arm host builds an Arm kernel that `run.sh` starts as x86-64. | `Makefile` | Source |
-| The `CI success` job does not depend on `macos-library` and `test-smp-debugger`, so their failures do not block it. | `.github/workflows/ci.yml` | Source |
+| The `CI success` job does not depend on `test-smp-debugger`, so its failures do not block it. | `.github/workflows/ci.yml` | Source |
 | 23 oracle scripts under `tools/vm` look for dependencies in `target/debug/deps`, which Cargo 1.100 does not create. | `tools/vm/` | Source |
 | The Intel HVF probes hash only `src/`, although the engine moved to `crates/`. A change of the engine does not change their digest. | `tools/backend/hvf/intel_mmio_prepared.py` | Source |
 | The AVX-512 cases of `differential` fail on a host without AVX-512 instead of skipping. | `tests/suites/differential/x86_64/` | Run |

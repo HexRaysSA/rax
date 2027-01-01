@@ -171,8 +171,8 @@ required = [
 dev = ["rax-smir"]
 
 [rax-smir-x86_64]
-required = ["rax-model-x86_64", "rax-smir", "rax-smir-interpreter"]
-dev = ["rax-core", "rax-model-ebpf", "rax-smir"]
+required = ["rax-core", "rax-model-x86_64", "rax-smir", "rax-smir-interpreter"]
+dev = ["rax-model-ebpf", "rax-smir"]
 
 [rax-oracle]
 required = [

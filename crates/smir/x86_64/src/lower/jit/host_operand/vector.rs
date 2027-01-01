@@ -344,15 +344,29 @@ impl X86_64Lowerer {
         X86Emitter::new(&mut self.code).emit_mov_rr(PhysReg::Rsi, address, width);
         let misaligned = self.emit_operand_alignment_test(access.alignment);
 
-        // The slot holds no guest state.
-        let mut emitter = X86Emitter::new(&mut self.code);
-        emitter.emit_mov_rm(address, PhysReg::Rbp, X86_STATE_PTR_AT_RBP, width);
-        emitter.emit_lea(address, address, X86_GUEST_VECTOR_SCRATCH_OFFSET);
+        // The slot holds no guest state. A load reads its operand there or, behind the
+        // lookup of two pages, at the address in RSI.
+        let slot = X86_GUEST_VECTOR_SCRATCH_OFFSET;
         if !access.is_load {
+            let mut emitter = X86Emitter::new(&mut self.code);
+            emitter.emit_mov_rm(address, PhysReg::Rbp, X86_STATE_PTR_AT_RBP, width);
+            emitter.emit_lea(address, address, slot);
             self.emit_vector_work(access, registers)?;
         }
+        let in_two_pages = self.emit_operand_in_two_pages(access.is_load, access.size);
         let refused = self.emit_operand_transfer(access.is_load, access.size);
+        if access.is_load {
+            let mut emitter = X86Emitter::new(&mut self.code);
+            emitter.emit_mov_rm(PhysReg::Rsi, PhysReg::Rbp, X86_STATE_PTR_AT_RBP, width);
+            emitter.emit_lea(PhysReg::Rsi, PhysReg::Rsi, slot);
+        }
+        if let Some(jump) = in_two_pages {
+            self.patch_short_jump(jump);
+        }
         let mut emitter = X86Emitter::new(&mut self.code);
+        if access.is_load {
+            emitter.emit_mov_rr(address, PhysReg::Rsi, width);
+        }
         emitter.emit_lea(PhysReg::Rsp, PhysReg::Rsp, 8);
         for register in FRAME.into_iter().rev() {
             emitter.emit_pop(register);

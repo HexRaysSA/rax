@@ -8,8 +8,10 @@ use rax_smir::abi::aarch64::x86_guest::{
     set_regs_rflags,
 };
 use rax_smir::abi::aarch64::{A64_FAST_TLB_SIZE, A64FastTlbEntry, Aarch64GuestRegs};
+use rax_smir::abi::recent_pages::{RecentPages, RecentPagesTable};
 use rax_smir::ir::context::X86X87State;
 use rax_smir::lower::aarch64::host_has_afp;
+use rax_smir::runtime::page_changes::CHANGES_PER_REPORT;
 use rax_smir_interpreter::runtime::X86_ESTIMATE_TABLE;
 
 use super::super::JitRegion;
@@ -21,14 +23,17 @@ use crate::flags;
 
 /// Fast TLB of a CPU whose data accesses must all reach the runtime. Native
 /// code only reads it.
-pub(super) static CLOSED_TLB: [A64FastTlbEntry; A64_FAST_TLB_SIZE] = {
-    let mut entries = [A64FastTlbEntry::INVALID; A64_FAST_TLB_SIZE];
+pub(super) static CLOSED_TLB: RecentPagesTable<[A64FastTlbEntry; A64_FAST_TLB_SIZE]> = {
+    let mut table = [A64FastTlbEntry::INVALID; A64_FAST_TLB_SIZE];
     let mut index = 0;
     while index < A64_FAST_TLB_SIZE {
-        entries[index] = A64FastTlbEntry::empty(index);
+        table[index] = A64FastTlbEntry::empty(index);
         index += 1;
     }
-    entries
+    RecentPagesTable {
+        recent: RecentPages::EMPTY,
+        table,
+    }
 };
 
 /// Buffers that a vCPU reuses for all of its native regions.
@@ -67,6 +72,7 @@ impl NativeContext {
                 load_fn: memory::rax_x86_a64_load as usize as u64,
                 store_fn: memory::rax_x86_a64_store as usize as u64,
                 insn_fallback_fn: callout::rax_x86_a64_callout as usize as u64,
+                page_changes_left: CHANGES_PER_REPORT,
                 ..Default::default()
             },
             ext,
@@ -310,10 +316,10 @@ impl X86_64Vcpu {
         let writable = readable && !rax_memory::reservations::write_watches_active();
         for [read, write] in &mut tables {
             if !readable {
-                *read = CLOSED_TLB.as_ptr() as u64;
+                *read = CLOSED_TLB.address();
             }
             if !writable {
-                *write = CLOSED_TLB.as_ptr() as u64;
+                *write = CLOSED_TLB.address();
             }
         }
         context.ext.tlbs_by_ac = tables;

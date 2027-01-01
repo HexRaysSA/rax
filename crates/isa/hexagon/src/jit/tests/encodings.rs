@@ -432,7 +432,7 @@ fn pairs_of_instructions_equal_the_interpreter() {
 
 /// Almost every random mask selects only some bytes of an element.
 #[test]
-fn vector_encodings_equal_the_interpreter() {
+pub(super) fn vector_encodings_equal_the_interpreter() {
     let callouts = sweep(&samples::hvx(), 32, 0xd1b5_4a32_d192_ed03);
     assert_eq!(callouts, BTreeSet::new());
 }
@@ -588,7 +588,7 @@ fn narrow_lanes_at_the_limits_of_their_ranges_equal_the_interpreter() {
 }
 
 #[test]
-fn vector_numbers_at_the_limits_of_their_formats_equal_the_interpreter() {
+pub(super) fn vector_numbers_at_the_limits_of_their_formats_equal_the_interpreter() {
     const FORMATS: [&str; 3] = ["hf", "sf", "qf"];
     let mut samples = samples::hvx();
     samples.retain(|sample| FORMATS.iter().any(|format| sample.name().contains(format)));

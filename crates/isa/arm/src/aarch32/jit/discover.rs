@@ -26,9 +26,9 @@ const REGION_BLOCKS: usize = 48;
 /// Instructions after which no further block is added.
 const REGION_LIMIT: usize = 192;
 /// Upper bound of the service sites of a region. It has at most two for each
-/// instruction. There are fewer than 230 instructions: the last block can exceed
-/// the limit.
-pub(super) const SITE_CAPACITY: usize = 512;
+/// instruction, and four for each in the first block of a loop. There are fewer than
+/// 230 instructions: the last block can exceed the limit.
+pub(super) const SITE_CAPACITY: usize = 1024;
 
 /// The bytes a region was compiled from, within one page.
 #[derive(Clone, Debug)]

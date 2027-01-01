@@ -2722,7 +2722,7 @@ fn runtime_layout_matches_codegen_offsets() {
     assert_eq!(RiscVGuestRegs::CODE_EPOCH_OFFSET, 190 * 8);
     // The expected distances of the loads follow.
     assert_eq!(RiscVGuestRegs::FENCE_FN_OFFSET, 224 * 8);
-    assert_eq!(std::mem::size_of::<RiscVGuestRegs>(), 225 * 8);
+    assert_eq!(std::mem::size_of::<RiscVGuestRegs>(), 227 * 8);
     assert_eq!(std::mem::size_of::<RiscVAtomicCasResult>(), 2 * 8);
     assert_eq!(std::mem::size_of::<RiscVAtomicResult>(), 2 * 8);
     assert_eq!(std::mem::size_of::<RiscVLoadResult>(), 2 * 8);

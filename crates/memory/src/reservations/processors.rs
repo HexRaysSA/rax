@@ -153,7 +153,9 @@ fn revoke_pointers_of(processors: &[Arc<SlotEntry>]) {
 }
 
 /// Pages that contain granules of a reservation.
-fn reserved_pages(reservation: &PhysicalReservation) -> impl Iterator<Item = usize> + '_ {
+pub(super) fn reserved_pages(
+    reservation: &PhysicalReservation,
+) -> impl Iterator<Item = usize> + '_ {
     reservation.granules[..usize::from(reservation.count)]
         .iter()
         .map(|granule| granule & !(PAGE_SIZE - 1))
@@ -314,7 +316,8 @@ impl MemoryDomain {
                 continue;
             }
             // Reservations are made under this lock.
-            let _state = Self::allocation_lock(allocation);
+            let mut state = Self::allocation_lock(allocation);
+            state.open.close(page, PAGE_SIZE);
             if !trackers.has_page_reservation(page) {
                 let _ = mode.compare_exchange(u8::MAX, DIRECT, Ordering::SeqCst, Ordering::Relaxed);
             }
@@ -380,18 +383,21 @@ impl Monitor {
     }
 
     /// Let processors store to the page at `host_page` directly again at once, if
-    /// no monitor has a reservation in it.
+    /// no monitor has a reservation in it. Granules that are open there are closed.
     pub fn readmit_direct_stores(&self, host_page: usize) {
         for allocation in self.domain.allocations_of(host_page) {
             let trackers = &allocation.trackers;
-            let Some(mode) = trackers.pages.mode(allocation.key, host_page) else {
-                continue;
-            };
-            if mode.load(Ordering::Relaxed) < REPORTED {
+            let mode = trackers.pages.mode(allocation.key, host_page);
+            let is_reported = mode.is_some_and(|mode| mode.load(Ordering::Relaxed) >= REPORTED);
+            if !is_reported && !trackers.has_page_reservation(host_page) {
                 continue;
             }
             // Reservations are made under this lock.
-            let _state = MemoryDomain::allocation_lock(allocation);
+            let mut state = MemoryDomain::allocation_lock(allocation);
+            state.open.close(host_page, PAGE_SIZE);
+            let Some(mode) = mode else {
+                continue;
+            };
             if !trackers.has_page_reservation(host_page) {
                 // A revocation in progress sets the mode when it is complete.
                 let readmit = |mode: u8| (mode >= REPORTED).then_some(DIRECT);

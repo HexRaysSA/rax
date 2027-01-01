@@ -579,6 +579,15 @@ impl RegionEmitter<'_> {
         Ok(temp)
     }
 
+    /// A temporary without a value, which the next few instructions can use without
+    /// any other change.
+    pub(super) fn idle_temp(&self) -> Option<u8> {
+        let used = self.insn.temps | self.state.windows.temps();
+        TEMPS
+            .into_iter()
+            .find(|&temp| used & (1 << temp) == 0 && !self.state.depends_on(temp))
+    }
+
     /// Whether an instruction with many operands still finds enough temporaries
     /// if one more of them holds a window.
     pub(super) fn has_spare_temps(&self) -> bool {

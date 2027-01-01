@@ -77,6 +77,9 @@ pub(super) struct NativeStats {
     /// Loads that expected another distance than they found, as far as the runtime
     /// has looked at them.
     mistakes: u64,
+    /// Accesses to another page than the last one of their base register, as far as
+    /// the runtime has looked at them.
+    page_changes: u64,
     native_time: Duration,
     callout_time: Duration,
     compile_time: Duration,
@@ -111,6 +114,7 @@ impl NativeStats {
             code_writes: HashMap::new(),
             dropped: 0,
             mistakes: 0,
+            page_changes: 0,
             native_time: Duration::ZERO,
             callout_time: Duration::ZERO,
             compile_time: Duration::ZERO,
@@ -164,6 +168,10 @@ impl NativeStats {
 
     pub(super) fn count_mistakes(&mut self, number: u64) {
         self.mistakes += number;
+    }
+
+    pub(super) fn count_page_changes(&mut self, number: u64) {
+        self.page_changes += number;
     }
 }
 
@@ -249,8 +257,8 @@ impl fmt::Display for NativeStats {
         )?;
         writeln!(
             f,
-            "jit-stats: {} loads expected a wrong distance",
-            self.mistakes
+            "jit-stats: {} accesses changed their page, {} loads expected a wrong distance",
+            self.page_changes, self.mistakes
         )?;
         let elapsed = self.started.elapsed();
         writeln!(

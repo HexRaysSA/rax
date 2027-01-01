@@ -622,13 +622,14 @@ impl FloatInstruction {
     }
 
     pub(super) fn is_inline(&self, host: &HostFeatures, controls: FloatControls) -> bool {
-        let halves = host.f16c && controls.has_ieee_halves();
+        let halves = host.converts_halves() && controls.has_ieee_halves();
+        let fuses = host.has_fused_operations();
         match self.operation {
             Operation::Fused { .. }
             | Operation::FusedScalar { .. }
-            | Operation::ComplexFused { .. } => host.fma,
-            Operation::ReciprocalStep { .. } => host.fma && !controls.has_alternate_handling(),
-            Operation::FusedBfloat { .. } => host.fma && controls.is_default(),
+            | Operation::ComplexFused { .. } => fuses,
+            Operation::ReciprocalStep { .. } => fuses && !controls.has_alternate_handling(),
+            Operation::FusedBfloat { .. } => fuses && controls.is_default(),
             Operation::FusedLong { .. } => halves,
             Operation::Widen { .. } | Operation::Narrow { .. } => self.shape.double || halves,
             _ => true,

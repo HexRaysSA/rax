@@ -39057,11 +39057,7 @@ fn avx512_kvm_avx512_compat_corpus() {
         10,
         "unexpected compatibility AVX-512 corpus size"
     );
-    if !is_x86_feature_detected!("avx512f") {
-        eprintln!("[skip] host lacks AVX-512F for compatibility comparison");
-        return;
-    }
-    let _ = run_compat_state_cases("AVX-512", &cases);
+    let _ = run_compat_state_cases("AVX-512", &profile::compat_supported(cases));
 }
 
 #[test]

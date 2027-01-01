@@ -7,6 +7,7 @@
 //! reads a register that its instruction does not name.
 
 use super::super::super::{X86_64Lowerer, X86Emitter};
+use super::super::Boundary;
 use super::super::compact::resident;
 use crate::X86_STATE_PTR_AT_RBP;
 use crate::regalloc::PhysReg;
@@ -15,7 +16,7 @@ use rax_smir::ir::types::{ArchReg, OpWidth, VReg};
 use rax_smir::ir::{SmirFunction, X86LiftMode};
 
 /// Three registers for a probe, and one for the state pointer.
-const MAX_BORROWED: usize = 4;
+pub(super) const MAX_BORROWED: usize = 4;
 
 /// The load and the store of the borrowed registers cost as much as the probes
 /// of fewer accesses save. An instruction with a register from the state counts
@@ -157,7 +158,7 @@ pub(super) fn names_vector(bytes: &[u8]) -> bool {
 
 /// Registers R8 to R15 that the encoding of a 64-bit instruction can name, one
 /// bit each.
-fn extended_registers(bytes: &[u8]) -> u8 {
+pub(super) fn extended_registers(bytes: &[u8]) -> u8 {
     named_registers(bytes).0
 }
 
@@ -317,8 +318,9 @@ impl X86_64Lowerer {
         if !self.host_operands.borrows {
             return;
         }
-        let is_frequent =
-            !self.local_calls.is_empty() || accesses + self.count_state_users(func) >= MIN_ACCESSES;
+        let is_frequent = self.host_operands.spared != 0
+            || !self.local_calls.is_empty()
+            || accesses + self.count_state_users(func) >= MIN_ACCESSES;
         if !is_frequent {
             return;
         }
@@ -362,23 +364,42 @@ impl X86_64Lowerer {
     }
 
     /// Load the registers that the region holds itself at an entry, or return
-    /// them at an exit. No flag changes.
-    pub(in super::super::super) fn emit_region_registers(&mut self, leaves: bool) {
-        self.emit_vector_frame(leaves);
+    /// them where it ends. No flag changes.
+    pub(in super::super::super) fn emit_region_registers(&mut self, boundary: Boundary) {
+        let leaves = boundary != Boundary::Entry;
+        self.emit_vector_frame(boundary);
         self.emit_mmx_frame(leaves);
         let rbp = PhysReg::Rbp;
-        let mut emitter = X86Emitter::new(&mut self.code);
         let BorrowedRegisters { registers, slots } = &self.host_operands.borrowed;
-        for (&register, &slot) in registers.iter().zip(slots) {
-            if leaves {
-                emitter.emit_mov_rm(register, rbp, slot, OpWidth::W64);
-            } else {
-                emitter.emit_mov_mr(rbp, slot, register, OpWidth::W64);
+        let homes: Vec<(PhysReg, i32)> = registers.iter().copied().zip(slots.clone()).collect();
+        let state = homes.get(MAX_BORROWED - 1).copied();
+        let has_spared = self.host_operands.spared != 0;
+        if let Some((state, slot)) = state
+            && leaves
+            && has_spared
+        {
+            // Not every exit has the state pointer in its register.
+            let mut emitter = X86Emitter::new(&mut self.code);
+            emitter.emit_mov_rm(state, rbp, X86_STATE_PTR_AT_RBP, OpWidth::W64);
+            self.emit_spared_registers(state, slot, leaves);
+        }
+        for &(register, slot) in &homes {
+            let is_spared = self.is_spared(register);
+            let mut emitter = X86Emitter::new(&mut self.code);
+            match (leaves, is_spared) {
+                (true, true) => {}
+                (true, false) => emitter.emit_mov_rm(register, rbp, slot, OpWidth::W64),
+                (false, true) if state.is_some_and(|(state, _)| state != register) => {}
+                (false, _) => emitter.emit_mov_mr(rbp, slot, register, OpWidth::W64),
             }
         }
-        if let Some(&state) = registers.get(MAX_BORROWED - 1) {
+        if let Some((state, slot)) = state {
             if !leaves {
+                let mut emitter = X86Emitter::new(&mut self.code);
                 emitter.emit_mov_rm(state, rbp, X86_STATE_PTR_AT_RBP, OpWidth::W64);
+            }
+            if !leaves && has_spared {
+                self.emit_spared_registers(state, slot, leaves);
             }
             self.emit_stack_home_transfer(state, leaves);
         }

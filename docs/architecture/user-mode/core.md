@@ -16,7 +16,10 @@ An `AddressSpace` holds:
   that have been touched;
 - a **frame arena**: one anonymous host mapping created with
   `MAP_NORESERVE`, exposed as guest-physical memory at address zero, so the
-  host commits memory only as the guest touches it.
+  host commits memory only as the guest touches it. The first page of
+  64 KiB of guest addresses gets a stretch of frames for all of them
+  (`crates/user/core/src/mm/arena/neighbours.rs`), so that one address
+  translation of native code can cover a table or a loop in several pages.
 
 A translation is a few atomic loads when the page is populated. On first
 touch the slow path consults the VMA map, allocates a zeroed frame, and

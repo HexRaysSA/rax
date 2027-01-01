@@ -188,6 +188,7 @@ impl Aarch64Lowerer {
             branch_sites: Vec::new(),
             shared: None,
             recent: None,
+            lookup: None,
         }))
     }
 }

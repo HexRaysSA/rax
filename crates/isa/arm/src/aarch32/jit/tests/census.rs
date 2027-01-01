@@ -343,6 +343,14 @@ const HELPERS: &[(&str, &str)] = &[
         "is an unusual operand",
     ),
 ];
+/// The forms that an AArch64 host needs FEAT_BF16 for.
+const BRAIN_FLOATS: &[(&str, &str)] = &[
+    ("VCVT.BF16.F32", "converts to Brain numbers"),
+    ("VCVTB.BF16.F32", "converts to Brain numbers"),
+    ("VCVTT.BF16.F32", "converts to Brain numbers"),
+    ("VDOT.BF16", "rounds sums of products to odd"),
+    ("VMMLA.BF16", "rounds sums of products to odd"),
+];
 /// Suffix of the LDM and STM forms that transfer User mode registers.
 const USER_REGISTERS: &str = " of User registers";
 
@@ -655,7 +663,7 @@ impl Census {
             return;
         };
         let op = &discovery.region.blocks[0].insns[0].op;
-        let compiled = region::compile(&discovery.region, &config, 0);
+        let compiled = region::compile(&discovery.region, &config, 0, &Default::default());
         let class = match compiled.classes[0] {
             region::Class::Native => Class::Native,
             region::Class::Helper => Class::Helper,
@@ -747,12 +755,11 @@ impl Census {
     }
 
     /// Checks that the interpreter runs only the forms in [`EXITS`] and
-    /// [`CALLOUTS`], and that only those in [`HELPERS`] always call a helper. A
-    /// host without an optional extension may call one for other forms, too, and
-    /// these CPUs call one for `more_helpers`. Any UNPREDICTABLE encoding may
-    /// call one.
+    /// [`CALLOUTS`], and that only those in [`HELPERS`] always call a helper. An
+    /// AArch64 host also calls one for the [`missing_operations`], and these CPUs
+    /// call one for `more_helpers`. Any UNPREDICTABLE encoding may call one.
     fn check(&self, more_helpers: &[(&str, &str)]) {
-        let has_extensions = host_has_every_extension();
+        let missing = missing_operations();
         let mut unexpected = Vec::new();
         let is_in = |name: &str, list: &[(&str, &str)]| {
             let form = name.split_once(' ').map_or("", |(_, form)| form);
@@ -771,7 +778,7 @@ impl Census {
         }
         for (name, (class, word)) in &self.forms {
             let is_in = |list: &[(&str, &str)]| is_in(name, list);
-            let calls_helper = is_in(HELPERS) || is_in(more_helpers);
+            let calls_helper = [HELPERS, more_helpers, missing].into_iter().any(is_in);
             let expected = if is_in(EXITS) {
                 Class::Exit
             } else if is_in(CALLOUTS) {
@@ -781,8 +788,7 @@ impl Census {
             } else {
                 Class::Native
             };
-            let is_missing = (*class, expected) == (Class::Helper, Class::Native);
-            if *class != expected && (has_extensions || !is_missing) {
+            if *class != expected {
                 unexpected.push(format!(
                     "{name} {word:#010x} is {class:?}, not {expected:?}"
                 ));
@@ -893,30 +899,14 @@ fn without_index_shift(name: &str, word: u32) -> u32 {
     if has_index { word & !0xfe0 } else { word }
 }
 
-/// Whether the host has all optional instructions that region code uses.
-fn host_has_every_extension() -> bool {
-    #[cfg(target_arch = "aarch64")]
-    {
-        use std::arch::is_aarch64_feature_detected as detected;
-        detected!("fp16")
-            && detected!("fhm")
-            && detected!("aes")
-            && detected!("pmull")
-            && detected!("sha2")
-            && detected!("rdm")
-            && detected!("dotprod")
-            && detected!("i8mm")
-            && detected!("fcma")
-            && detected!("bf16")
-    }
-    #[cfg(target_arch = "x86_64")]
-    {
-        use std::arch::is_x86_feature_detected as detected;
-        detected!("f16c")
-            && detected!("fma")
-            && detected!("avx2")
-            && detected!("aes")
-            && detected!("pclmulqdq")
+/// The forms that call a helper because the host lacks an instruction that native code
+/// does not replace. There are none on an x86-64 host with SSE4.2, which regions need.
+fn missing_operations() -> &'static [(&'static str, &'static str)] {
+    use rax_core::extensions::aarch64::{self as extensions, Extensions};
+    if cfg!(target_arch = "aarch64") && !extensions::host().contains(Extensions::BF16) {
+        BRAIN_FLOATS
+    } else {
+        &[]
     }
 }
 

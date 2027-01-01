@@ -81,12 +81,14 @@ impl Aarch64Lowerer {
 
 #[cfg(test)]
 mod tests {
+    use rax_core::extensions::aarch64 as extensions;
+
     use super::*;
     use crate::lower::SmirLowerer;
 
     #[test]
     fn ldapr_encodings_match_armv8_3_specification() {
-        let mut lowerer = Aarch64Lowerer::new();
+        let mut lowerer = extensions::with_all(Aarch64Lowerer::new);
         lowerer.emit_ldapr(0, 1, 0); // ldaprb w0, [x1] -> 0x38bfc020
         lowerer.emit_ldapr(0, 1, 1); // ldaprh w0, [x1] -> 0x78bfc020
         lowerer.emit_ldapr(0, 1, 2); // ldapr  w0, [x1] -> 0xb8bfc020

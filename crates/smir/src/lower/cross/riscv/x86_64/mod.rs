@@ -3,9 +3,9 @@
 mod host;
 
 use super::engine::{self, Inline};
-use super::lowerer::{RegionHost, RegionOptions, RiscVLowerer};
+use super::lowerer::{RegionCode, RegionHost, RegionOptions, RiscVLowerer};
 use crate::ir::SmirFunction;
-use crate::lower::{LowerError, LowerResult};
+use crate::lower::LowerError;
 
 use self::host::{Assembler, Features};
 
@@ -20,17 +20,16 @@ const MAX_TEMPORARIES: usize = 3;
 
 impl RegionHost for X86_64Host {
     const NAME: &'static str = "x86_64";
-    const REMEMBERS_CALLS: bool = false;
+    const REMEMBERS_CALLS: bool = true;
 
-    fn compile(
-        func: &SmirFunction,
-        options: &RegionOptions,
-    ) -> Result<(Vec<u8>, LowerResult), LowerError> {
+    fn compile(func: &SmirFunction, options: &RegionOptions) -> Result<RegionCode, LowerError> {
         let features = Features::detect();
         let inline = Inline {
             half: features.f16c,
+            half_lanes: features.half_lanes(),
             fma: features.modern,
-            integral: features.modern,
+            fma_lanes: features.vectors,
+            integral: features.vectors,
         };
         engine::compile(
             Assembler::new(features),

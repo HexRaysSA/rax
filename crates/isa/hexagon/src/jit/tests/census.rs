@@ -270,7 +270,7 @@ fn table_samples() -> Vec<Sample> {
 }
 
 #[test]
-fn every_encoding_has_a_place_in_regions() {
+pub(super) fn every_encoding_has_a_place_in_regions() {
     let samples = table_samples();
     let host = std::env::consts::ARCH;
     let mut loops = BTreeSet::new();

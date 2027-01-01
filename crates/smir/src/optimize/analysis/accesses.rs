@@ -39,13 +39,18 @@ impl AccessRun {
         self.range.1 - self.range.0
     }
 
-    /// Add `access` unless the run would then span more than `limit` bytes.
-    fn extend(&mut self, access: RunAccess, limit: i64) -> bool {
+    /// Add `access` unless the run would then span more than `limit` bytes. A run of
+    /// constant addresses stays in one page.
+    fn extend(&mut self, access: RunAccess, limit: i64, is_constant: bool) -> bool {
+        const PAGE: i64 = !0xFFF;
         let Some(end) = access.offset.checked_add(i64::from(access.bytes)) else {
             return false;
         };
         let range = (self.range.0.min(access.offset), self.range.1.max(end));
         if range.1.checked_sub(range.0).is_none_or(|span| span > limit) {
+            return false;
+        }
+        if is_constant && range.0 & PAGE != range.1.wrapping_sub(1) & PAGE {
             return false;
         }
         self.accesses.push(access);
@@ -54,8 +59,16 @@ impl AccessRun {
     }
 }
 
+/// Whether the access of an operation, if it is an ordinary one, has a register plus
+/// a constant as its address.
+pub(crate) fn has_displaced_base(kind: &OpKind) -> bool {
+    ordinary_access(kind).is_some_and(|(address, ..)| {
+        matches!(address, Address::Direct(_) | Address::BaseOffset { .. })
+    })
+}
+
 /// Address, size and direction of an ordinary access.
-pub(in crate::optimize) fn ordinary_access(kind: &OpKind) -> Option<(&Address, u32, bool)> {
+pub(crate) fn ordinary_access(kind: &OpKind) -> Option<(&Address, u32, bool)> {
     Some(match kind {
         OpKind::Load { addr, width, .. } => (addr, width.bytes(), false),
         OpKind::Store { addr, width, .. } => (addr, width.bytes(), true),
@@ -243,15 +256,20 @@ impl Values {
     }
 }
 
+/// Runs of one root that an access can join.
+const OPEN_RUNS: usize = 4;
+
 /// Accesses of operations that execute in this order, by their root value and in
 /// the order of their first operations. The operations are those of a block, or of
-/// several blocks. One run spans at most `limit` bytes. An operation for which
+/// several blocks. One run spans at most `limit` bytes. Code can alternate between
+/// distant parts of one object, so a root can have several runs, and an access joins
+/// the last one of the latest [`OPEN_RUNS`] that it fits. An operation for which
 /// `ends` holds ends every run and belongs to none; it has to hold for the ones
 /// that write registers without naming them. O(N) for `N` operations.
 ///
 /// An access at a position for which `joins` does not hold belongs to no run, but
-/// a load there still replaces its destination. Addresses that are no sum of a
-/// register and a constant have no run.
+/// a load there still replaces its destination. Addresses that are no sum of
+/// registers and a constant have no run.
 pub(crate) fn access_runs<'a>(
     kinds: impl IntoIterator<Item = &'a OpKind>,
     limit: i64,
@@ -259,8 +277,8 @@ pub(crate) fn access_runs<'a>(
     joins: impl Fn(usize) -> bool,
 ) -> Vec<AccessRun> {
     let mut values = Values::default();
-    // The last run of each root.
-    let mut open: FastHashMap<u32, usize> = FastHashMap::default();
+    // The runs of each root, the latest one at the end.
+    let mut open: FastHashMap<u32, Vec<usize>> = FastHashMap::default();
     let mut runs: Vec<AccessRun> = Vec::new();
     for (position, kind) in kinds.into_iter().enumerate() {
         if ends(kind) {
@@ -268,7 +286,7 @@ pub(crate) fn access_runs<'a>(
             values.known.clear();
         } else if joins(position)
             && let Some((address, bytes, writes)) = ordinary_access(kind)
-            && let Some((root, offset)) = values.address(address)
+            && let Some((root, offset)) = values.location(address)
         {
             let access = RunAccess {
                 position,
@@ -276,11 +294,12 @@ pub(crate) fn access_runs<'a>(
                 bytes,
                 writes,
             };
-            let joined = open
-                .get(&root)
-                .is_some_and(|&run| runs[run].extend(access, limit));
+            let is_constant = root == ABSOLUTE;
+            let known = open.entry(root).or_default();
+            let mut latest = known.iter().rev().take(OPEN_RUNS);
+            let joined = latest.any(|&run| runs[run].extend(access, limit, is_constant));
             if !joined && let Some(end) = offset.checked_add(i64::from(bytes)) {
-                open.insert(root, runs.len());
+                known.push(runs.len());
                 runs.push(AccessRun {
                     accesses: vec![access],
                     range: (offset, end),
@@ -402,6 +421,79 @@ mod tests {
             let found: Vec<_> = runs.map(|(positions, _)| positions).collect();
             assert_eq!(found, positions, "{width:?}");
         }
+    }
+
+    /// A load from the sum of a base, a scaled index and a constant.
+    fn indexed(base: Option<u8>, index: u8, scale: u8, disp: i32) -> OpKind {
+        OpKind::Load {
+            dst: x(9),
+            addr: Address::BaseIndexScale {
+                base: base.map(x),
+                index: x(index),
+                scale,
+                disp,
+                disp_size: DispSize::Auto,
+            },
+            width: MemWidth::B8,
+            sign: SignExtend::Zero,
+        }
+    }
+
+    #[test]
+    fn addresses_with_the_same_index_have_a_constant_distance() {
+        let program = vec![
+            indexed(Some(2), 3, 8, 0),
+            indexed(Some(2), 3, 8, 16),
+            // Another sum, and one without the base.
+            indexed(Some(2), 3, 4, 8),
+            indexed(None, 3, 8, 8),
+            add(3, 3, 2),
+            add(2, 2, -8),
+            indexed(Some(2), 3, 8, 0),
+            add(3, 4, 0),
+            indexed(Some(2), 3, 8, 0),
+        ];
+        let expected = [
+            (vec![0, 1, 6], (0, 24)),
+            (vec![2], (8, 16)),
+            (vec![3], (8, 16)),
+            (vec![8], (-8, 0)),
+        ];
+        assert_eq!(runs(program), expected);
+    }
+
+    #[test]
+    fn distant_parts_of_an_object_have_runs_of_their_own() {
+        let near_and_far = vec![
+            load(4, 2, 0),
+            load(4, 2, 1000),
+            load(4, 2, 8),
+            load(4, 2, 1008),
+            load(4, 2, 16),
+        ];
+        let expected = [(vec![0, 2, 4], (0, 24)), (vec![1, 3], (1000, 1016))];
+        assert_eq!(runs(near_and_far), expected);
+
+        // An access joins none of the runs in front of the latest ones.
+        let far = (0..=OPEN_RUNS as i64).map(|part| load(4, 2, 1000 * part));
+        let program: Vec<OpKind> = far.chain([load(4, 2, 1008), load(4, 2, 8)]).collect();
+        let found = runs(program);
+        assert_eq!(found[1].0, [1, OPEN_RUNS + 1]);
+        assert_eq!(found[0].0, [0]);
+        assert_eq!(found.len(), OPEN_RUNS + 2);
+    }
+
+    #[test]
+    fn constant_addresses_of_two_pages_have_two_runs() {
+        let constant = |address| OpKind::Load {
+            dst: x(9),
+            addr: Address::Absolute(address),
+            width: MemWidth::B8,
+            sign: SignExtend::Zero,
+        };
+        let program = vec![constant(0x1FF0), constant(0x1FF8), constant(0x2000)];
+        let expected = [(vec![0, 1], (0x1FF0, 0x2000)), (vec![2], (0x2000, 0x2008))];
+        assert_eq!(runs(program), expected);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! The wall-clock vCPU loop, which runs native code for a whole budget.
 use super::*;
 use rax_contracts::{RetirementStop, VCpu};
+use rax_core::timing::{ClockMode, TimingContext};
 use rax_memory::access::MemAccess;
 use vm_memory::Bytes;
 
@@ -53,6 +54,55 @@ fn every_budget_ends_at_its_exact_instruction() {
         }
     }
     assert!(cpu.cpu.bounded_native_runs() > 0, "native code ran");
+}
+
+#[test]
+fn a_turn_ends_in_front_of_a_pass_that_is_longer_than_the_rest() {
+    const PASS: u64 = 100;
+    let mut program = vec![0x9100_0400; 99]; // add x0, x0, #1
+    program.push(0x17ff_ff9d); // b ENTRY
+    let clock = Arc::new(TimingContext::with_mode(ClockMode::Wall));
+    let _binding = clock.enter();
+    let mut cpu = machine(&program);
+    let mut total = 0;
+    while total < 200 * PASS {
+        total += cpu.run_retirement_budget(1000).unwrap().retired;
+    }
+    let mut turn = |budget: u64, expected: u64| {
+        let result = cpu.run_retirement_budget(budget).unwrap();
+        assert_eq!(result.retired, expected, "budget {budget}");
+        let is_whole = matches!(result.stop, RetirementStop::BudgetExhausted);
+        let is_early = matches!(result.stop, RetirementStop::StateChange);
+        assert_eq!(is_whole, expected == budget, "{result:?}");
+        assert_eq!(is_early, expected != budget, "{result:?}");
+        total += expected;
+        assert_eq!(cpu.instruction_count(), total, "budget {budget}");
+        assert_eq!(cpu.current_pc(), ENTRY + 4 * (total % PASS));
+        let sum = total / PASS * 99 + total % PASS;
+        assert_eq!(cpu.cpu.get_gpr(0), sum, "budget {budget}");
+    };
+    // The hot loop ends each turn at its first instruction.
+    for (budget, expected) in [
+        (1000, 1000),
+        (101, 100),
+        (150, 100),
+        (199, 100),
+        (1099, 1000),
+        (32_768, 32_700),
+    ] {
+        turn(budget, expected);
+    }
+    // A turn that has not used half of its budget goes on.
+    for (budget, expected) in [
+        (99, 99),
+        (1, 1),
+        (60, 60),
+        (130, 130),
+        (110, 110),
+        (120, 100),
+    ] {
+        turn(budget, expected);
+    }
 }
 
 #[test]

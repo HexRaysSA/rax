@@ -16,42 +16,60 @@ fn key(enc: Cp15Encoding) -> (u8, u8, u8, u8) {
     (enc.crn, enc.op1, enc.crm, enc.op2)
 }
 
+/// The condition in the syndrome of a trapped conditional instruction.
+pub(crate) fn trap_condition(cpu: &Armv7Cpu, insn: &DecodedInsn) -> u32 {
+    if insn.state.is_thumb() && cpu.cpsr.in_it_block() {
+        u32::from(cpu.cpsr.it_condition())
+    } else {
+        insn.cond.map_or(14, |value| value as u32)
+    }
+}
+
+/// The trap of a transfer of a register of coprocessor 14 or 15.
+pub(crate) fn transfer_trap(
+    cpu: &Armv7Cpu,
+    insn: &DecodedInsn,
+    target_el: u8,
+    target_aarch64: bool,
+) -> ExecResult {
+    let raw = insn.raw;
+    let read = raw & (1 << 20) != 0;
+    let register = |shift: u32| {
+        let r = ((raw >> shift) & 15) as u8;
+        u32::from(if target_aarch64 {
+            system_trap_rt(r, cpu.cpsr.mode, read)
+        } else {
+            r
+        })
+    };
+    let is_debug = (raw >> 8) & 15 == 14;
+    let (class, fields) = if matches!(insn.mnemonic, Mnemonic::MRRC | Mnemonic::MCRR) {
+        (
+            if is_debug { 0xc } else { 4 },
+            (((raw >> 4) & 15) << 16) | (register(16) << 10),
+        )
+    } else {
+        (
+            if is_debug { 5 } else { 3 },
+            (((raw >> 5) & 7) << 17) | (((raw >> 21) & 7) << 14) | (((raw >> 16) & 15) << 10),
+        )
+    };
+    let iss = (1 << 24)
+        | (trap_condition(cpu, insn) << 20)
+        | fields
+        | (register(12) << 5)
+        | ((raw & 15) << 1)
+        | u32::from(read);
+    ExecResult::FpAccessTrap {
+        target_el,
+        syndrome: (class << 26) | (1 << 25) | iss,
+        undefined: false,
+    }
+}
+
 impl<'a, M: ArmMemory> Executor<'a, M> {
     fn fp_cp15_trap(&self, insn: &DecodedInsn, target_el: u8, target_aarch64: bool) -> ExecResult {
-        let raw = insn.raw;
-        let cond = if insn.state.is_thumb() && self.cpu.cpsr.in_it_block() {
-            u32::from(self.cpu.cpsr.it_condition())
-        } else {
-            insn.cond.map_or(14, |value| value as u32)
-        };
-        let read = raw & (1 << 20) != 0;
-        let register = |shift: u32| {
-            let r = ((raw >> shift) & 15) as u8;
-            u32::from(if target_aarch64 {
-                system_trap_rt(r, self.cpu.cpsr.mode, read)
-            } else {
-                r
-            })
-        };
-        let (class, fields) = if matches!(insn.mnemonic, Mnemonic::MRRC | Mnemonic::MCRR) {
-            (4, (((raw >> 4) & 15) << 16) | (register(16) << 10))
-        } else {
-            (
-                3,
-                (((raw >> 5) & 7) << 17) | (((raw >> 21) & 7) << 14) | (((raw >> 16) & 15) << 10),
-            )
-        };
-        let iss = (1 << 24)
-            | (cond << 20)
-            | fields
-            | (register(12) << 5)
-            | ((raw & 15) << 1)
-            | u32::from(read);
-        ExecResult::FpAccessTrap {
-            target_el,
-            syndrome: (class << 26) | (1 << 25) | iss,
-            undefined: false,
-        }
+        transfer_trap(self.cpu, insn, target_el, target_aarch64)
     }
 
     pub(super) fn fp_cp15_pair_fault(&self, insn: &DecodedInsn) -> Option<ExecResult> {

@@ -3,16 +3,6 @@
 use super::*;
 
 impl Aarch64Lowerer {
-    #[cfg(target_arch = "aarch64")]
-    pub(super) fn detect_crc_available() -> bool {
-        std::arch::is_aarch64_feature_detected!("crc")
-    }
-
-    #[cfg(not(target_arch = "aarch64"))]
-    pub(super) fn detect_crc_available() -> bool {
-        true
-    }
-
     /// Lower a validated AArch32 register-indirect branch as an interworking
     /// dispatcher exit, never as a native branch to the guest-controlled value.
     pub fn set_guest_indirect_exits(&mut self, enable: bool) {

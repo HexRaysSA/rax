@@ -1,10 +1,11 @@
 //! VFP and Advanced SIMD instructions.
 //!
 //! The extension registers are in memory, because their S, D and Q views
-//! overlap, and V16-V31 have [copies](super::copies) of some. V0-V7 are free
+//! overlap, and V8-V31 have [copies](super::copies) of some. V0-V7 are free
 //! within one instruction.
 
 use super::asm::{AddImmediate, Pair, Reg, Shifted, System, Transfer, ZR, add_immediate};
+use super::copies::pairs_of;
 use super::memory::Access;
 use super::{Class, Emitter, STATE, T0, T2, T3, VECTOR, scalar, vfp11};
 use crate::abi::aarch32::region::A32NativeState;
@@ -13,7 +14,7 @@ use crate::lower::cross::arm::aarch32::region::copies::{View, registers};
 use crate::lower::cross::arm::aarch32::region::emit::HostEmitter;
 use crate::lower::cross::arm::aarch32::region::op::{Insn, Op};
 use crate::lower::cross::arm::aarch32::region::simd::{
-    LaneTarget, LaneTransfer, SimdOp, Structures,
+    LaneTarget, LaneTransfer, SimdOp, Structures, parts,
 };
 
 impl Emitter {
@@ -43,16 +44,20 @@ impl Emitter {
                 first,
                 words,
                 element,
+                unit,
                 address,
             } => {
                 let access = self.access(&address, u32::from(words) * 4, false, site);
-                if let Some((load, _)) = word_transfers(words) {
-                    self.transfer_access(load, 0, &access);
-                    self.order_elements(0, 0, element);
-                    self.result(0, View { first, words });
+                let list = View { first, words };
+                if words <= unit
+                    && let Some((load, _)) = word_transfers(words)
+                {
+                    let vd = self.destination(list);
+                    self.transfer_access(load, vd, &access);
+                    self.order_elements(vd, vd, element);
+                    self.result(vd, list);
                 } else {
-                    self.point_at_access(&access);
-                    self.load_words(first, words, element);
+                    self.load_words(list, unit, element, &access);
                 }
                 self.write_back(&access);
                 self.finish_access(&access);
@@ -61,16 +66,19 @@ impl Emitter {
                 first,
                 words,
                 element,
+                unit,
                 address,
             } => {
                 let access = self.access(&address, u32::from(words) * 4, true, site);
-                if let Some((_, store)) = word_transfers(words) {
-                    let value = self.operand_once(0, View { first, words });
+                let list = View { first, words };
+                if words <= unit
+                    && let Some((_, store)) = word_transfers(words)
+                {
+                    let value = self.operand_once(0, list);
                     let stored = self.order_elements(0, value, element);
                     self.transfer_access(store, stored, &access);
                 } else {
-                    self.point_at_access(&access);
-                    self.store_words(first, words, element);
+                    self.store_words(list, unit, element, &access);
                 }
                 self.write_back(&access);
                 self.finish_access(&access);
@@ -161,8 +169,10 @@ impl Emitter {
                 rt,
             } => self.element_to_core(rt, byte, size.ilog2() as u8, signed && size < 4),
             SimdOp::Duplicate { d, quad, size, rt } => {
-                self.duplicate_core(rt, size, quad);
-                self.result(0, registers(d, quad));
+                let view = registers(d, quad);
+                let vd = self.destination(view);
+                self.duplicate_core(vd, rt, size, quad);
+                self.result(vd, view);
             }
             SimdOp::CopyWords { to, from, words } => {
                 let copied = self.operand(View { first: from, words });
@@ -219,37 +229,85 @@ impl Emitter {
         }
     }
 
-    /// Loads more than four consecutive words from [`T2`].
-    fn load_words(&mut self, first: u8, words: u8, element: u8) {
-        if words > 8 {
-            // The sizes of the registers in a long list are not known.
-            self.point_at_words(first);
-            self.copy_words(T0, T2, words, element);
-            self.written(View { first, words });
+    /// Loads a list of registers of `unit` words each.
+    fn load_words(&mut self, list: View, unit: u8, element: u8, access: &Access) {
+        if list.words > LONGEST_LIST {
+            self.point_at_access(access);
+            self.begin_write(list);
+            self.point_at_words(list.first);
+            self.copy_words(T0, T2, list.words, element);
+            self.written(list);
             return;
         }
-        let mut done = 0;
-        while done < words {
-            let (load, size) = match words - done {
-                4.. => (Transfer::LdrQ, 4),
-                2.. => (Transfer::LdrD, 2),
-                _ => (Transfer::LdrS, 1),
-            };
-            self.asm.transfer(load, 0, T2, u32::from(done) * 4);
-            self.order_elements(0, 0, element);
-            let loaded = View {
-                first: first + done,
-                words: size,
-            };
-            self.result(0, loaded);
-            done += size;
+        self.begin_write(list);
+        self.copies.discard(list);
+        let (base, mut offset) = self.list_location(access, unit);
+        let mut parts = parts(list, |_| unit).peekable();
+        while let Some(view) = parts.next() {
+            let second = parts.next_if(|second| second.words == view.words);
+            if let Some(second) = second {
+                let (vd, vd2) = self.loaded_pair(view, second);
+                let (load, _) = pairs_of(view);
+                self.asm.pair(load, vd, vd2, base, offset as i32);
+                self.order_elements(vd, vd, element);
+                self.order_elements(vd2, vd2, element);
+                offset += u32::from(second.words) * 4;
+            } else {
+                let vd = self.destination(view);
+                let (load, _) = word_transfers(view.words).expect("a part is a register");
+                self.asm.transfer_near(load, vd, base, offset);
+                self.order_elements(vd, vd, element);
+                self.result(vd, view);
+            }
+            offset += u32::from(view.words) * 4;
         }
     }
 
-    /// Stores more than four consecutive words at [`T2`].
-    fn store_words(&mut self, first: u8, words: u8, element: u8) {
-        self.point_at_words(first);
-        self.copy_words(T2, T0, words, element);
+    /// Stores a list of registers of `unit` words each.
+    fn store_words(&mut self, list: View, unit: u8, element: u8, access: &Access) {
+        if list.words > LONGEST_LIST {
+            self.settle(list);
+            self.point_at_access(access);
+            self.point_at_words(list.first);
+            self.copy_words(T2, T0, list.words, element);
+            return;
+        }
+        let (base, mut offset) = self.list_location(access, unit);
+        // Registers without copies come from memory in larger pieces.
+        let unit_at = |view| {
+            if self.copies.touches(view) { unit } else { 4 }
+        };
+        let parts: Vec<_> = parts(list, unit_at).collect();
+        let mut parts = parts.into_iter().peekable();
+        while let Some(view) = parts.next() {
+            let value = self.operand_once(0, view);
+            let value = self.order_elements(0, value, element);
+            let can_be_pair = offset % (u32::from(view.words) * 4) == 0;
+            let second = parts.next_if(|second| can_be_pair && second.words == view.words);
+            if let Some(second) = second {
+                let value2 = self.operand_once(1, second);
+                let value2 = self.order_elements(1, value2, element);
+                let (_, store) = pairs_of(view);
+                self.asm.pair(store, value, value2, base, offset as i32);
+                offset += u32::from(second.words) * 4;
+            } else {
+                let (_, store) = word_transfers(view.words).expect("a part is a register");
+                self.asm.transfer_near(store, value, base, offset);
+            }
+            offset += u32::from(view.words) * 4;
+        }
+    }
+
+    /// The host address of a list as a register and an offset that pairs of
+    /// registers with `unit` words can have. Uses [`T2`].
+    fn list_location(&mut self, access: &Access, unit: u8) -> (Reg, u32) {
+        /// Below 256 with every part of a list.
+        const FARTHEST: u32 = 256 - 4 * LONGEST_LIST as u32;
+        let (base, offset) = self.host_location(access, FARTHEST);
+        if offset % (u32::from(unit) * 4) == 0 {
+            return (base, offset);
+        }
+        self.host_location(access, 0)
     }
 
     /// Puts the address of a word of the register file into [`T0`].
@@ -298,7 +356,7 @@ impl Emitter {
                     self.element_from_core(T0, register * 8 + (index << lane.size), lane.size);
                 }
                 LaneTarget::All { registers: count } => {
-                    self.duplicate_core(T0, 1 << lane.size, false);
+                    self.duplicate_core(0, T0, 1 << lane.size, false);
                     for index in 0..count {
                         self.result(0, registers(register + index, false));
                     }
@@ -322,13 +380,18 @@ impl Emitter {
         }
     }
 
-    /// Copies the low `size` bytes of a core register to each element of V0.
-    fn duplicate_core(&mut self, rn: Reg, size: u8, quad: bool) {
+    /// Copies the low `size` bytes of a core register to each element of `vd`.
+    fn duplicate_core(&mut self, vd: Reg, rn: Reg, size: u8, quad: bool) {
         const DUP: u32 = 0x0e00_0c00;
+        let registers = u32::from(rn) << 5 | u32::from(vd);
         self.asm
-            .word(DUP | u32::from(quad) << 30 | u32::from(size) << 16 | u32::from(rn) << 5);
+            .word(DUP | u32::from(quad) << 30 | u32::from(size) << 16 | registers);
     }
 }
+
+/// Lists of more words go from the register file in memory to the other memory
+/// or back. They save registers for a later time more often than others.
+const LONGEST_LIST: u8 = 8;
 
 /// The load and the store of consecutive words through one register of the
 /// host, if there is one of their size.

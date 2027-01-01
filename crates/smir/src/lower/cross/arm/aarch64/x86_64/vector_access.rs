@@ -264,8 +264,7 @@ impl Aarch64X86_64Lowerer {
         }
         let inline = move |s: &mut Self, mem: Mem| {
             let [first, second] = [s.dst_vector(dsts[0], X0), s.dst_vector(dsts[1], X1)];
-            s.emit_host_vector_load(first, mem, size);
-            s.emit_host_vector_load(second, mem.offset(size as i32), size);
+            s.emit_host_vector_pair_load([first, second], mem, size);
             s.write_vector(dsts[0], first)?;
             s.write_vector(dsts[1], second)
         };
@@ -296,8 +295,7 @@ impl Aarch64X86_64Lowerer {
         let first = self.read_vector(srcs[0], X0)?;
         let second = self.read_vector(srcs[1], X1)?;
         let inline = move |s: &mut Self, mem: Mem| {
-            s.emit_host_vector_store(mem, first, size);
-            s.emit_host_vector_store(mem.offset(size as i32), second, size);
+            s.emit_host_vector_pair_store(mem, [first, second], size);
             Ok(())
         };
         let translation = self.begin_access(guest_pc, addr, 2 * size, true)?;

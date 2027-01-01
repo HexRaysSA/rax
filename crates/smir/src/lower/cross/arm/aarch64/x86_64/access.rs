@@ -96,10 +96,7 @@ impl Aarch64X86_64Lowerer {
             self.asm().emit_test_rr(status, status, OpWidth::W64);
             failures.push(self.emit_jcc_placeholder(X86Cond::E));
         }
-        self.emit_cold_path(failures, move |s| {
-            s.emit_fault_bail(guest_pc);
-            Ok(())
-        });
+        self.emit_cold_path(failures, move |s| s.emit_fault_bail(guest_pc));
         Ok(())
     }
 
@@ -240,7 +237,7 @@ impl Aarch64X86_64Lowerer {
     }
 
     /// The operand of a store of `size` bytes, in `HI` if it has no register.
-    fn read_stored(&mut self, src: VReg, size: i64) -> Result<Stored, LowerError> {
+    pub(super) fn read_stored(&mut self, src: VReg, size: i64) -> Result<Stored, LowerError> {
         let width = if size == 8 {
             OpWidth::W64
         } else {
@@ -285,7 +282,7 @@ impl Aarch64X86_64Lowerer {
     }
 
     /// Copy a stored value to a general register.
-    fn emit_stored_value(&mut self, dst: PhysReg, value: Stored) {
+    pub(super) fn emit_stored_value(&mut self, dst: PhysReg, value: Stored) {
         match value {
             Stored::Immediate(value) => self.emit_mov_imm(dst, value, OpWidth::W64),
             Stored::General(src) => self.emit_copy(dst, src, OpWidth::W64),
@@ -426,8 +423,7 @@ impl Aarch64X86_64Lowerer {
                 first = HI;
             }
             let second = s.dst_gpr(dsts[1], RHS);
-            s.emit_host_load(first, mem, size, false);
-            s.emit_host_load(second, mem.offset(size as i32), size, false);
+            s.emit_host_pair_load([first, second], mem, size);
             s.write_gpr(dsts[1], second)?;
             s.write_gpr(dsts[0], first)
         };
@@ -486,13 +482,8 @@ impl Aarch64X86_64Lowerer {
             return callback(self, address);
         }
         let first = self.read_stored(srcs[0], size)?;
-        let inline = move |s: &mut Self, mem: Mem| {
-            s.emit_host_store(mem, first, size);
-            // The second value may use HI again, since the first one is stored.
-            let second = s.read_stored(srcs[1], size)?;
-            s.emit_host_store(mem.offset(size as i32), second, size);
-            Ok(())
-        };
+        let inline =
+            move |s: &mut Self, mem: Mem| s.emit_host_pair_store(mem, first, srcs[1], size);
         let translation = self.begin_access(guest_pc, addr, 2 * size, true)?;
         inline(self, translation.mem)?;
         self.finish_access(guest_pc, translation, inline, callback);

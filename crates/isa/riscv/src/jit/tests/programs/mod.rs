@@ -17,10 +17,10 @@ use super::super::SliceOptions;
 use super::super::runtime::{NativeOutcome, Policy, TimeSource};
 use super::asm::*;
 use super::board::{Board, Controls, DEVICE};
-use super::config;
 use super::walker::{
     DATA, RAM, RAM_LEN, Random, State, WINDOW, WINDOW_LEN, instructions, seed_or, setting,
 };
+use super::{config, scatter_accesses};
 use crate::cpu::RiscVCpu;
 use crate::cpu::checkpoint::CoreContext;
 use crate::memory::SATP_MODE_SV39;
@@ -697,6 +697,10 @@ fn compare_programs_of(pool: &Pool, setup: Setup, seed: u64, programs: usize) {
             hart.load(&setup, &program, &state, &tables, &window);
         }
         native.cpu.invalidate_jit_fast_tlb();
+        // The accesses of every other program look into the whole fast TLB at once.
+        let looks_at_last_page = program_index % 2 == 0;
+        let scattered = if looks_at_last_page { 0 } else { program.len() };
+        scatter_accesses(&mut native.cpu, PROGRAM..PROGRAM + scattered as u64);
         let mut before = direct.observe(RiscVExit::Continue);
         for slice in 0..SLICES {
             let budget = match random.below(3) {

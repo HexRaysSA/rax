@@ -555,10 +555,15 @@ impl RegionEmitter<'_> {
         self.settle_for_transfer();
         let behind = self.asm.label();
         self.emit_record_return(link, behind);
-        let host = match (host, target) {
-            (Some(host), _) => host,
+        match (host, target) {
+            (Some(host), _) => self.asm.blr(host),
             (None, Source::Reg(_)) => {
                 return Err(LowerError::Internal("x86 call without its target".into()));
+            }
+            // This region runs, so the table has it or could have it. Its entry looks at
+            // the budget and at requests like the head of a loop.
+            (None, Source::Imm(pc)) if pc == self.block_pc(self.function.entry)? => {
+                self.asm.bl(self.body);
             }
             (None, Source::Imm(pc)) => {
                 self.asm.movi(S0, pc);
@@ -567,10 +572,9 @@ impl RegionEmitter<'_> {
                 let [entry, tag, ..] = TEMPS;
                 self.emit_quick_lookup(S0, [S2, entry, tag], unknown);
                 self.asm.bind(resume);
-                S2
+                self.asm.blr(S2);
             }
-        };
-        self.asm.blr(host);
+        }
         self.asm.bind(behind);
         self.emit_take_pass();
         self.state = StaticState::CANONICAL;

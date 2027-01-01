@@ -124,8 +124,8 @@ static void eventfds(void) {
     /* A blocking read sleeps until another thread writes. */
     int b = eventfd(0, 0);
     pthread_t t;
-    pthread_create(&t, 0, write_later, &b);
     double t0 = now();
+    pthread_create(&t, 0, write_later, &b);
     uint64_t v = get(b);
     CHECK("eventfd-blocking-read", v == 5 && now() - t0 > 0.02);
     pthread_join(t, 0);
@@ -160,16 +160,16 @@ static void timerfds(void) {
     CHECK_ERR("timerfd-write", write(t, &(uint64_t){1}, 8), EINVAL);
     struct itimerspec bad = {{0, 0}, {0, 1000000000}};
     CHECK_ERR("timerfd-bad-nsec", timerfd_settime(t, 0, &bad, 0), EINVAL);
-    struct itimerspec one = {{0, 0}, {0, 30000000}};
+    struct itimerspec one = {{0, 0}, {0, 30000000}}, far = {{0, 0}, {30, 0}};
     CHECK_ERR("timerfd-settime-flags", timerfd_settime(t, 4, &one, 0), EINVAL);
     CHECK_ERR("timerfd-settime-badf", timerfd_settime(99, 0, &one, 0), EBADF);
     CHECK_ERR("timerfd-settime-not-timerfd", timerfd_settime(0, 0, &one, 0), EINVAL);
     CHECK_ERR("timerfd-gettime-not-timerfd", timerfd_gettime(0, &cur), EINVAL);
 
-    /* One-shot: one tick, then disarmed. */
+    /* The time that is left. Then one-shot: one tick, then disarmed. */
+    CHECK("timerfd-armed", timerfd_settime(t, 0, &far, 0) == 0 && timerfd_gettime(t, &cur) == 0 &&
+                               cur.it_value.tv_sec >= 1 && cur.it_value.tv_sec <= 30);
     timerfd_settime(t, 0, &one, 0);
-    CHECK("timerfd-armed", timerfd_gettime(t, &cur) == 0 && cur.it_value.tv_nsec > 0 &&
-                               cur.it_value.tv_nsec <= 30000000);
     CHECK("timerfd-oneshot-poll", readable(t, 2000));
     CHECK("timerfd-oneshot-ticks", get(t) == 1);
     CHECK("timerfd-oneshot-done", timerfd_gettime(t, &cur) == 0 && !cur.it_value.tv_sec &&
@@ -206,8 +206,9 @@ static void timerfds(void) {
     /* A blocking read waits for the expiry. */
     fcntl(t, F_SETFL, 0);
     struct itimerspec soon = {{0, 0}, {0, 40000000}};
-    timerfd_settime(t, 0, &soon, 0);
+    /* Read the clock first: the program can lose its CPU after the timer starts. */
     double t0 = now();
+    timerfd_settime(t, 0, &soon, 0);
     CHECK("timerfd-blocking-read", get(t) == 1 && now() - t0 > 0.02);
 
     /* CLOCK_REALTIME with TFD_TIMER_CANCEL_ON_SET and a settled clock. */
@@ -394,8 +395,11 @@ static void posix_timers(void) {
     none.sigev_notify = SIGEV_NONE;
     timer_t q;
     CHECK("timer-sigev-none", timer_create(CLOCK_MONOTONIC, &none, &q) == 0);
+    struct itimerspec far = {{0, 0}, {30, 0}};
+    timer_settime(q, 0, &far, 0);
+    CHECK("timer-none-counting", timer_gettime(q, &cur) == 0 && cur.it_value.tv_sec >= 1 &&
+                                     cur.it_value.tv_sec <= 30);
     timer_settime(q, 0, &one, 0);
-    CHECK("timer-none-counting", timer_gettime(q, &cur) == 0 && cur.it_value.tv_nsec > 0);
     sleep_ms(40);
     CHECK("timer-none-expired", timer_gettime(q, &cur) == 0 && !cur.it_value.tv_sec &&
                                     !cur.it_value.tv_nsec);

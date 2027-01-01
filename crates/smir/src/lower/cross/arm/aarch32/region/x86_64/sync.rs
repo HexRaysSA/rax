@@ -2,10 +2,11 @@
 //!
 //! The native exclusive monitor is [`A32NativeState::reservation`]. A load
 //! makes a reservation only in a page that the table for stores covers, and
-//! that table covers only pages that no other observer uses. So nothing but
-//! this code can end the reservation: it replaces the table for stores with
-//! an empty one, and the runtime, which every other store then calls, hands
-//! the reservation to the interpreter's monitor first.
+//! that table covers only pages that no other CPU uses. It replaces the table
+//! for stores with an empty one, and the runtime, which every other store then
+//! calls, hands the reservation to the interpreter's monitor first. A device
+//! can still store to the page from another thread. So the load also keeps
+//! the bytes, and the store compares them with the memory.
 //!
 //! In shared memory there is no native reservation, and only the pairs of
 //! [`pairs`](super::super::pairs) run natively, as well as stores that find
@@ -19,7 +20,7 @@ use super::super::emit::{HostEmitter, Label};
 use super::super::op::{Exclusive, Insn, Op};
 use super::asm::{Arith, Cond, RAX, RCX, RDX, Reg, Rm, ShiftOp};
 use super::memory::Service;
-use super::{Class, Emitter, guest, state};
+use super::{Class, Emitter, state};
 use crate::abi::aarch32::region::A32NativeState;
 
 /// The translated address of an access.
@@ -50,7 +51,7 @@ impl Emitter {
             Op::ClearExclusive => self.clear_exclusive(slow, resume),
             Op::LoadAcquire { rt, rn, size } => {
                 let size = u32::from(size);
-                self.asm.mov(RAX, guest(rn));
+                self.asm.mov(RAX, self.guest(rn));
                 self.probe(size, size - 1, A32NativeState::READ_TABLE_OFFSET, slow);
                 self.load_zero_extended(rt, size);
             }
@@ -63,7 +64,7 @@ impl Emitter {
                     self.asm.zero_extend_8(RDX, Rm::Reg(RDX));
                 }
                 self.order_bytes(RDX, u32::from(size));
-                self.asm.store(guest(rt), RDX);
+                self.asm.store(self.guest(rt), RDX);
             }
             _ => {}
         }
@@ -76,9 +77,9 @@ impl Emitter {
     /// that have no meaning.
     fn exchange(&mut self, source: u8, rn: u8, size: u8, slow: Label) {
         let bytes = u32::from(size);
-        self.asm.mov(RAX, guest(rn));
+        self.asm.mov(RAX, self.guest(rn));
         self.probe(bytes, bytes - 1, A32NativeState::WRITE_TABLE_OFFSET, slow);
-        self.asm.mov(RDX, guest(source));
+        self.asm.mov(RDX, self.guest(source));
         self.order_bytes(RDX, bytes);
         self.asm.exchange(HOST, RDX, size);
     }
@@ -86,7 +87,7 @@ impl Emitter {
     /// Loads 1, 2 or 4 bytes at the translated address into a guest
     /// register.
     fn load_zero_extended(&mut self, rt: u8, size: u32) {
-        let rd = match guest(rt) {
+        let rd = match self.guest(rt) {
             Rm::Reg(host) => host,
             Rm::Mem { .. } => RDX,
         };
@@ -96,11 +97,11 @@ impl Emitter {
             _ => self.asm.mov(rd, HOST),
         }
         self.order_bytes(rd, size);
-        self.asm.store(guest(rt), rd);
+        self.asm.store(self.guest(rt), rd);
     }
 
     fn exclusive_address(&mut self, rd: Reg, access: &Exclusive) {
-        self.asm.mov(rd, guest(access.rn));
+        self.asm.mov(rd, self.guest(access.rn));
         if access.offset != 0 {
             self.asm.arith_imm(Arith::Add, Rm::Reg(rd), access.offset);
         }
@@ -115,15 +116,25 @@ impl Emitter {
         self.asm.store(RESERVED_ADDRESS, RCX);
         self.asm.mov_imm(RESERVED_SIZE, size);
         self.use_store_table(A32NativeState::CLOSED_TABLE_OFFSET);
-        match access.rt2 {
-            Some(rt2) => {
-                self.asm.mov_64(RAX, HOST);
-                self.order_bytes(RAX, size);
-                self.asm.store(guest(access.rt), RAX);
-                self.asm.shift_imm_64(ShiftOp::Shr, Rm::Reg(RAX), 32);
-                self.asm.store(guest(rt2), RAX);
-            }
-            None => self.load_zero_extended(access.rt, size),
+        self.load_and_keep(access);
+    }
+
+    /// Loads the bytes at the translated address into the registers of the
+    /// access, and keeps them as they are in memory for the store to compare.
+    fn load_and_keep(&mut self, access: &Exclusive) {
+        let size = u32::from(access.size);
+        match size {
+            1 => self.asm.zero_extend_8(RDX, HOST),
+            2 => self.asm.zero_extend_16(RDX, HOST),
+            4 => self.asm.mov(RDX, HOST),
+            _ => self.asm.mov_64(RDX, HOST),
+        }
+        self.asm.store_64(PAIRED_VALUE, RDX);
+        self.order_bytes(RDX, size);
+        self.asm.store(self.guest(access.rt), RDX);
+        if let Some(rt2) = access.rt2 {
+            self.asm.shift_imm_64(ShiftOp::Shr, Rm::Reg(RDX), 32);
+            self.asm.store(self.guest(rt2), RDX);
         }
     }
 
@@ -139,28 +150,8 @@ impl Emitter {
         self.asm.arith_imm(Arith::Cmp, RESERVED_SIZE, size);
         self.asm.jcc(Cond::NotEqual, slow);
         self.probe(size, 0, A32NativeState::EXCLUSIVE_TABLE_OFFSET, slow);
-        self.asm.mov(RDX, guest(access.rt));
-        if access.rt2.is_none() {
-            self.order_bytes(RDX, size);
-        }
-        match (access.rt2, size) {
-            (Some(rt2), _) => {
-                self.asm.mov(RCX, guest(rt2));
-                self.asm.shift_imm_64(ShiftOp::Shl, Rm::Reg(RCX), 32);
-                self.asm.arith_64(Arith::Or, RCX, Rm::Reg(RDX));
-                self.order_bytes(RCX, size);
-                self.asm.store_64(HOST, RCX);
-            }
-            (None, 1) => self.asm.store_8(HOST, RDX),
-            (None, 2) => self.asm.store_16(HOST, RDX),
-            (None, _) => self.asm.store(HOST, RDX),
-        }
-        if access.ordered {
-            // A later load that acquires must not pass this store.
-            self.asm.mfence();
-        }
+        self.store_if_unchanged(rd, access);
         self.end_reservation();
-        self.asm.mov_imm(guest(rd), 0);
         self.asm.jmp(resume);
 
         self.asm.bind(unreserved);
@@ -182,7 +173,7 @@ impl Emitter {
         // instead of in the pair.
         self.asm.arith_imm(Arith::Cmp, PAIRED_LOAD, 0);
         self.asm.jcc(Cond::NotEqual, slow);
-        self.asm.mov_imm(guest(rd), 1);
+        self.asm.mov_imm(self.guest(rd), 1);
     }
 
     /// An exclusive store in shared memory whose load is not known.
@@ -209,8 +200,7 @@ impl Emitter {
         self.end_reservation();
     }
 
-    /// The load of an exclusive pair at the guest address `load`. It keeps
-    /// the bytes as they are in memory for the store to compare.
+    /// The load of an exclusive pair at the guest address `load`.
     pub(super) fn load_of_pair(&mut self, access: &Exclusive, load: u32, site: u32) {
         let size = u32::from(access.size);
         let Service {
@@ -223,27 +213,13 @@ impl Emitter {
         self.asm.arith_imm(Arith::Cmp, MONITOR_OPEN, 0);
         self.asm.jcc(Cond::NotEqual, slow);
         self.probe(size, size - 1, A32NativeState::READ_TABLE_OFFSET, slow);
-        match size {
-            1 => self.asm.zero_extend_8(RDX, HOST),
-            2 => self.asm.zero_extend_16(RDX, HOST),
-            4 => self.asm.mov(RDX, HOST),
-            _ => self.asm.mov_64(RDX, HOST),
-        }
-        self.asm.store_64(PAIRED_VALUE, RDX);
+        self.load_and_keep(access);
         self.asm.mov_imm(PAIRED_LOAD, load);
-        self.order_bytes(RDX, size);
-        self.asm.store(guest(access.rt), RDX);
-        if let Some(rt2) = access.rt2 {
-            self.asm.shift_imm_64(ShiftOp::Shr, Rm::Reg(RDX), 32);
-            self.asm.store(guest(rt2), RDX);
-        }
         self.bind(resume);
     }
 
-    /// The store of an exclusive pair, which compares the memory with the
-    /// loaded value.
+    /// The store of an exclusive pair.
     pub(super) fn store_of_pair(&mut self, rd: u8, access: &Exclusive, site: u32) {
-        const TARGET: Rm = Rm::Mem { base: RCX, disp: 0 };
         let Service {
             slow,
             retry,
@@ -254,21 +230,29 @@ impl Emitter {
         // The load has checked the alignment.
         let size = u32::from(access.size);
         self.probe(size, 0, A32NativeState::WRITE_TABLE_OFFSET, slow);
+        self.store_if_unchanged(rd, access);
+        self.asm.mov_imm(PAIRED_LOAD, 0);
+        self.bind(resume);
+    }
+
+    /// Stores at the translated address if the memory has the bytes of the
+    /// load, and writes the status to `rd`. No access of the guest passes the
+    /// store.
+    fn store_if_unchanged(&mut self, rd: u8, access: &Exclusive) {
+        const TARGET: Rm = Rm::Mem { base: RCX, disp: 0 };
         self.asm.mov_64(RCX, Rm::Reg(RAX));
-        self.asm.mov(RDX, guest(access.rt));
+        self.asm.mov(RDX, self.guest(access.rt));
         if let Some(rt2) = access.rt2 {
-            self.asm.mov(RAX, guest(rt2));
+            self.asm.mov(RAX, self.guest(rt2));
             self.asm.shift_imm_64(ShiftOp::Shl, Rm::Reg(RAX), 32);
             self.asm.arith_64(Arith::Or, RDX, Rm::Reg(RAX));
         }
-        self.order_bytes(RDX, size);
+        self.order_bytes(RDX, u32::from(access.size));
         self.asm.mov_64(RAX, PAIRED_VALUE);
         self.asm.compare_and_exchange(TARGET, RDX, access.size);
         self.asm.setcc(Cond::NotEqual, Rm::Reg(RAX));
         self.asm.zero_extend_8(RAX, Rm::Reg(RAX));
-        self.asm.store(guest(rd), RAX);
-        self.asm.mov_imm(PAIRED_LOAD, 0);
-        self.bind(resume);
+        self.asm.store(self.guest(rd), RAX);
     }
 
     fn end_reservation(&mut self) {

@@ -127,6 +127,33 @@ fn a_loop_stays_in_native_code() {
     assert_eq!(stats.interpreter_fallbacks, 1, "{stats:?}");
 }
 
+/// The fast copy of a loop over a page does not compare its instructions with the
+/// budget. The guard in front of it does, at the latest every 16,384 instructions.
+#[test]
+fn budgets_stop_the_fast_copy_of_a_loop() {
+    const SLICE: u64 = 1 << 14;
+    // Skips the store for odd numbers.
+    let two_paths = [
+        add(6, 6, 5),
+        andi(7, 5, 1),
+        bne(7, 0, 8),
+        sw(6, 1, 0),
+        lw(8, 1, 4),
+        addi(5, 5, -1),
+        bne(5, 0, -24),
+        ECALL,
+    ];
+    for program in [&SUM_LOOP[..], &two_paths] {
+        for end in [1_000, SLICE, 2 * SLICE] {
+            for budget in end - 7..end + 7 {
+                let config = RiscVConfig::rv64gc();
+                let (cpu, _) = compare(config, program, budget, prepare_sum(10_000));
+                assert_eq!(cpu.instret(), budget);
+            }
+        }
+    }
+}
+
 /// Both divisions test the divisor for zero. The jump puts them into two blocks
 /// of one region, and the second block needs a comparison of its own.
 #[test]

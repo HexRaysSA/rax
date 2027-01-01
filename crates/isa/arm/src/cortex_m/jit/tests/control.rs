@@ -78,6 +78,40 @@ fn it_blocks_select_instructions() {
     }
 }
 
+/// No region has an ITSTATE that no IT instruction sets, which an exception
+/// frame can contain, or a stack pointer that is not a multiple of 4. The
+/// interpreter executes only the instructions in such a state.
+#[test]
+fn native_code_goes_on_behind_a_state_of_no_region() {
+    for it in [0x10, 0x60, 0xD0, 0xF0] {
+        let mut pair = Pair::m4(&[
+            0x3001, // adds r0, #1
+            0x3102, // adds r1, #2
+            0x3203, // adds r2, #3
+            BKPT,
+        ]);
+        pair.enter(CODE, it);
+        let progress = pair.run(100);
+        let counts = stats(&pair.native);
+        assert_eq!(progress.steps, 4, "{it:#x}");
+        assert_eq!((counts.native, counts.cold), (2, 0), "{it:#x}: {counts:?}");
+    }
+
+    let mut pair = Pair::m4(&[
+        0x3001, // adds r0, #1
+        0x469D, // mov sp, r3
+        0x3102, // adds r1, #2
+        0x3203, // adds r2, #3
+        BKPT,
+    ]);
+    pair.set(3, STACK);
+    pair.both(|cpu| cpu.sp_main = STACK + 2);
+    let progress = pair.run(100);
+    let counts = stats(&pair.native);
+    assert_eq!(progress.steps, 5);
+    assert_eq!((counts.native, counts.cold), (2, 0), "{counts:?}");
+}
+
 #[test]
 fn a_branch_ends_an_it_block() {
     let mut pair = Pair::m4(&[

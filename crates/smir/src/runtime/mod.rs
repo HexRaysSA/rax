@@ -2,10 +2,12 @@
 
 mod aarch64;
 pub mod admission;
+pub mod arrivals;
 pub mod cache;
 pub mod distances;
 mod entry;
 pub mod executable_memory;
+pub mod page_changes;
 
 pub use entry::ExecMem;
 

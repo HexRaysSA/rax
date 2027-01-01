@@ -1,7 +1,20 @@
+use rax_core::extensions::aarch64::{self as extensions, Extensions};
+
 use super::super::*;
+
+/// The extensions that a new lowerer uses. On other hosts, where the code is only
+/// examined, it has the instructions of all.
+fn available_extensions() -> Extensions {
+    if cfg!(target_arch = "aarch64") {
+        extensions::host()
+    } else {
+        Extensions::ALL.without(extensions::hidden())
+    }
+}
 
 impl Aarch64Lowerer {
     pub fn new() -> Self {
+        let has = |extension| available_extensions().contains(extension);
         Self {
             code: CodeBuffer::with_capacity(1024),
             block_offsets: HashMap::new(),
@@ -21,15 +34,15 @@ impl Aarch64Lowerer {
             pauth_helpers: false,
             pauth_fp_helpers: false,
             mem_helper_addr_width: OpWidth::W64,
-            flagm_available: Self::detect_flagm_available(),
-            flagm2_available: Self::detect_flagm2_available(),
-            fp16_available: Self::detect_fp16_available(),
-            crc_available: Self::detect_crc_available(),
-            lse_available: Self::detect_lse_available(),
-            dotprod_available: Self::detect_dotprod_available(),
-            i8mm_available: Self::detect_i8mm_available(),
-            bf16_available: Self::detect_bf16_available(),
-            pmull_available: Self::detect_pmull_available(),
+            flagm_available: has(Extensions::FLAGM),
+            flagm2_available: has(Extensions::FLAGM2),
+            fp16_available: has(Extensions::FP16),
+            crc_available: has(Extensions::CRC),
+            lse_available: has(Extensions::LSE),
+            dotprod_available: has(Extensions::DOTPROD),
+            i8mm_available: has(Extensions::I8MM),
+            bf16_available: has(Extensions::BF16),
+            pmull_available: has(Extensions::PMULL),
             hybrid_state_regs: false,
             virtual_slots: Default::default(),
             virtual_frame_size: 0,
@@ -73,84 +86,40 @@ impl Aarch64Lowerer {
         self.require_word_aligned_pairs = enable;
     }
 
-    #[cfg(target_arch = "aarch64")]
-    pub(in crate::lower::aarch64) fn detect_lse_available() -> bool {
-        std::arch::is_aarch64_feature_detected!("lse")
-    }
-
-    #[cfg(not(target_arch = "aarch64"))]
-    pub(in crate::lower::aarch64) fn detect_lse_available() -> bool {
-        true
-    }
-
-    #[cfg(target_arch = "aarch64")]
-    pub(in crate::lower::aarch64) fn detect_dotprod_available() -> bool {
-        std::arch::is_aarch64_feature_detected!("dotprod")
-    }
-
-    #[cfg(not(target_arch = "aarch64"))]
-    pub(in crate::lower::aarch64) fn detect_dotprod_available() -> bool {
-        true
-    }
-
-    #[cfg(target_arch = "aarch64")]
-    pub(in crate::lower::aarch64) fn detect_i8mm_available() -> bool {
-        std::arch::is_aarch64_feature_detected!("i8mm")
-    }
-
-    #[cfg(not(target_arch = "aarch64"))]
-    pub(in crate::lower::aarch64) fn detect_i8mm_available() -> bool {
-        true
-    }
-
-    #[cfg(target_arch = "aarch64")]
-    pub(in crate::lower::aarch64) fn detect_bf16_available() -> bool {
-        std::arch::is_aarch64_feature_detected!("bf16")
-    }
-
-    #[cfg(not(target_arch = "aarch64"))]
-    pub(in crate::lower::aarch64) fn detect_bf16_available() -> bool {
-        true
-    }
-
-    #[cfg(target_arch = "aarch64")]
-    pub(in crate::lower::aarch64) fn detect_pmull_available() -> bool {
-        std::arch::is_aarch64_feature_detected!("pmull")
-    }
-
-    #[cfg(not(target_arch = "aarch64"))]
-    pub(in crate::lower::aarch64) fn detect_pmull_available() -> bool {
-        true
-    }
-
     #[cfg(any(test, feature = "test-instrumentation"))]
     pub fn set_crc_available_for_test(&mut self, available: bool) {
         self.crc_available = available;
+        self.code.set_a64_extensions(Extensions::CRC, available);
     }
 
     #[cfg(any(test, feature = "test-instrumentation"))]
     pub fn set_lse_available_for_test(&mut self, available: bool) {
         self.lse_available = available;
+        self.code.set_a64_extensions(Extensions::LSE, available);
     }
 
     #[cfg(any(test, feature = "test-instrumentation"))]
     pub fn set_dotprod_available_for_test(&mut self, available: bool) {
         self.dotprod_available = available;
+        self.code.set_a64_extensions(Extensions::DOTPROD, available);
     }
 
     #[cfg(any(test, feature = "test-instrumentation"))]
     pub fn set_i8mm_available_for_test(&mut self, available: bool) {
         self.i8mm_available = available;
+        self.code.set_a64_extensions(Extensions::I8MM, available);
     }
 
     #[cfg(any(test, feature = "test-instrumentation"))]
     pub fn set_bf16_available_for_test(&mut self, available: bool) {
         self.bf16_available = available;
+        self.code.set_a64_extensions(Extensions::BF16, available);
     }
 
     #[cfg(any(test, feature = "test-instrumentation"))]
     pub fn set_pmull_available_for_test(&mut self, available: bool) {
         self.pmull_available = available;
+        self.code.set_a64_extensions(Extensions::PMULL, available);
     }
 
     /// Mark frontier blocks as native-exit stubs (block id → resume guest PC).
@@ -166,7 +135,7 @@ impl Aarch64Lowerer {
     }
 
     pub(in crate::lower::aarch64) fn emit(&mut self, word: u32) {
-        self.code.emit_u32(word);
+        self.code.emit_a64(word);
     }
 
     /// Emit a native-exit stub: record `resume_pc` into the guest state struct's

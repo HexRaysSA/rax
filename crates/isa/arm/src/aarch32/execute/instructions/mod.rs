@@ -293,5 +293,6 @@ mod fp_register;
 
 mod fp_access;
 mod fp_system;
+pub(crate) use fp_system::{transfer_trap, trap_condition};
 
 mod short_vectors;

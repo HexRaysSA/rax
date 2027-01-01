@@ -138,6 +138,17 @@ pub(super) fn assert_registers_equal(actual: &Registers, expected: &Registers, c
     assert_eq!(actual.rip, expected.rip, "{context}: RIP");
 }
 
+/// Check that `region` keeps vectors in host registers and also in the state. The
+/// registers are XMM0 to XMM15 if `RAX_JIT_HOST_BASELINE` selects a host without AVX.
+#[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+pub(super) fn assert_mixed_vector_state(region: &super::jit::JitRegion, context: &str) {
+    let uses_ymm = rax_smir_x86_64::lower::X86_64Lowerer::split_blocks_use_ymm();
+    assert!(region.uses_vector, "{context}");
+    assert!(region.uses_xmm_state, "{context}");
+    assert_eq!(region.avx_ymm16_vector_state, uses_ymm, "{context}");
+    assert_eq!(region.sse_xmm16_vector_state, !uses_ymm, "{context}");
+}
+
 fn words_to_bytes(words: [u64; 2]) -> [u8; 16] {
     let mut bytes = [0_u8; 16];
     bytes[..8].copy_from_slice(&words[0].to_le_bytes());
@@ -802,7 +813,6 @@ fn jit_xop_synchronizes_both_sides_of_a_mixed_physical_vector_region() {
     // VRCPPS XMM3,XMM5 mutates an XOP source in replayed physical vector
     // state. VPSHLB consumes it through GuestRegs, then VRCPPS XMM6,XMM2
     // consumes the reloaded XOP destination in replayed physical vector state.
-    // Reciprocal-estimate replay is valid with the AVX YMM0-YMM15 bridge.
     let mut code = vec![0xC5, 0xF8, 0x53, 0xDD];
     code.extend_from_slice(&xop(9, false, false, 0, 4, 0x94, &[0xD3]));
     code.extend_from_slice(&[0xC5, 0xF8, 0x53, 0xF2, 0xEB, 0x00, 0xF4]);
@@ -817,9 +827,7 @@ fn jit_xop_synchronizes_both_sides_of_a_mixed_physical_vector_region() {
         .jit_compile_region()
         .expect("compile mixed physical/state-backed XOP region")
         .expect("mixed XOP region must be native eligible");
-    assert!(region.uses_vector);
-    assert!(region.uses_xmm_state);
-    assert!(region.avx_ymm16_vector_state);
+    assert_mixed_vector_state(&region, "mixed XOP region");
     native.jit_run_region_native(&region);
 
     assert_registers_equal(&native.regs, &direct.regs, "mixed XOP region");
@@ -900,9 +908,7 @@ fn jit_mixed_vector_xop_memory_syncs_the_live_register_operand() {
             .jit_compile_region()
             .unwrap_or_else(|error| panic!("{name}: compile error: {error:?}"))
             .unwrap_or_else(|| panic!("{name}: mixed helper-backed XOP must be native eligible"));
-        assert!(region.uses_vector, "{name}");
-        assert!(region.uses_xmm_state, "{name}");
-        assert!(region.avx_ymm16_vector_state, "{name}");
+        assert_mixed_vector_state(&region, name);
         native.jit_run_region_native(&region);
 
         assert_registers_equal(&native.regs, &direct.regs, name);

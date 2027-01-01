@@ -142,7 +142,7 @@ fn wide(width: OpWidth) -> OpWidth {
 
 /// Second operand of an x86 instruction.
 #[derive(Clone, Copy)]
-enum Operand {
+pub(super) enum Operand {
     Register(PhysReg),
     Immediate(i64),
 }
@@ -174,7 +174,7 @@ impl Aarch64X86_64Lowerer {
         )
     }
 
-    fn read_operand(
+    pub(super) fn read_operand(
         &mut self,
         src: &SrcOperand,
         scratch: PhysReg,
@@ -194,6 +194,39 @@ impl Aarch64X86_64Lowerer {
             Operand::Register(src) => e.emit_alu_rr(op.opcode, dst, src, width),
             Operand::Immediate(value) => e.emit_alu_ri(op.digit, dst, value, width),
         }
+    }
+
+    /// Leave the flags of `first op second` in RFLAGS. Returns their form. Uses `ACC`.
+    pub(super) fn emit_arithmetic_flags(
+        &mut self,
+        op: AddSub,
+        first: PhysReg,
+        second: Operand,
+        width: OpWidth,
+    ) -> FlagForm {
+        if op == AddSub::Sub {
+            self.emit_alu(CMP, first, second, width);
+        } else {
+            self.emit_copy(ACC, first, width);
+            self.emit_alu(op.alu(), ACC, second, width);
+        }
+        op.flag_form()
+    }
+
+    /// Leave N and Z of `first AND second` in RFLAGS, and zeros for C and V. Returns
+    /// their form.
+    pub(super) fn emit_test_flags(
+        &mut self,
+        first: PhysReg,
+        second: Operand,
+        width: OpWidth,
+    ) -> FlagForm {
+        let mut e = self.asm();
+        match second {
+            Operand::Register(second) => e.emit_test_rr(first, second, width),
+            Operand::Immediate(mask) => e.emit_test_ri(first, mask, width),
+        }
+        FlagForm::Carry
     }
 
     /// Copy the low bits of `src` that an operation of `width` reads.
@@ -496,11 +529,8 @@ impl Aarch64X86_64Lowerer {
         let first = self.read_gpr(src1, ACC)?;
         let second = self.read_operand(src2, RHS, width)?;
         if sets_flags && op == Logic::And && self.is_unread(dst) {
-            match second {
-                Operand::Register(second) => self.asm().emit_test_rr(first, second, width),
-                Operand::Immediate(value) => self.asm().emit_test_ri(first, value, width),
-            }
-            self.set_host_nzcv(FlagForm::Carry);
+            let form = self.emit_test_flags(first, second, width);
+            self.set_host_nzcv(form);
             return Ok(());
         }
         let work = self.dst_gpr(dst, ACC);

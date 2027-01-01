@@ -1,5 +1,7 @@
 //! Scalar floating-point comparison lowering.
 
+use rax_core::extensions::aarch64::with_all;
+
 use super::*;
 
 /// NZCV for less, equal, greater and unordered operands (Arm DDI 0487,
@@ -68,7 +70,9 @@ fn lowers_scalar_fp_compare_encodings() {
         (v(1), zero, f32, false, 0x1e20_2028), // fcmp s1, #0.0
         (v(3), zero, f64, true, 0x1e60_2078),  // fcmpe d3, #0.0
     ] {
-        let words = code_words(&compare(src1, src2, precision, signaling));
+        // The host needs no FEAT_FP16 for a comparison of words.
+        let code = with_all(|| compare(src1, src2, precision, signaling));
+        let words = code_words(&code);
         assert_eq!(words, vec![word, 0xd65f_03c0], "{word:#010x}");
     }
 }

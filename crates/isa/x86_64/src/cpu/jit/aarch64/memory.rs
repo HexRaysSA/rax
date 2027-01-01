@@ -182,7 +182,7 @@ impl X86_64Vcpu {
     fn jit_open_table(&self, ext: &X86A64ExtState, access: usize) -> Option<u64> {
         let ac = usize::from(self.regs.rflags & flags::bits::AC != 0);
         let table = ext.tlbs_by_ac[ac][access];
-        (table != CLOSED_TLB.as_ptr() as u64).then_some(table)
+        (table != CLOSED_TLB.address()).then_some(table)
     }
 
     /// Order an access of a callback like the native access that it replaces.
@@ -279,6 +279,10 @@ pub(super) unsafe extern "C" fn rax_x86_a64_read_bytes(
     };
     // SAFETY: see the function contract.
     let cpu = unsafe { vcpu(state) };
+    #[cfg(test)]
+    {
+        cpu.jit_vector_calls += 1;
+    }
     if cpu.jit_read_bytes(address, bytes).is_none() {
         return 0;
     }
@@ -310,6 +314,10 @@ pub(super) unsafe extern "C" fn rax_x86_a64_write_bytes(
     unsafe { source.copy_to_nonoverlapping(bytes.as_mut_ptr(), bytes.len()) };
     // SAFETY: see the function contract.
     let cpu = unsafe { vcpu(state) };
+    #[cfg(test)]
+    {
+        cpu.jit_vector_calls += 1;
+    }
     cpu.jit_order_access(Ordering::Release);
     u64::from(cpu.jit_write_bytes(address, bytes).is_some())
 }

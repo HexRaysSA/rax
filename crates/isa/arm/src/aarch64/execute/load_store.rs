@@ -505,48 +505,40 @@ impl AArch64Cpu {
         };
         let addr2 = address.wrapping_add(bytes as u64);
 
-        if v != 0 {
-            if l != 0 {
-                let first = self.read_vector_unit(address, bytes)?;
-                let second = self.read_vector_unit(addr2, bytes)?;
-                self.v[rt as usize] = first;
-                self.v[rt2 as usize] = second;
-            } else {
-                self.write_vector_unit(address, bytes, self.v[rt as usize])?;
-                self.write_vector_unit(addr2, bytes, self.v[rt2 as usize])?;
+        let privileged = self.current_el > 0 && (!unpriv || self.uao && self.has_uao_ext());
+        let (first, second) = (usize::from(rt), usize::from(rt2));
+        match (v != 0, l != 0) {
+            (true, true) if bytes == 4 => {
+                let values = self.read_pair(address, bytes, privileged)?;
+                self.v[first] = values.0.into();
+                self.v[second] = values.1.into();
             }
-        } else if bytes == 4 {
-            if l != 0 {
-                let val1 = self.mem_read_u32(address)?;
-                let val2 = self.mem_read_u32(addr2)?;
-                if ldpsw {
-                    self.set_x(rt, val1 as i32 as i64 as u64);
-                    self.set_x(rt2, val2 as i32 as i64 as u64);
-                } else {
-                    self.set_w(rt, val1);
-                    self.set_w(rt2, val2);
-                }
-            } else {
-                self.mem_write_u32(address, self.get_w(rt))?;
-                self.mem_write_u32(addr2, self.get_w(rt2))?;
+            (true, true) => {
+                let value = self.read_vector_unit(address, bytes)?;
+                self.v[second] = self.read_vector_unit(addr2, bytes)?;
+                self.v[first] = value;
             }
-        } else if l != 0 {
-            let (v1, v2) = if unpriv {
-                (
-                    self.mem_read_u64_unprivileged(address)?,
-                    self.mem_read_u64_unprivileged(addr2)?,
-                )
-            } else {
-                (self.mem_read_u64(address)?, self.mem_read_u64(addr2)?)
-            };
-            self.set_x(rt, v1);
-            self.set_x(rt2, v2);
-        } else if unpriv {
-            self.mem_write_u64_unprivileged(address, self.get_x(rt))?;
-            self.mem_write_u64_unprivileged(addr2, self.get_x(rt2))?;
-        } else {
-            self.mem_write_u64(address, self.get_x(rt))?;
-            self.mem_write_u64(addr2, self.get_x(rt2))?;
+            (true, false) if bytes == 4 => {
+                let values = (self.v[first] as u64, self.v[second] as u64);
+                self.write_pair(address, bytes, values, privileged)?;
+            }
+            (true, false) => {
+                self.write_vector_unit(address, bytes, self.v[first])?;
+                self.write_vector_unit(addr2, bytes, self.v[second])?;
+            }
+            (false, true) => {
+                let values = self.read_pair(address, bytes, privileged)?;
+                let extend = |value: u64| match ldpsw {
+                    true => value as i32 as i64 as u64,
+                    false => value,
+                };
+                self.set_x(rt, extend(values.0));
+                self.set_x(rt2, extend(values.1));
+            }
+            (false, false) => {
+                let values = (self.get_x(rt), self.get_x(rt2));
+                self.write_pair(address, bytes, values, privileged)?;
+            }
         }
 
         let suppress_load_wback = l != 0 && v == 0 && rn != 31 && (rn == rt || rn == rt2);

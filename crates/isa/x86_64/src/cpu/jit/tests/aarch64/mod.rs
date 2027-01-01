@@ -15,10 +15,12 @@ mod long_strings;
 mod masked_loads;
 mod memory;
 mod missed_operands;
+mod narrow_results;
 mod operand_lengths;
 mod ordering;
 mod page_loops;
 mod programs;
+mod recent_pages;
 mod returns;
 mod shared_lookups;
 mod stress;
@@ -34,6 +36,7 @@ mod verify;
 
 use std::sync::Arc;
 
+use rax_core::sync::kick::kick_bits;
 use vm_memory::{Bytes, GuestAddress, GuestMemory};
 
 use super::super::JitRegion;
@@ -200,6 +203,18 @@ impl Pair {
                 .write_slice(&[code, &[HLT]].concat(), GuestAddress(pc))
                 .expect("code fits into memory");
             machine.cpu.regs.rip = pc;
+        });
+    }
+
+    /// Like [`Self::load`] for one of several random programs. A branch of the one
+    /// before can have led to any bytes, also to those that the test changes now. The
+    /// CPUs do not see these writes, so they get the request of a device that writes
+    /// to code.
+    fn load_random(&mut self, pc: u64, code: &[u8]) {
+        self.load(pc, code);
+        self.both(|machine| {
+            machine.cpu.kick.raise(kick_bits::SMC);
+            machine.cpu.drain_smc();
         });
     }
 

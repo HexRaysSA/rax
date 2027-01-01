@@ -202,15 +202,38 @@ fn alternative_half_operands_are_numbers() {
     }
 }
 
+/// `FPConvertSVE()` clears AHP. An Apple M4 gives these results in streaming mode.
 #[test]
-fn vector_and_sve_conversions_write_alternative_half() {
+fn sve_conversions_ignore_the_alternative_format() {
+    let words = |value| in_every_lane(4, value);
+    let doublewords = |value| in_every_lane(8, value);
+    let infinity = f64::INFINITY.to_bits();
+    for (insn, operand, expected) in [
+        // fcvt z0.h, p0/m, z1.s, and z1.d, zero-extended to their containers
+        (0x6588_a020, words(0x7f80_0000), words(0x7c00)),
+        (0x65c8_a020, doublewords(infinity), doublewords(0x7c00)),
+        // fcvtnt z0.h, p0/m, z1.s
+        (0x6488_a020, words(0x7f80_0000), words(0x7c00_0000)),
+        // fcvt z0.s, p0/m, z1.h, and z0.d
+        (0x6589_a020, words(0x7c00), words(0x7f80_0000)),
+        (0x65c9_a020, doublewords(0x7c00), doublewords(infinity)),
+        // fcvtlt z0.s, p0/m, z1.h
+        (0x6489_a020, words(0x7c00_0000), words(0x7f80_0000)),
+    ] {
+        for fpcr in [0, FPCR_AHP] {
+            let cpu = run(insn, operand, 0, fpcr);
+            let context = format!("{insn:#010x}, FPCR {fpcr:#x}");
+            assert_eq!((cpu.v[0], cpu.fpsr), (expected, 0), "{context}");
+        }
+    }
+}
+
+#[test]
+fn vector_conversions_write_alternative_half() {
     let numbers = in_every_lane(4, 0x4780_0000);
     // fcvtn v0.4h, v1.4s
     let vector = run(0x0e21_6820, numbers, 0, FPCR_AHP);
-    assert_eq!(vector.v[0], 0x7c00_7c00_7c00_7c00);
-    // fcvt z0.h, p0/m, z1.s, whose result is zero-extended to its container.
-    let sve = run(0x6588_a020, numbers, 0, FPCR_AHP);
-    assert_eq!(sve.v[0], in_every_lane(4, 0x7c00));
+    assert_eq!((vector.v[0], vector.fpsr), (0x7c00_7c00_7c00_7c00, 0));
     // Half-precision arithmetic has infinities whatever FPCR.AHP is.
     let sum = run(0x1ee2_2820, 0x7bff, 0x7bff, FPCR_AHP); // fadd h0, h1, h2
     assert_eq!((sum.v[0], sum.fpsr), (0x7c00, FPSR_OFC | FPSR_IXC));

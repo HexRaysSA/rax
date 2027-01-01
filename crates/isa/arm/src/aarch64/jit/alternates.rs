@@ -9,16 +9,25 @@
 //! has inline code for such instructions, which leaves special operands to the CPU
 //! as well.
 //!
+//! Streaming mode ignores NEP. Native code then computes without it, on every host.
+//!
 //! Regions are compiled for the three bits that the CPU has, see
 //! [`super::cache`], so an instruction that changes them leaves a region.
+//!
+//! FZ16 and AHP are two more such bits on an AArch64 host without FEAT_FP16. It does
+//! not keep FZ16, and its lowerer computes with halves in single precision, for which
+//! both have to be clear. The CPU executes these instructions while one is set.
 
 use rax_model_arm::aarch64::alternate_controls::uses_alternate_controls;
 use rax_model_arm::aarch64::scalar_float::upper_elements;
 use rax_smir::ir::ops::{ArmRuntimeOp, OpKind, SmirOp};
 
 use super::words::traps_floating_point;
+use crate::aarch32::execute::fp_traps::ENABLES;
 use crate::aarch64::cpu::AArch64Cpu;
-use crate::aarch64::execute::math::{FPCR_AH, FPCR_ALTERNATE, FPCR_NEP, mask_fpcr};
+use crate::aarch64::execute::math::{
+    FPCR_AH, FPCR_AHP, FPCR_ALTERNATE, FPCR_FZ16, FPCR_NEP, mask_fpcr,
+};
 
 /// `MRS Xt, FPCR` without the register.
 const MRS_FPCR: u32 = 0xd53b_4400;
@@ -33,7 +42,66 @@ fn host_follows_controls() -> bool {
     follows
 }
 
+/// Whether instructions of the host compute with half precision. Code for x86-64 hosts
+/// is for one FPCR, which has the controls of halves as well.
+fn host_computes_halves() -> bool {
+    #[cfg(target_arch = "aarch64")]
+    {
+        use rax_core::extensions::aarch64::{Extensions, host};
+        host().contains(Extensions::FP16)
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    true
+}
+
+/// Whether the replacement for `raw` on a host without FEAT_FP16 converts halves, or
+/// may do so.
+#[cfg(target_arch = "aarch64")]
+fn computes_halves(raw: u32) -> bool {
+    use rax_core::extensions::aarch64::{Extensions, needed_by};
+    use rax_model_arm::common::fp_access::is_streaming_instruction;
+
+    let has_vectors = super::words::is_scalable(raw) || is_streaming_instruction(raw);
+    let halves = Extensions::FP16 | Extensions::FHM;
+    !needed_by(raw).common(halves).is_empty() || has_vectors && uses_alternate_controls(raw)
+}
+
 impl AArch64Cpu {
+    /// FZ16 and AHP if they are set and native code does not follow them.
+    fn half_controls(&self) -> u32 {
+        let set = self.fpcr & (FPCR_FZ16 | FPCR_AHP);
+        if set == 0 || host_computes_halves() {
+            0
+        } else {
+            set
+        }
+    }
+
+    /// Whether only the CPU executes `raw` with the controls of halves that are set.
+    pub(super) fn follows_half_controls(&self, raw: u32) -> bool {
+        #[cfg(target_arch = "aarch64")]
+        {
+            self.half_controls() != 0 && computes_halves(raw)
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            let _ = raw;
+            false
+        }
+    }
+
+    /// The bits of FPCR for which the code of a region is made.
+    pub(super) fn compiled_fpcr(&self) -> u32 {
+        // An AArch64 host computes with the FPCR of the guest, but some instructions
+        // need other code for FIZ, AH and NEP. If native code does not have these, it
+        // depends on the other controls too.
+        if cfg!(target_arch = "x86_64") || self.hidden_controls() & FPCR_ALTERNATE != 0 {
+            mask_fpcr(self.fpcr)
+        } else {
+            self.fpcr & FPCR_ALTERNATE | self.half_controls()
+        }
+    }
+
     /// Whether FPCR selects alternate handling of vector registers with FIZ, AH
     /// or NEP.
     pub(super) fn alternates_fp(&self) -> bool {
@@ -45,13 +113,16 @@ impl AArch64Cpu {
         self.fpcr & FPCR_ALTERNATE & !self.hidden_controls()
     }
 
-    /// The controls that are set and that the host does not keep.
+    /// The controls that are set and that the FPCR of native code does not have. The
+    /// host does not keep them, or the mode of the guest ignores them.
     pub(super) fn hidden_controls(&self) -> u32 {
-        if self.alternates_fp() && !host_follows_controls() {
-            self.fpcr & FPCR_ALTERNATE
+        let set = self.fpcr & FPCR_ALTERNATE;
+        let alternates = if set == 0 || !host_follows_controls() {
+            set
         } else {
-            0
-        }
+            set & !self.effective_fpcr()
+        };
+        alternates | self.half_controls() & FPCR_FZ16
     }
 
     /// The FPCR that native code computes with.
@@ -59,21 +130,23 @@ impl AArch64Cpu {
         u64::from(mask_fpcr(self.fpcr) & !self.hidden_controls())
     }
 
-    /// The FPCR of the guest while native code has `native`.
+    /// The FPCR of the guest while native code has `native`, which has no trap enables.
+    /// An instruction that sets them ends native code.
     pub(super) fn guest_fpcr(&self, native: u64) -> u32 {
-        mask_fpcr(native as u32) | self.hidden_controls()
+        let enables = self.fpcr & ENABLES;
+        mask_fpcr(native as u32) | self.hidden_controls() | enables
     }
 
-    /// Whether only the CPU may execute `raw` because it moves FIZ, AH and NEP: to
-    /// FPCR, or from there if the host does not keep them.
+    /// Whether only the CPU may execute `raw` because it moves controls that native code
+    /// is made for: to FPCR, or from there if native code does not have them.
     pub(super) fn moves_alternate_controls(&self, raw: u32) -> bool {
-        let changes = self.has_alternate_fp() || self.alternates_fp();
+        let changes = self.has_alternate_fp() || self.alternates_fp() || !host_computes_halves();
         changes && traps_floating_point(raw) || raw & !31 == MRS_FPCR && self.hidden_controls() != 0
     }
 
     /// Whether the result of `raw` may depend on the controls that are set.
     pub(super) fn follows_alternate_controls(&self, raw: u32) -> bool {
-        self.alternates_fp() && uses_alternate_controls(raw)
+        self.effective_fpcr() & FPCR_ALTERNATE != 0 && uses_alternate_controls(raw)
     }
 
     /// The operation for the guest instruction `raw` if the host gives a longer
@@ -105,10 +178,10 @@ impl AArch64Cpu {
             let [operation] = ordinary else {
                 return None;
             };
-            if self.hidden_controls() == 0 {
+            if host_follows_controls() {
                 return None;
             }
-            let kind = with_hidden_controls(raw, &operation.kind, self.fpcr)?;
+            let kind = with_hidden_controls(raw, &operation.kind, self.effective_fpcr())?;
             Some(SmirOp::new(operation.id, operation.guest_pc, kind))
         }
         #[cfg(not(target_arch = "aarch64"))]
@@ -126,7 +199,9 @@ impl AArch64Cpu {
             _ if !host_follows_controls() => false,
             // An SVE instruction has the results of all elements.
             OpKind::ArmHost(host) => {
-                host.raw == raw || self.fpcr & FPCR_NEP == 0 || upper_elements(host.raw).is_none()
+                host.raw == raw
+                    || self.effective_fpcr() & FPCR_NEP == 0
+                    || upper_elements(host.raw).is_none()
             }
             OpKind::ArmRuntime(ArmRuntimeOp::Sequence(_)) => true,
             _ => false,

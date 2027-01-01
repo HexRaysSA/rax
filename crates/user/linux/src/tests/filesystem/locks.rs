@@ -132,6 +132,12 @@ fn flock_checks_the_command_then_the_descriptor() {
 
 #[test]
 fn flock_locks_belong_to_the_description() {
+    // A copy of the last descriptor in the process of another test would keep the lock.
+    if rax_user_core::test_support::fork::isolated(
+        "tests::filesystem::locks::flock_locks_belong_to_the_description",
+    ) {
+        return;
+    }
     let mut h = Harness::new(LinuxAbi::Aarch64);
     let f = TempFile::new("flock-owner");
     let a = open(&mut h, &f.0, O_RDONLY);

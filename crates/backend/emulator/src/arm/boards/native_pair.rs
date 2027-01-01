@@ -462,7 +462,8 @@ impl<B: NativeBoard> Pair<B> {
             // The interpreter runs these accesses while it is compared.
             return;
         }
-        assert!(stats.system > ROUNDS as u64, "{stats:?}");
+        // Once both pages have a translation, the code copies the bytes itself.
+        assert!(stats.system < 10, "{stats:?}");
         assert_eq!(stats.callouts, 0, "{stats:?}");
         self.assert_native_share(90);
     }

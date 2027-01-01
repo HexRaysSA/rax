@@ -14,7 +14,7 @@ use crate::lower::cross::arm::aarch32::region::scalar::{
     Binary, Precision, Rounding, Scalar, Unary,
 };
 
-/// Holds the result of an operation that does not read its destination.
+/// Holds a result that has no copy.
 const D: Reg = 0;
 /// Hold halves, which have no copy.
 const N: Reg = 1;
@@ -40,9 +40,9 @@ fn two_source(op: Binary, precision: Precision, d: Reg, n: Reg, m: Reg) -> u32 {
         | u32::from(d)
 }
 
-/// Operation of the one-source class with its result in [`D`].
-fn one_source(opcode: u32, precision: Precision, m: Reg) -> u32 {
-    0x1e20_4000 | format(precision) | opcode << 15 | u32::from(m) << 5 | u32::from(D)
+/// Operation of the one-source class.
+fn one_source(opcode: u32, precision: Precision, d: Reg, m: Reg) -> u32 {
+    0x1e20_4000 | format(precision) | opcode << 15 | u32::from(m) << 5 | u32::from(d)
 }
 
 /// The `rmode` and `opcode` fields of a conversion to an integer.
@@ -68,7 +68,32 @@ fn integer_conversion(precision: Precision, fraction: u8) -> u32 {
     base | format(precision)
 }
 
-/// Whether the host has the instructions for `scalar`.
+/// Conversion of the integer in one S register to a single in another, with the
+/// number of fraction bits.
+fn single_from_word(signed: bool, fraction: u8, d: Reg, m: Reg) -> u32 {
+    let base = if fraction == 0 {
+        0x5e21_d800
+    } else {
+        0x5f00_e400 | (64 - u32::from(fraction)) << 16
+    };
+    base | u32::from(!signed) << 29 | u32::from(m) << 5 | u32::from(d)
+}
+
+/// The opposite conversion. `None` if there is no such instruction.
+fn word_from_single(signed: bool, fraction: u8, rounding: Rounding, d: Reg, m: Reg) -> Option<u32> {
+    let base = match (rounding, fraction) {
+        (Rounding::Nearest, 0) => 0x5e21_a800,
+        (Rounding::MinusInfinity, 0) => 0x5e21_b800,
+        (Rounding::TiesAway, 0) => 0x5e21_c800,
+        (Rounding::PlusInfinity, 0) => 0x5ea1_a800,
+        (Rounding::Zero, 0) => 0x5ea1_b800,
+        (Rounding::Zero, _) => 0x5f00_fc00 | (64 - u32::from(fraction)) << 16,
+        _ => return None,
+    };
+    Some(base | u32::from(!signed) << 29 | u32::from(m) << 5 | u32::from(d))
+}
+
+/// Whether the host has the instructions for `scalar`, or replacements of them.
 pub(super) fn is_supported(scalar: &Scalar, features: &HostFeatures) -> bool {
     match scalar {
         Scalar::Binary { precision, .. }
@@ -104,10 +129,12 @@ impl Emitter {
             } => {
                 let n = self.operand(view(precision, n));
                 let m = self.operand(view(precision, m));
-                self.asm.word(two_source(op, precision, D, n, m));
+                let result = view(precision, d);
+                let d = self.destination(result);
+                self.asm.word(two_source(op, precision, d, n, m));
                 let is_sum = matches!(op, Binary::Add | Binary::Subtract);
-                self.check_result(D, precision, is_sum, special);
-                self.result(D, view(precision, d));
+                self.check_result(d, precision, is_sum, special);
+                self.result(d, result);
             }
             Scalar::MultiplyAccumulate {
                 negates_product,
@@ -162,11 +189,13 @@ impl Emitter {
                 m,
             } => {
                 let m = self.operand(view(precision, m));
-                self.asm.word(one_source(op as u32, precision, m));
+                let result = view(precision, d);
+                let d = self.destination(result);
+                self.asm.word(one_source(op as u32, precision, d, m));
                 if op == Unary::SquareRoot {
-                    self.check_result(D, precision, false, special);
+                    self.check_result(d, precision, false, special);
                 }
-                self.result(D, view(precision, d));
+                self.result(d, result);
             }
             Scalar::Compare {
                 signals,
@@ -185,6 +214,7 @@ impl Emitter {
                 // well.
                 let (moved, n, m) = if precision == Precision::Half {
                     for (vt, first) in [(N, n), (M, m)] {
+                        self.settle(View { first, words: 1 });
                         let offset = u32::from(first) * 4;
                         self.asm.transfer(Transfer::LdrH, vt, VECTOR, offset);
                     }
@@ -193,15 +223,17 @@ impl Emitter {
                     let n = self.operand(view(precision, n));
                     (precision, n, self.operand(view(precision, m)))
                 };
+                let result = view(precision, d);
+                let d = self.destination(result);
                 self.asm.word(
                     0x1e20_0c00
                         | format(moved)
                         | u32::from(m) << 16
                         | (condition as u32) << 12
                         | u32::from(n) << 5
-                        | u32::from(D),
+                        | u32::from(d),
                 );
-                self.result(D, view(precision, d));
+                self.result(d, result);
             }
             Scalar::Round {
                 rounding,
@@ -220,8 +252,10 @@ impl Emitter {
                     Rounding::TiesAway => 12,
                 };
                 let m = self.operand(view(precision, m));
-                self.asm.word(one_source(opcode, precision, m));
-                self.result(D, view(precision, d));
+                let result = view(precision, d);
+                let d = self.destination(result);
+                self.asm.word(one_source(opcode, precision, d, m));
+                self.result(d, result);
             }
             Scalar::Resize { from, to, d, m } => {
                 let m = self.operand_at(from, m);
@@ -230,16 +264,24 @@ impl Emitter {
                     Precision::Double => 5,
                     Precision::Half => 7,
                 };
-                self.asm.word(one_source(opcode, from, m));
-                self.check_result(D, to, false, special);
-                self.result_at(to, d);
+                if to == Precision::Half {
+                    self.asm.word(one_source(opcode, from, D, m));
+                    self.check_result(D, to, false, special);
+                    self.write_half(D, d);
+                } else {
+                    let result = view(to, d / 4);
+                    let d = self.destination(result);
+                    self.asm.word(one_source(opcode, from, d, m));
+                    self.check_result(d, to, false, special);
+                    self.result(d, result);
+                }
             }
             Scalar::ToBrain { d, m } => {
                 const BFCVT: u32 = 6;
                 let m = self.operand_at(Precision::Single, m);
                 // The encoding has the type field of double precision.
-                self.asm.word(one_source(BFCVT, Precision::Double, m));
-                self.result_at(Precision::Half, d);
+                self.asm.word(one_source(BFCVT, Precision::Double, D, m));
+                self.write_half(D, d);
             }
             Scalar::FromInteger {
                 signed,
@@ -249,16 +291,25 @@ impl Emitter {
                 d,
                 m,
             } => {
+                let result = view(precision, d);
+                if precision == Precision::Single && bits == 32 {
+                    let m = self.operand(view(precision, m));
+                    let d = self.destination(result);
+                    self.asm.word(single_from_word(signed, fraction, d, m));
+                    self.result(d, result);
+                    return;
+                }
                 let size = if bits == 16 { 1 } else { 2 };
                 self.element_to_core(T0, m * 4, size, signed && bits == 16);
                 let opcode = 0b010 | u32::from(!signed);
+                let d = self.destination(result);
                 self.asm.word(
                     integer_conversion(precision, fraction)
                         | opcode << 16
                         | u32::from(T0) << 5
-                        | u32::from(D),
+                        | u32::from(d),
                 );
-                self.result(D, view(precision, d));
+                self.result(d, result);
             }
             Scalar::ToInteger {
                 signed,
@@ -271,6 +322,16 @@ impl Emitter {
                 m,
             } => {
                 let m = self.operand(view(precision, m));
+                if precision == Precision::Single
+                    && words == 1
+                    && let Some(word) = word_from_single(signed, fraction, rounding, 0, m)
+                {
+                    let result = View { first: d, words };
+                    let d = self.destination(result);
+                    self.asm.word(word | u32::from(d));
+                    self.result(d, result);
+                    return;
+                }
                 self.asm.word(
                     integer_conversion(precision, fraction)
                         | conversion(rounding, signed)
@@ -370,22 +431,20 @@ impl Emitter {
         if byte % 4 == 0 {
             return self.operand(view(precision, byte / 4));
         }
+        self.settle(View::word_at(byte));
         self.asm
             .transfer(Transfer::LdrH, M, VECTOR, u32::from(byte));
         M
     }
 
-    /// Stores [`D`] at a byte offset of the register file. A half-precision
-    /// result leaves the other halfword.
-    fn result_at(&mut self, precision: Precision, byte: u8) {
-        let view = view(precision, byte / 4);
-        if precision == Precision::Half {
-            self.asm
-                .transfer(Transfer::StrH, D, VECTOR, u32::from(byte));
-            self.written(view);
-        } else {
-            self.result(D, view);
-        }
+    /// Stores a half at a byte offset of the register file. The other halfword
+    /// of the word stays as it is.
+    fn write_half(&mut self, vt: Reg, byte: u8) {
+        let word = View::word_at(byte);
+        self.settle(word);
+        self.asm
+            .transfer(Transfer::StrH, vt, VECTOR, u32::from(byte));
+        self.written(word);
     }
 }
 
@@ -398,6 +457,9 @@ mod tests {
     fn class_encodings_match_the_reference_assembler() {
         let gpr = u32::from(T0);
         let from_single = u32::from(N) << 5;
+        let to_word = |signed, fraction, rounding| {
+            word_from_single(signed, fraction, rounding, 3, 9).unwrap()
+        };
         for (word, expected) in [
             // fnmul s0, s1, s2
             (
@@ -405,7 +467,31 @@ mod tests {
                 0x1e22_8820,
             ),
             // fsqrt d0, d2
-            (one_source(3, Precision::Double, 2), 0x1e61_c040),
+            (one_source(3, Precision::Double, D, 2), 0x1e61_c040),
+            // ucvtf s3, s9
+            (single_from_word(false, 0, 3, 9), 0x7e21_d923),
+            // scvtf s3, s9
+            (single_from_word(true, 0, 3, 9), 0x5e21_d923),
+            // ucvtf s3, s9, #5
+            (single_from_word(false, 5, 3, 9), 0x7f3b_e523),
+            // scvtf s3, s9, #5
+            (single_from_word(true, 5, 3, 9), 0x5f3b_e523),
+            // fcvtzs s3, s9
+            (to_word(true, 0, Rounding::Zero), 0x5ea1_b923),
+            // fcvtzu s3, s9
+            (to_word(false, 0, Rounding::Zero), 0x7ea1_b923),
+            // fcvtns s3, s9
+            (to_word(true, 0, Rounding::Nearest), 0x5e21_a923),
+            // fcvtps s3, s9
+            (to_word(true, 0, Rounding::PlusInfinity), 0x5ea1_a923),
+            // fcvtms s3, s9
+            (to_word(true, 0, Rounding::MinusInfinity), 0x5e21_b923),
+            // fcvtau s3, s9
+            (to_word(false, 0, Rounding::TiesAway), 0x7e21_c923),
+            // fcvtzs s3, s9, #5
+            (to_word(true, 5, Rounding::Zero), 0x5f3b_fd23),
+            // fcvtzu s3, s9, #5
+            (to_word(false, 5, Rounding::Zero), 0x7f3b_fd23),
             // fcvtas w15, s1
             (
                 integer_conversion(Precision::Single, 0)

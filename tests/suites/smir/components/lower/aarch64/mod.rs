@@ -99,20 +99,18 @@ fn try_lower_ops(kinds: Vec<OpKind>) -> Result<Vec<u8>, LowerError> {
 }
 
 fn lower_ops(kinds: Vec<OpKind>) -> Vec<u8> {
-    let mut builder = FunctionBuilder::new(FunctionId(0), 0);
-    for kind in kinds {
-        builder.push_op(0, kind);
-    }
-    builder.set_terminator(Terminator::Return { values: vec![] });
-    let func = builder.finish();
+    lower_with_extensions(&func_with_ops(kinds))
+}
 
+/// Lowers for a host with the extensions that the expected words need.
+fn lower_with_extensions(func: &SmirFunction) -> Vec<u8> {
     let mut lowerer = Aarch64Lowerer::new();
     lowerer.set_lse_available_for_test(true);
     lowerer.set_dotprod_available_for_test(true);
     lowerer.set_i8mm_available_for_test(true);
     lowerer.set_bf16_available_for_test(true);
     lowerer.set_pmull_available_for_test(true);
-    lowerer.lower_function(&func).unwrap();
+    lowerer.lower_function(func).unwrap();
     lowerer.finalize().unwrap()
 }
 

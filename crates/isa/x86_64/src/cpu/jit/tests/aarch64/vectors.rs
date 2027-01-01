@@ -12,6 +12,7 @@
 
 use std::collections::BTreeMap;
 
+use rax_core::extensions::aarch64::{Extensions, without};
 use rax_smir::ir::types::SourceArch;
 use rax_smir::lift::x86_64::{X86_64Lifter, X86LiftMode};
 use rax_smir::lift::{LiftContext, SmirLifter};
@@ -105,6 +106,9 @@ pub(super) enum Arithmetic {
     /// As on a host without FEAT_AFP, where native code checks the operands and
     /// the results.
     WithoutAfp,
+    /// As on an Armv8.0 host, which also lacks the instructions that round to the
+    /// integers of a certain size.
+    Armv8,
 }
 
 impl Arithmetic {
@@ -113,6 +117,7 @@ impl Arithmetic {
         match self {
             Self::Host => test(),
             Self::WithoutAfp => without_afp_for_test(test),
+            Self::Armv8 => without(Extensions::OPTIONAL, test),
         }
     }
 }
@@ -496,6 +501,11 @@ fn mode16_vector_operands_match_the_interpreter() {
 #[test]
 fn mode64_vector_operands_match_the_interpreter_without_afp() {
     sweep(Mode::Long, Arithmetic::WithoutAfp, randomize);
+}
+
+#[test]
+fn mode64_vector_operands_match_the_interpreter_on_armv8() {
+    sweep(Mode::Long, Arithmetic::Armv8, randomize);
 }
 
 /// Native code has to leave an instruction to the interpreter if a control

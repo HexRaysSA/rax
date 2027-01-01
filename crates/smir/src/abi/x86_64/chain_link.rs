@@ -10,6 +10,13 @@
 //! the next one in `host_address` only has a routine as its linked address, which
 //! restores the flags and removes the frame.
 //!
+//! The host has its own MXCSR there, and that of the guest is in the state. To
+//! exchange the two costs more than the rest of a transfer. A region that uses the
+//! guest MXCSR therefore leaves it in the host and jumps to
+//! [`X86ChainEntry::mxcsr_address`](super::X86ChainEntry). A region that uses it as
+//! well has an entry there that does not load it. For all others, the address is
+//! that of a routine that ends the use and continues at the linked address.
+//!
 //! To store the flags costs more than most guest instructions. The word can have
 //! a recipe instead, which says how to compute them from two other words: the
 //! operands of the instruction that has set them, or its result. The routine at
@@ -46,6 +53,26 @@ pub const X86_LINK_RETURN_AT_RBP: i32 = 128;
 
 /// Offset from RBP to the end of the words.
 pub const X86_LINK_END_AT_RBP: i32 = 136;
+
+/// Where a region that keeps its frame can continue in another one, as offsets in
+/// the code of the latter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct X86LinkedEntry {
+    /// The entry for a host with its own MXCSR.
+    pub linked: usize,
+    /// The entry for a host with the guest MXCSR, if the region uses it.
+    pub with_mxcsr: Option<usize>,
+}
+
+impl X86LinkedEntry {
+    /// The same entries `distance` bytes behind.
+    pub fn behind(self, distance: usize) -> Self {
+        Self {
+            linked: self.linked + distance,
+            with_mxcsr: self.with_mxcsr.map(|offset| offset + distance),
+        }
+    }
+}
 
 /// Byte of the word of the flags that tells whether it is a recipe, and bit that
 /// a recipe has clear there.

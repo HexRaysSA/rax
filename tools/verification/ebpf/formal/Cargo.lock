@@ -862,6 +862,7 @@ dependencies = [
 name = "rax-smir-x86_64"
 version = "0.1.0"
 dependencies = [
+ "rax-core",
  "rax-model-x86_64",
  "rax-smir",
  "rax-smir-interpreter",

@@ -612,6 +612,15 @@ impl VCpu for Aarch64Vcpu {
                 any(target_arch = "x86_64", target_arch = "aarch64")
             ))]
             let use_jit_burst = rax_isa_arm::aarch64::AArch64Cpu::jit_burst_globally_enabled();
+            // Without the clock of the host, the length of a turn is part of the
+            // behavior of the machine.
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            let may_end_early = use_jit_burst
+                && self.cpu.pc_bounds().is_none()
+                && self.cpu.system_counter_state().is_some();
 
             let is_within = |cpu: &AArch64Cpu| {
                 let pc = cpu.get_pc();
@@ -624,6 +633,20 @@ impl VCpu for Aarch64Vcpu {
                     return Ok(RetirementRun {
                         retired,
                         stop: RetirementStop::Exit(exit),
+                    });
+                }
+                // The interpreter would execute the rest of the turn, and in the next
+                // turn the rest of a pass through the region. Every turn uses at least
+                // half of its budget, so that a small one makes progress.
+                #[cfg(all(
+                    feature = "smir-jit",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                ))]
+                if may_end_early && remaining <= budget / 2 && self.cpu.jit_turn_is_short(remaining)
+                {
+                    return Ok(RetirementRun {
+                        retired: self.cpu.instruction_count().wrapping_sub(slice_start),
+                        stop: RetirementStop::StateChange,
                     });
                 }
                 #[cfg(all(

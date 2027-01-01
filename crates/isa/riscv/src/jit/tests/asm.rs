@@ -59,6 +59,10 @@ pub fn mul(rd: u32, rs1: u32, rs2: u32) -> u32 {
     r_type(0x33, 0, 1, rd, rs1, rs2)
 }
 
+pub fn lbu(rd: u32, rs1: u32, imm: i32) -> u32 {
+    i_type(0x03, 4, rd, rs1, imm)
+}
+
 pub fn lhu(rd: u32, rs1: u32, imm: i32) -> u32 {
     i_type(0x03, 5, rd, rs1, imm)
 }
@@ -71,7 +75,11 @@ pub fn ld(rd: u32, rs1: u32, imm: i32) -> u32 {
     i_type(0x03, 3, rd, rs1, imm)
 }
 
-fn store(funct3: u32, rs2: u32, rs1: u32, imm: i32) -> u32 {
+pub fn fld(rd: u32, rs1: u32, imm: i32) -> u32 {
+    i_type(0x07, 3, rd, rs1, imm)
+}
+
+fn s_type(opcode: u32, funct3: u32, rs2: u32, rs1: u32, imm: i32) -> u32 {
     assert!((-2048..2048).contains(&imm), "{imm}");
     let imm = imm as u32;
     ((imm >> 5 & 0x7f) << 25)
@@ -79,7 +87,19 @@ fn store(funct3: u32, rs2: u32, rs1: u32, imm: i32) -> u32 {
         | (rs1 << 15)
         | (funct3 << 12)
         | ((imm & 0x1f) << 7)
-        | 0x23
+        | opcode
+}
+
+fn store(funct3: u32, rs2: u32, rs1: u32, imm: i32) -> u32 {
+    s_type(0x23, funct3, rs2, rs1, imm)
+}
+
+pub fn fsd(rs2: u32, rs1: u32, imm: i32) -> u32 {
+    s_type(0x27, 3, rs2, rs1, imm)
+}
+
+pub fn sb(rs2: u32, rs1: u32, imm: i32) -> u32 {
+    store(0, rs2, rs1, imm)
 }
 
 pub fn sw(rs2: u32, rs1: u32, imm: i32) -> u32 {

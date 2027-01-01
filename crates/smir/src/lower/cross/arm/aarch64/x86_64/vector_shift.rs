@@ -5,6 +5,7 @@ use crate::ir::types::{ShiftOp, SrcOperand, VLaneOp, VReg, VecElementType, VecWi
 use crate::lower::LowerError;
 use crate::lower::regalloc::PhysReg;
 use crate::lower::x86_64::X86Cond;
+use crate::lower::x86_64::older_hosts::steps::{Insn, insn};
 
 use super::Aarch64X86_64Lowerer;
 use super::asm::*;
@@ -267,20 +268,15 @@ impl Aarch64X86_64Lowerer {
         src: PhysReg,
         counts: PhysReg,
     ) {
-        if !self.host.avx2 {
+        if !self.host.avx2 && !self.host.sse42 {
             let shift = common_shift(opcode, double);
             return self.emit_sse2_element_shift(shift, double, dst, src, counts);
         }
-        self.asm().emit_vex_rrr(
-            X86VecMap::Map0F38,
-            X86SsePrefix::OpSize,
-            VecWidth::V128,
-            double,
-            opcode,
-            dst,
-            src,
-            counts,
-        );
+        let shift = Insn {
+            wide: double,
+            ..insn(2, 1, opcode)
+        };
+        self.emit_modern(self.host.avx2, shift, [dst, src, counts], None);
     }
 
     fn lower_shift_by_register(

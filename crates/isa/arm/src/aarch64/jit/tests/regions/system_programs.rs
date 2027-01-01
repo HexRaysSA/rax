@@ -60,7 +60,7 @@ fn setting(name: &str, default: u64) -> u64 {
 }
 
 /// A load or store of X0 to X7 or V0 to V7 through one of the bases.
-fn access(random: &mut Random) -> Vec<u32> {
+pub(super) fn access(random: &mut Random) -> Vec<u32> {
     let register = random.below(8) as u32;
     let second = (register + 1 + random.below(7) as u32) % 8;
     let base = BASES.start() + random.below(4) as u32;

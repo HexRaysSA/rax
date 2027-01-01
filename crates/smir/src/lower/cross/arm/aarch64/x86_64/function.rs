@@ -9,6 +9,7 @@ use crate::optimize::page_loops::{PageLoops, Role};
 use super::Aarch64X86_64Lowerer;
 use super::block_registers::BlockRegisters;
 use super::exclusive::{ExclusiveValue, uses_monitor};
+use super::flag_plan::FlagOptions;
 use super::homes::Homes;
 use super::integer::{AddSub, Logic};
 use super::region::{Exits, Fused, RegionPlan, Temporary, may_exit};
@@ -35,6 +36,8 @@ impl Aarch64X86_64Lowerer {
         self.call_block = None;
         self.sse2_block = None;
         self.monitor = None;
+        self.armed_blocks.clear();
+        self.open_loads.clear();
         self.homes = Homes::default();
         self.active_runs.clear();
         self.free_address_slots.clear();
@@ -42,6 +45,7 @@ impl Aarch64X86_64Lowerer {
         self.renaming = None;
         self.host_nzcv = None;
         self.next_condition = None;
+        self.waiting_compare = None;
         self.hot_helper_calls = 0;
     }
 
@@ -87,7 +91,11 @@ impl Aarch64X86_64Lowerer {
         if self.any_operation(func, writes_fpcr) {
             self.controls.forget();
         }
-        self.region = RegionPlan::new(func, &self.exits(), copies);
+        let flags = FlagOptions {
+            compares_again: self.linked.is_some(),
+            has_markers: self.captures_nzcv(),
+        };
+        self.region = RegionPlan::new(func, &self.exits(), copies, flags);
         self.plan_retirement(func);
         self.omit_frame = self.needs_no_frame(func);
         self.uses_host_fp = self.any_operation(func, |kind| self.uses_float_environment(kind));
@@ -168,7 +176,7 @@ impl Aarch64X86_64Lowerer {
         if inline_exclusives && self.any_operation(func, uses_monitor) {
             self.reserve_monitor();
         }
-        self.find_armed_blocks(func);
+        self.find_armed_monitors(func);
         if self.linked.is_some() {
             // The pointers in the guest state are not null.
             return;
@@ -232,7 +240,7 @@ impl Aarch64X86_64Lowerer {
             self.operation = index;
             let position = positions::Position::Instruction(op.guest_pc);
             positions::note(self.code.position(), position);
-            let lowered = self.lower_conditional_compare(&block.ops[index..])?;
+            let lowered = self.lower_conditional_compare(block)?;
             if lowered == 0 {
                 self.next_condition = next_condition(&block.ops[index + 1..]);
                 self.lower_operation(op, registers.dests(index), registers.sources(index))?;
@@ -300,7 +308,6 @@ impl Aarch64X86_64Lowerer {
             self.emit_synchronize_fpsr();
         }
         self.emit_hand_off_before(&op.kind);
-        self.monitor_may_be_armed = self.is_armed_behind(&op.kind, self.monitor_may_be_armed);
         let defined = self.defined_temporaries(dests);
         self.assign_temporaries(&defined, self.operation);
         self.dispatch(op)

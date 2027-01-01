@@ -194,6 +194,7 @@ impl MemoryDomain {
         self.drain_direct_writes();
         self.revoke_direct_stores();
         let mut guards = self.lock();
+        guards.close_all_granules();
         for (index, allocation) in self.allocations.iter().enumerate() {
             if writes
                 .spans

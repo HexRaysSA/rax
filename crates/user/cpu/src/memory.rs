@@ -76,6 +76,12 @@ pub trait CpuAddressSpace: A32AddressSpace + FlatTranslation + Send + Sync + 'st
         self.jit_ram_page_host_ptr(page, true)
     }
 
+    /// Host address of the page at `page` for the exclusive accesses of native code,
+    /// which use [`Monitor::open_granule`].
+    fn writable_page(&self, page: u64) -> Option<*mut u8> {
+        self.jit_ram_page_host_ptr(page, true)
+    }
+
     /// Store `bytes` for the CPU that owns `monitor`.
     fn store(
         &self,
@@ -118,6 +124,10 @@ impl CpuAddressSpace for AddressSpace {
 
     fn direct_store_page(&self, page: u64, monitor: &Monitor) -> Option<*mut u8> {
         AddressSpace::direct_store_page(self, page, monitor)
+    }
+
+    fn writable_page(&self, page: u64) -> Option<*mut u8> {
+        AddressSpace::writable_page(self, page)
     }
 
     fn store(&self, address: u64, bytes: &[u8], monitor: &Monitor) -> Result<(), GuestMemoryFault> {

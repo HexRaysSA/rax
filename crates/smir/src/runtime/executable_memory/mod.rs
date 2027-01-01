@@ -1,6 +1,8 @@
 //! Executable-code allocation and platform mapping ownership.
 
 mod dump;
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+mod map_jit;
 #[cfg(any(target_os = "linux", all(target_arch = "aarch64", target_os = "macos")))]
 mod slab;
 
@@ -146,20 +148,9 @@ impl ExecutableMemory {
     /// JIT memory is already in execute mode by default.
     #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
     fn map_code(code: &[u8], len: usize) -> Result<*mut u8, ExecMemError> {
-        let ptr = unsafe {
-            libc::mmap(
-                core::ptr::null_mut(),
-                len,
-                libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC,
-                libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_JIT,
-                -1,
-                0,
-            )
-        };
-        if ptr == libc::MAP_FAILED {
-            return Err(ExecMemError::Mmap);
-        }
-        let ptr = ptr as *mut u8;
+        let ptr = map_jit::map(len).ok_or(ExecMemError::Mmap)?;
+        // SAFETY: the new mapping has `len` bytes, at least as many as `code`, and only
+        // this thread knows it. The thread can write to it in between.
         unsafe {
             libc::pthread_jit_write_protect_np(0);
             core::ptr::copy_nonoverlapping(code.as_ptr(), ptr, code.len());

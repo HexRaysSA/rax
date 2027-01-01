@@ -27,7 +27,7 @@ const DIVISORS: [u32; 8] = [1, 2, 3, 8, 10, 0x100, 0x8000, 0x4000_0000];
 const WIDE: u8 = 8;
 
 impl Generator {
-    fn pick<T: Copy>(&mut self, values: &[T]) -> T {
+    pub(in super::super) fn pick<T: Copy>(&mut self, values: &[T]) -> T {
         values[self.below(values.len())]
     }
 
@@ -41,8 +41,8 @@ impl Generator {
     }
 
     /// CMP of a chain register, which defines every status flag.
-    fn comparison(&mut self) -> Vec<u8> {
-        let register = self.pick(&REGISTERS);
+    pub(in super::super) fn comparison(&mut self) -> Vec<u8> {
+        let register = self.pick(self.registers);
         let size = self.size();
         let mut bytes = operation(size, &[0x83], 7, register);
         bytes.push(self.immediate());
@@ -53,8 +53,8 @@ impl Generator {
     /// leaves flags undefined comes with a comparison.
     fn link(&mut self) -> Vec<u8> {
         let size = self.size();
-        let register = self.pick(&REGISTERS);
-        let other = self.pick(&REGISTERS);
+        let register = self.pick(self.registers);
+        let other = self.pick(self.registers);
         match self.below(23) {
             // ROL, ROR, SHL, SHR and SAR by an immediate.
             0..=4 => {
@@ -77,7 +77,7 @@ impl Generator {
             }
             // LEA of a base, a scaled index and a displacement.
             7 => {
-                let index = self.pick(&REGISTERS);
+                let index = self.pick(self.registers);
                 let extensions = (register >> 3) << 2 | (index >> 3) << 1 | other >> 3;
                 let scale = self.below(4) as u8;
                 vec![
@@ -158,8 +158,8 @@ impl Generator {
     /// of its encoding, or whose operand is not a general-purpose register.
     fn fixed_operands(&mut self) -> Vec<u8> {
         let size = self.size();
-        let register = self.pick(&REGISTERS);
-        let other = self.pick(&REGISTERS);
+        let register = self.pick(self.registers);
+        let other = self.pick(self.registers);
         let vector = self.pick(&[0, 1]);
         let modrm = |field: u8, operand: u8| 0xC0 | (field & 7) << 3 | operand & 7;
         let rex = |field: u8, operand: u8| 0x40 | size | (field >> 3) << 2 | operand >> 3;
@@ -223,7 +223,7 @@ impl Generator {
 
     /// Links with instructions that read the flags or access memory between
     /// them.
-    fn chains(&mut self) -> Vec<Item> {
+    pub(in super::super) fn chains(&mut self) -> Vec<Item> {
         let count = 4 + self.below(22);
         (0..count)
             .map(|_| match self.below(5) {
@@ -235,7 +235,7 @@ impl Generator {
 }
 
 /// `opcode` with a register field and a register operand.
-fn operation(size: u8, opcode: &[u8], field: u8, operand: u8) -> Vec<u8> {
+pub(in super::super) fn operation(size: u8, opcode: &[u8], field: u8, operand: u8) -> Vec<u8> {
     let mut bytes = vec![0x40 | size | (field >> 3) << 2 | operand >> 3];
     bytes.extend(opcode);
     bytes.push(0xC0 | (field & 7) << 3 | operand & 7);
@@ -302,5 +302,5 @@ fn high_byte_encodings_keep_their_registers() {
 
 #[test]
 fn optimized_scalar_chains_match_the_interpreter() {
-    compare_loops("scalar chains", Generator::chains);
+    compare_loops("scalar chains", &REGISTERS, Generator::chains);
 }

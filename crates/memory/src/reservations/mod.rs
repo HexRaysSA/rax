@@ -3,6 +3,7 @@
 //! Views retain their own address maps but share allocation locks. Acquire those
 //! locks in host-address order, then monitor slots. No device or translation
 //! callback runs under these locks. External raw aliases remain caller-owned.
+//! Compiled code can make exclusive accesses without the locks, see [`OpenGranule`].
 use super::atomic_ram;
 use super::code_pages::CodePageDirectory;
 pub use rax_core::sync::kick::VcpuKick;
@@ -16,6 +17,7 @@ mod atomic;
 mod device;
 mod direct;
 mod journal;
+mod open_granules;
 mod processors;
 mod write_watch;
 
@@ -23,6 +25,7 @@ pub use device::DeviceMemory;
 pub(crate) use direct::DirectWriters;
 pub use direct::DirectWrites;
 pub use journal::DeviceJournal;
+pub use open_granules::{OpenGranule, OpenedGranule};
 pub use write_watch::{WriteSnapshot, WriteWatch};
 
 /// Raw RAM fast paths use tracked stores while a stopped-writer-created
@@ -339,6 +342,7 @@ fn slot_lock(slot: &Slot) -> MutexGuard<'_, Option<PhysicalReservation>> {
 struct State {
     monitors: Vec<Weak<Slot>>,
     writes: Vec<Weak<write_watch::WatchedWrites>>,
+    open: open_granules::OpenGranules,
 }
 struct Allocation {
     key: PhysicalKey,
@@ -625,7 +629,8 @@ impl MemoryDomain {
         match allocation.state.lock() {
             Ok(guard) => guard,
             Err(error) => {
-                let guard = error.into_inner();
+                let mut guard = error.into_inner();
+                guard.open.close_all();
                 for monitor in guard.monitors.iter().filter_map(Weak::upgrade) {
                     monitor.take();
                 }
@@ -646,7 +651,8 @@ impl MemoryDomain {
     pub fn freeze(&self) -> FrozenDomain<'_> {
         self.exclude_direct_writes();
         self.refuse_direct_stores();
-        let state = self.lock();
+        let mut state = self.lock();
+        state.close_all_granules();
         // Allocation identity spans aliased maps. Close admission before
         // draining writers. A writer either sees frozen and takes the lock,
         // or its SeqCst increment precedes our scan of the same bucket.
@@ -777,6 +783,7 @@ impl MemoryDomain {
                 continue;
             }
             let state = &mut guards.states()[index];
+            state.open.close(physical, count);
             state.monitors.retain(|monitor| {
                 let Some(monitor) = monitor.upgrade() else {
                     return false;
@@ -982,6 +989,7 @@ impl MemoryDomain {
         let mut wakes = Vec::new();
         let old = {
             let mut state = self.lock_reporting(None, &pages);
+            state.close_pages_of(&pages);
             let _excluded = self.exclude_stores(pages);
             let mut old = vec![0; usize::from(size)];
             atomic_ram::read_bytes_relaxed(memory, address, &mut old)?;
@@ -1293,10 +1301,12 @@ impl Monitor {
 
     /// Lock the domain for making `reservation`.
     fn lock_for(&self, reservation: Option<&PhysicalReservation>) -> DomainGuards<'_> {
-        match reservation {
-            Some(reservation) => self.domain.lock_reporting(Some(&self.slot), reservation),
-            None => self.domain.lock(),
-        }
+        let Some(reservation) = reservation else {
+            return self.domain.lock();
+        };
+        let mut guards = self.domain.lock_reporting(Some(&self.slot), reservation);
+        guards.close_granules_of(reservation);
+        guards
     }
     pub fn check(&self, address: u64, size: u8) -> bool {
         let _domain = self.domain.lock();
@@ -1597,6 +1607,9 @@ mod tests {
 
 #[cfg(all(test, feature = "debug"))]
 mod scatter_tests;
+
+#[cfg(test)]
+mod open_granule_tests;
 
 #[cfg(test)]
 mod processor_tests;

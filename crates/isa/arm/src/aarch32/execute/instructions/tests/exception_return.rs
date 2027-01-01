@@ -471,6 +471,95 @@ fn a_call_saves_the_it_state_of_the_next_instruction() {
     }
 }
 
+/// AArch32.EnterMode and DDI 0406C.d Table B1-10 name the masks that an entry to
+/// each mode sets. Every other mask keeps its value.
+#[test]
+fn an_exception_sets_the_masks_of_its_mode() {
+    use rax_core::guest::Aarch32Isa;
+
+    const A: u32 = 1 << 8;
+    const I: u32 = 1 << 7;
+    const F: u32 = 1 << 6;
+    const SCR_FW: u32 = 1 << 4;
+    const SCR_AW: u32 = 1 << 5;
+    let entries = [
+        (ExceptionType::UndefinedInstruction, I),
+        (ExceptionType::FloatingPoint(1), I),
+        (ExceptionType::SupervisorCall(0), I),
+        (ExceptionType::PrefetchAbort(0), A | I),
+        (ExceptionType::Breakpoint(0), A | I),
+        (ExceptionType::DataAbort(0), A | I),
+        (ExceptionType::Irq, A | I),
+        (ExceptionType::Fiq, A | I | F),
+        (ExceptionType::Reset, A | I | F),
+    ];
+    // The bits that an entry can set with the state in SCR.
+    let cores = [
+        (Aarch32Isa::V4T, false, 0, I | F),
+        (Aarch32Isa::V5TE, false, 0, I | F),
+        (Aarch32Isa::V6, false, 0, A | I | F),
+        (Aarch32Isa::V6K, false, 0, A | I | F),
+        (Aarch32Isa::V6K, true, 0, I),
+        (Aarch32Isa::V7A, false, 0, A | I | F),
+        (Aarch32Isa::V7A, true, 0, I),
+        (Aarch32Isa::V7A, true, SCR_AW, A | I),
+        (Aarch32Isa::V7A, true, SCR_FW, I | F),
+        (Aarch32Isa::V7A, true, SCR_AW | SCR_FW, A | I | F),
+        (Aarch32Isa::V7AVirt, true, 0, A | I | F),
+        (Aarch32Isa::V8A32, false, 0, A | I | F),
+        (Aarch32Isa::V8A32, true, 0, A | I | F),
+    ];
+    for (isa, nonsecure, scr, writable) in cores {
+        for (exception, masks) in &entries {
+            for before in [0, A, I, F, A | I | F] {
+                let mut cpu = make_cpu();
+                cpu.configure_fp_profile(isa);
+                let implemented = cpu.core_profile().psr_implemented_mask() & (A | I | F);
+                let before = before & implemented;
+                cpu.cpsr = Psr::from_u32(before | ProcessorMode::System as u32);
+                cpu.set_nonsecure(nonsecure);
+                cpu.cp15.scr = scr | u32::from(nonsecure);
+                let mut memory = make_mem();
+                Executor::new(&mut cpu, &mut memory).take_exception(exception.clone());
+                // A reset does not depend on SCR.
+                let writable = match exception {
+                    ExceptionType::Reset => implemented,
+                    _ => writable,
+                };
+                let case = format!("{exception:?}, {isa:?}, {nonsecure}, {scr:#x}, {before:#x}");
+                let after = cpu.cpsr.to_u32() & (A | I | F);
+                assert_eq!(after, before | masks & writable, "{case}");
+                assert_eq!(cpu.cpsr.mode, exception.target_mode() as u8, "{case}");
+                let saved = cpu.get_current_spsr().unwrap().to_u32();
+                assert_eq!(saved, before | ProcessorMode::System as u32, "{case}");
+            }
+        }
+    }
+}
+
+/// An exception from Monitor mode to another mode than Hyp goes to Secure state.
+#[test]
+fn an_exception_in_monitor_mode_goes_to_secure_state() {
+    use rax_core::guest::Aarch32Isa;
+
+    for (exception, masks) in [
+        (ExceptionType::UndefinedInstruction, 0x80),
+        (ExceptionType::DataAbort(0), 0x180),
+        (ExceptionType::Fiq, 0x1c0),
+    ] {
+        let mut cpu = make_cpu();
+        cpu.configure_fp_profile(Aarch32Isa::V7A);
+        cpu.cpsr = Psr::from_u32(ProcessorMode::Monitor as u32);
+        cpu.set_nonsecure(true);
+        cpu.cp15.scr = 1;
+        let mut memory = make_mem();
+        Executor::new(&mut cpu, &mut memory).take_exception(exception.clone());
+        assert_eq!(cpu.cpsr.to_u32() & 0x1c0, masks, "{exception:?}");
+        assert!(cpu.is_secure(), "{exception:?}");
+        assert_eq!(cpu.cp15.scr & 1, 0, "{exception:?}");
+    }
+}
+
 /// A saved status can have IT bits that no code has.
 #[test]
 fn a_return_to_a32_code_leaves_no_it_state() {

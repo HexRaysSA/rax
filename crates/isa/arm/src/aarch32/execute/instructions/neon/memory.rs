@@ -8,7 +8,14 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
     /// An Advanced SIMD element or structure access whose address is not
     /// aligned as its encoding asks: `AArch32.CheckAlignment` with
     /// `AccType_VEC` checks it whatever SCTLR.A says, before any access.
-    fn neon_misaligned(addr: u32, align: u32) -> Option<ExecResult> {
+    /// With SCTLR.A, the accesses of the elements also ask for the alignment
+    /// of an element. The elements are consecutive, so the first one decides.
+    fn neon_misaligned(&self, addr: u32, align: u32, ebytes: u8) -> Option<ExecResult> {
+        let align = if self.cpu.cp15.sctlr.a() {
+            align.max(u32::from(ebytes))
+        } else {
+            align
+        };
         (addr % align != 0).then_some(ExecResult::MemoryFault(MemoryError::Unaligned(addr)))
     }
 
@@ -232,7 +239,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         let Some(info) = self.decode_neon_vld_vst_multiple(insn) else {
             return ExecResult::Undefined;
         };
-        if let Some(fault) = Self::neon_misaligned(info.addr, info.align) {
+        if let Some(fault) = self.neon_misaligned(info.addr, info.align, info.ebytes) {
             return fault;
         }
         let NeonStructMem {
@@ -279,7 +286,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         let Some(info) = self.decode_neon_vld_vst_multiple(insn) else {
             return ExecResult::Undefined;
         };
-        if let Some(fault) = Self::neon_misaligned(info.addr, info.align) {
+        if let Some(fault) = self.neon_misaligned(info.addr, info.align, info.ebytes) {
             return fault;
         }
         let NeonStructMem {
@@ -327,7 +334,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         let Some(info) = self.decode_neon_vld_vst_multiple(insn) else {
             return ExecResult::Undefined;
         };
-        if let Some(fault) = Self::neon_misaligned(info.addr, info.align) {
+        if let Some(fault) = self.neon_misaligned(info.addr, info.align, info.ebytes) {
             return fault;
         }
         let second = info.first + info.inc;
@@ -371,7 +378,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         let Some(info) = self.decode_neon_vld_vst_multiple(insn) else {
             return ExecResult::Undefined;
         };
-        if let Some(fault) = Self::neon_misaligned(info.addr, info.align) {
+        if let Some(fault) = self.neon_misaligned(info.addr, info.align, info.ebytes) {
             return fault;
         }
         let second = info.first + info.inc;
@@ -418,7 +425,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         let Some(info) = self.decode_neon_vld_vst_multiple(insn) else {
             return ExecResult::Undefined;
         };
-        if let Some(fault) = Self::neon_misaligned(info.addr, info.align) {
+        if let Some(fault) = self.neon_misaligned(info.addr, info.align, info.ebytes) {
             return fault;
         }
         let second = info.first + info.inc;
@@ -468,7 +475,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         let Some(info) = self.decode_neon_vld_vst_multiple(insn) else {
             return ExecResult::Undefined;
         };
-        if let Some(fault) = Self::neon_misaligned(info.addr, info.align) {
+        if let Some(fault) = self.neon_misaligned(info.addr, info.align, info.ebytes) {
             return fault;
         }
         let second = info.first + info.inc;
@@ -522,7 +529,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         let Some(info) = self.decode_neon_vld_vst_multiple(insn) else {
             return ExecResult::Undefined;
         };
-        if let Some(fault) = Self::neon_misaligned(info.addr, info.align) {
+        if let Some(fault) = self.neon_misaligned(info.addr, info.align, info.ebytes) {
             return fault;
         }
         let second = info.first + info.inc;
@@ -571,7 +578,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         &mut self,
         info: NeonSingleLaneMem,
     ) -> ExecResult {
-        if let Some(fault) = Self::neon_misaligned(info.addr, info.align) {
+        if let Some(fault) = self.neon_misaligned(info.addr, info.align, info.ebytes) {
             return fault;
         }
         let mut current = info.addr;
@@ -600,7 +607,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         &mut self,
         info: NeonAllLanesMem,
     ) -> ExecResult {
-        if let Some(fault) = Self::neon_misaligned(info.addr, info.align) {
+        if let Some(fault) = self.neon_misaligned(info.addr, info.align, info.ebytes) {
             return fault;
         }
         let mut current = info.addr;
@@ -641,7 +648,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         let Some(info) = self.decode_neon_vld_vst_multiple(insn) else {
             return ExecResult::Undefined;
         };
-        if let Some(fault) = Self::neon_misaligned(info.addr, info.align) {
+        if let Some(fault) = self.neon_misaligned(info.addr, info.align, info.ebytes) {
             return fault;
         }
         let second = info.first + info.inc;
@@ -692,7 +699,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         &mut self,
         info: NeonSingleLaneMem,
     ) -> ExecResult {
-        if let Some(fault) = Self::neon_misaligned(info.addr, info.align) {
+        if let Some(fault) = self.neon_misaligned(info.addr, info.align, info.ebytes) {
             return fault;
         }
         let mut current = info.addr;

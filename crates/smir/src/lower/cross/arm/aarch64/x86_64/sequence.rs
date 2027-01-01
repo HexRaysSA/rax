@@ -11,8 +11,8 @@
 
 use crate::abi::aarch64::Aarch64GuestRegs;
 use crate::ir::ops::{
-    ARM_SEQUENCE_ADDRESS, ARM_SEQUENCE_TAGS, ARM_SEQUENCE_TEMPORARIES, ArmHostOp, ArmSequence,
-    ArmSequenceAccess, ArmStep, OpKind, SmirOp,
+    ARM_SEQUENCE_ADDRESS, ARM_SEQUENCE_FIELDS, ARM_SEQUENCE_TAGS, ARM_SEQUENCE_TEMPORARIES,
+    ArmHostOp, ArmSequence, ArmSequenceAccess, ArmStep, OpKind, SmirOp,
 };
 use crate::ir::types::{ArchReg, ArmReg, OpWidth, SourceArch, VReg, VRegAllocator, VirtualId};
 use crate::lift::arm::aarch64::Aarch64Lifter;
@@ -226,12 +226,12 @@ impl Step {
                 if let Some(SequenceMemory { stores, .. }) = memory.filter(is_named)
                     && let Some(accessed) = decode(word & !(31 << 5))
                 {
-                    let is_general = matches!(accessed, Transfer::General { .. });
-                    let registers = if is_general {
-                        // The register has to be a temporary.
-                        (general & 1 != 0).then_some(0)?
-                    } else {
-                        accessed.vectors()?
+                    // General-purpose registers have to be temporaries.
+                    let are_renamed = |fields: u32| general & fields == fields;
+                    let registers = match accessed {
+                        Transfer::General { .. } => are_renamed(1).then_some(0)?,
+                        Transfer::GeneralPair { .. } => are_renamed(1 | 1 << 10).then_some(0)?,
+                        _ => accessed.vectors()?,
                     };
                     let (reads, writes) = if stores {
                         (registers, 0)
@@ -348,7 +348,7 @@ fn names_address(step: &ArmStep, addresses: u32) -> bool {
 /// The general-purpose temporaries that `step` names, one bit for each.
 fn general_temporaries(step: &ArmStep) -> u32 {
     match *step {
-        ArmStep::Instruction { word, general } => [0, 5, 16]
+        ArmStep::Instruction { word, general } => ARM_SEQUENCE_FIELDS
             .into_iter()
             .filter(|shift| general >> shift & 1 != 0)
             .fold(0, |mask, shift| mask | 1 << (word >> shift & 31)),
@@ -499,6 +499,8 @@ struct WholeInstruction {
     position: Position,
     raw: u32,
     access: Option<ArmSequenceAccess>,
+    /// Position of its inline code.
+    start: Option<usize>,
 }
 
 impl WholeInstruction {
@@ -509,14 +511,15 @@ impl WholeInstruction {
             return lowerer.emit_instruction_helper(self.position, self.raw);
         };
         let address = lowerer.guest_address(&access.address, self.position.guest_pc)?;
-        let callout = CalloutAccess {
-            bytes: access.bytes,
-            access: if access.stores {
-                Aarch64GuestRegs::ACCESS_WRITES
-            } else {
-                0
-            },
+        let flags = if access.stores {
+            Aarch64GuestRegs::ACCESS_WRITES
+        } else {
+            0
         };
+        let mut callout = CalloutAccess::new(access.bytes, flags);
+        if let Some(start) = self.start {
+            callout = callout.retried_at(start);
+        }
         lowerer.emit_access_callout(self.position, address, callout)
     }
 }
@@ -580,15 +583,17 @@ impl Aarch64X86_64Lowerer {
                 op: format!("AArch64 instruction {:#010x}", sequence.raw),
             });
         }
-        let instruction = WholeInstruction {
+        let mut instruction = WholeInstruction {
             position: self.position(guest_pc),
             raw: sequence.raw,
             access: sequence.access.clone(),
+            start: None,
         };
         let plan = self.plan_sequence(sequence);
         let Some(plan) = plan.filter(|plan| self.is_inline(plan)) else {
             return instruction.emit(self);
         };
+        instruction.start = Some(self.code.position());
 
         let renaming = Renaming {
             vectors: sequence.vector_temporaries | plan.delayed,
@@ -698,12 +703,7 @@ impl Aarch64X86_64Lowerer {
     /// Put the address of `mem` in its temporary.
     fn set_sequence_address(&mut self, mem: Mem) -> Result<(), LowerError> {
         let address = self.dst_gpr(x(ARM_SEQUENCE_ADDRESS), ACC);
-        match mem.index {
-            Some(index) => self
-                .asm()
-                .emit_lea_sib(address, Some(mem.base), index, 1, mem.disp),
-            None => self.asm().emit_lea(address, mem.base, mem.disp),
-        }
+        self.emit_address_of(address, mem);
         self.write_gpr(x(ARM_SEQUENCE_ADDRESS), address)
     }
 

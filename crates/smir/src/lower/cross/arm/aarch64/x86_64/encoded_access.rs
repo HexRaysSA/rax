@@ -315,13 +315,13 @@ impl Aarch64X86_64Lowerer {
         if access.unprivileged {
             flags |= Aarch64GuestRegs::ACCESS_UNPRIVILEGED;
         }
-        let callout = CalloutAccess {
-            bytes,
-            access: flags,
-        };
         let position = self.position(guest_pc);
         let size = i64::from(bytes);
         let is_inline = self.accesses_inline(access);
+        let mut callout = CalloutAccess::new(bytes, flags);
+        if is_inline {
+            callout = callout.retried_at(self.code.position());
+        }
         let is_aligned = access.needs_alignment();
         let writeback = access.writeback.clone();
         let inline = move |s: &mut Self, mem: Mem| {
@@ -396,22 +396,19 @@ impl Aarch64X86_64Lowerer {
                 self.store_reg_to(register, work, extends_to.unwrap_or(OpWidth::W64))
             }
             Transfer::GeneralPair { registers, size } => {
-                let mut loaded = Vec::with_capacity(2);
-                for (index, scratch) in [HI, RHS].into_iter().enumerate() {
-                    let Some(register) = registers[index] else {
-                        continue;
-                    };
-                    let mut work = self.dst_gpr(register, scratch);
+                let mut loaded = [HI, RHS];
+                for (register, work) in registers.into_iter().zip(&mut loaded) {
+                    let own = register.map_or(*work, |register| self.dst_gpr(register, *work));
                     // The second load still needs the address.
-                    if mem.index == Some(work) || mem.base == work {
-                        work = scratch;
+                    if mem.index != Some(own) && mem.base != own {
+                        *work = own;
                     }
-                    let mem = mem.offset(index as i32 * i32::from(size));
-                    self.emit_host_load(work, mem, i64::from(size), false);
-                    loaded.push((register, work));
                 }
-                for (register, work) in loaded {
-                    self.write_gpr(register, work)?;
+                self.emit_host_pair_load(loaded, mem, i64::from(size));
+                for (register, work) in registers.into_iter().zip(loaded) {
+                    if let Some(register) = register {
+                        self.write_gpr(register, work)?;
+                    }
                 }
                 Ok(())
             }
@@ -497,11 +494,10 @@ impl Aarch64X86_64Lowerer {
                 }
             }
             Transfer::GeneralPair { registers, size } => {
-                for (index, register) in registers.into_iter().enumerate() {
-                    let mem = mem.offset(index as i32 * i32::from(size));
-                    let value = self.read_gpr(register.unwrap_or(VReg::Imm(0)), HI)?;
-                    self.emit_host_store(mem, Stored::General(value), i64::from(size));
-                }
+                let [first, second] = registers.map(|register| register.unwrap_or(VReg::Imm(0)));
+                let size = i64::from(size);
+                let first = self.read_stored(first, size)?;
+                self.emit_host_pair_store(mem, first, second, size)?;
             }
             Transfer::Vectors { registers, size } => {
                 for (index, register) in registers.iter().enumerate() {

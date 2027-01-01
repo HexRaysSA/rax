@@ -74,6 +74,16 @@ impl Segment {
     pub(super) fn window_at(&self, position: usize) -> Option<WindowUse> {
         self.uses[position - self.first]
     }
+
+    /// The positions of the accesses in one of its windows.
+    pub(super) fn accesses(&self, window: &Window) -> impl Iterator<Item = usize> {
+        let slot = window.slot;
+        let is_access = move |&position: &usize| {
+            let used = self.window_at(position);
+            used.is_some_and(|used| used.slot == slot)
+        };
+        (window.opened..=window.last).filter(is_access)
+    }
 }
 
 /// The value of a register as an unknown value plus a constant.
@@ -347,13 +357,15 @@ impl Candidate {
 
 /// The segments of a block, for a host that can keep `slots` windows open.
 /// `keeps_windows` tells whether an operation runs without a service call as
-/// long as it does not need one for the state of its operands.
+/// long as it does not need one for the state of its operands. The accesses at
+/// the positions for which `is_pinned` holds need no window.
 pub(super) fn plan(
     block: &Block,
     slots: usize,
     keeps_windows: impl Fn(&Op) -> bool,
+    is_pinned: impl Fn(usize) -> bool,
 ) -> Vec<Segment> {
-    let mut candidates = candidates(block, keeps_windows);
+    let mut candidates = candidates(block, keeps_windows, is_pinned);
     // The windows with the most accesses get the slots.
     candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.members.len()));
     let mut windows: Vec<Window> = Vec::new();
@@ -395,7 +407,11 @@ pub(super) fn plan(
 
 /// The groups of at least two accesses that no other instruction separates
 /// by a service call.
-fn candidates(block: &Block, keeps_windows: impl Fn(&Op) -> bool) -> Vec<Candidate> {
+fn candidates(
+    block: &Block,
+    keeps_windows: impl Fn(&Op) -> bool,
+    is_pinned: impl Fn(usize) -> bool,
+) -> Vec<Candidate> {
     let mut candidates: Vec<Candidate> = Vec::new();
     let mut origins = Origins::new();
     // Those before this one cannot get more accesses.
@@ -403,7 +419,7 @@ fn candidates(block: &Block, keeps_windows: impl Fn(&Op) -> bool) -> Vec<Candida
     for (position, insn) in block.insns.iter().enumerate() {
         if !keeps_windows(&insn.op) {
             first_open = candidates.len();
-        } else if let Some(span) = span(&insn.op) {
+        } else if let Some(span) = span(&insn.op).filter(|_| !is_pinned(position)) {
             let address = origins.of(span.base).plus(span.offset);
             let is_accepted = candidates[first_open..]
                 .iter_mut()
@@ -464,9 +480,22 @@ mod tests {
     use rax_model_arm::aarch32::profile::Aarch32CoreProfile;
 
     fn plan_under(config: &RegionConfig, words: &[u32], slots: usize) -> Vec<Segment> {
-        plan(&a32_block(config, 0x8000, words), slots, |op| {
-            !matches!(op, Op::Callout(_))
-        })
+        plan_beside(config, words, slots, &[])
+    }
+
+    /// Plans the windows of a block some of whose accesses need none.
+    fn plan_beside(
+        config: &RegionConfig,
+        words: &[u32],
+        slots: usize,
+        pinned: &[usize],
+    ) -> Vec<Segment> {
+        plan(
+            &a32_block(config, 0x8000, words),
+            slots,
+            |op| !matches!(op, Op::Callout(_)),
+            |position| pinned.contains(&position),
+        )
     }
 
     fn plan_of(words: &[u32], slots: usize) -> Vec<Segment> {
@@ -579,6 +608,20 @@ mod tests {
     fn a_window_ends_at_a_callout() {
         // ldr r1, [r0]; mcr p15, 0, r0, c1, c0, 0; ldr r2, [r0, #4]
         assert_eq!(plan_of(&[0xe590_1000, 0xee01_0f10, 0xe590_2004], 3), []);
+    }
+
+    /// The accesses of a stream have a translation of their own.
+    #[test]
+    fn pinned_accesses_have_no_window() {
+        // ldr r1, [r0]; ldr r2, [r0, #4]; ldr r3, [r0, #8]; ldr r4, [r0, #12]
+        let words = [0xe590_1000, 0xe590_2004, 0xe590_3008, 0xe590_400c];
+        let config = config(Aarch32CoreProfile::cortex_a32_v8a32());
+        let segments = plan_beside(&config, &words, 3, &[0, 2]);
+        assert_eq!(segments.len(), 1);
+        let window = &segments[0].windows[0];
+        assert_eq!((window.opened, window.offset, window.size), (1, 4, 12));
+        assert_eq!(offsets(&segments[0]), [Some(0), None, Some(8)]);
+        assert_eq!(plan_beside(&config, &words, 3, &[0, 1, 3]), []);
     }
 
     #[test]

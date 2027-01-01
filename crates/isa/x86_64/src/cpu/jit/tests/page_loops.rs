@@ -23,7 +23,7 @@ use vm_memory::{Bytes, GuestAddress, GuestMemory};
 use super::super::JitRegion;
 use super::census::differential::{Random, differences, prepare};
 use super::census::machine::{Machine, Mode};
-use super::host::{compile_region, forget_regions, run_regions};
+use super::host::{compile_region, forget_regions, run_regions, scatter_accesses};
 use super::random_operands::{randomize, setting};
 use super::source_changes::{PAGE_TABLE, map_small_pages};
 use crate::cpu::X86_64Vcpu;
@@ -31,7 +31,7 @@ use crate::cpu::X86_64Vcpu;
 const SEED: u64 = 0x7061_6765;
 const PROGRAMS: u64 = 250;
 /// Distance between two programs. No program reaches this size.
-const SPACING: u64 = 0x800;
+pub(super) const SPACING: u64 = 0x800;
 /// Instructions that a program may retire.
 const LIMIT: u64 = 40_000;
 /// Slices that end a program early if they are short.
@@ -528,13 +528,13 @@ fn add_loop(random: &mut Choices, program: &mut Vec<Vec<u8>>) {
 }
 
 /// The same machine twice. One of them has no native code.
-struct Pair {
-    native: Machine,
+pub(super) struct Pair {
+    pub(super) native: Machine,
     direct: Machine,
 }
 
 /// Two machines with the operands of [`map_operands`].
-fn machines() -> Pair {
+pub(super) fn machines() -> Pair {
     let mut pair = Pair {
         native: Machine::new(Mode::Long),
         direct: Machine::new(Mode::Long),
@@ -545,13 +545,13 @@ fn machines() -> Pair {
 }
 
 impl Pair {
-    fn both(&mut self, change: impl Fn(&mut Machine)) {
+    pub(super) fn both(&mut self, change: impl Fn(&mut Machine)) {
         change(&mut self.native);
         change(&mut self.direct);
     }
 
     /// Put `code` at `pc`, and a HLT behind it.
-    fn load(&mut self, pc: u64, code: &[u8]) {
+    pub(super) fn load(&mut self, pc: u64, code: &[u8]) {
         assert!(code.len() < SPACING as usize, "{}", code.len());
         self.both(|machine| {
             let code = [code, &[HLT]].concat();
@@ -562,7 +562,7 @@ impl Pair {
     }
 
     /// The registers of [`start`]. Native code can access memory and call.
-    fn start(&mut self, pc: u64, base: u64, state: u64) {
+    pub(super) fn start(&mut self, pc: u64, base: u64, state: u64) {
         self.both(|machine| {
             start(machine, pc, base, state);
             machine.cpu.set_jit_mem(true);
@@ -613,7 +613,7 @@ impl Pair {
     }
 
     /// Run exactly `budget` instructions, or up to the end of the program.
-    fn assert_agrees(&mut self, budget: u64, label: &str) -> (u64, RetirementStop) {
+    pub(super) fn assert_agrees(&mut self, budget: u64, label: &str) -> (u64, RetirementStop) {
         let cpu = &mut self.native.cpu;
         cpu.drain_smc();
         region_at_rip(cpu);
@@ -695,6 +695,13 @@ struct Run {
     is_short: bool,
     /// Exchange the frames of two pages between slices.
     moves_pages: bool,
+}
+
+impl Run {
+    /// Whether native code does not look at the last page of an access.
+    fn has_scattered_accesses(self) -> bool {
+        self.seed & 1 != 0
+    }
 }
 
 /// Choose addresses in front of and behind [`BOUNDARIES`], or in pages that can
@@ -800,6 +807,9 @@ struct Outcome {
 /// Run a program in both machines until it ends or its slices are used up.
 fn run(pair: &mut Pair, run: Run, program: &[Vec<u8>]) -> Result<Outcome, Vec<String>> {
     pair.load(run.pc, &program.concat());
+    if run.has_scattered_accesses() {
+        scatter_accesses(&mut pair.native.cpu, run.pc..run.pc + SPACING);
+    }
     set_addresses(pair, run);
     let mut random = Choices(Random(run.seed ^ 0x51_1CE5));
     let mut retired = 0;

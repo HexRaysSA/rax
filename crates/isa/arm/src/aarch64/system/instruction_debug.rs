@@ -4,6 +4,7 @@
 //! Source: Arm shared ASL 2025-12, AArch64_CheckDebug, BreakpointMatch,
 //! BreakpointValueMatch, StateMatch and GenerateDebugExceptionsFrom.
 use crate::aarch64::cpu::AArch64Cpu;
+use rax_model_arm::aarch64::exception_return::uses_aarch32;
 use rax_model_arm::common::cpu::ArmError;
 
 impl AArch64Cpu {
@@ -46,6 +47,11 @@ impl AArch64Cpu {
             || (self.current_el == target
                 && (self.sysregs.mdscr_el1 & (1 << 13) == 0 || self.daif & 8 != 0))
         {
+            return Ok(());
+        }
+        // The debug exceptions of an AArch32 level have other controls, which are
+        // not modeled.
+        if uses_aarch32(controls, self.sysregs.id_aa64pfr0_el1, target) == Some(true) {
             return Ok(());
         }
 
@@ -152,7 +158,9 @@ impl AArch64Cpu {
             // mismatched sign-extension bits have an UNPREDICTABLE match.
             let mask = ((1u64 << 49) - 1) & !3;
             let has_aarch32 = (0..4).any(|el| (self.sysregs.id_aa64pfr0_el1 >> (el * 4)) & 15 == 2);
-            return self.pc & mask == value & mask && (!has_aarch32 || control & (1 << 5) != 0);
+            // BAS has a bit for each byte. T32 instructions can start at the third.
+            let selects_byte = control & (1 << (5 + (self.pc & 3))) != 0;
+            return self.pc & mask == value & mask && (!has_aarch32 || selects_byte);
         }
         let low = match kind {
             2 | 3 => {

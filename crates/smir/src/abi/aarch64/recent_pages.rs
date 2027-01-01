@@ -12,6 +12,7 @@
 //! `Aarch64GuestRegs::page_change_pc`. The runtime can compile the code again
 //! with the access in `set_scattered_accesses` of the lowerer.
 
+use super::open_pages::{A64OpenPage, A64OpenPages};
 use super::tagged_pages::{A64TaggedPage, A64TaggedPages};
 use super::{A64_FAST_TLB_MASK, A64_FAST_TLB_SIZE, A64FastTlbEntry};
 
@@ -109,13 +110,15 @@ impl A64RecentPages {
 }
 
 /// A fast TLB for native code that also uses [`A64RecentPages`], or
-/// [`A64TaggedPages`] for a memory with allocation tags.
+/// [`A64TaggedPages`] for a memory with allocation tags. The one for stores has
+/// [`A64OpenPages`] as well.
 #[repr(C)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct A64FastTlbTable {
     recent: A64RecentPages,
     entries: [A64FastTlbEntry; A64_FAST_TLB_SIZE],
     tagged: A64TaggedPages,
+    open: A64OpenPages,
 }
 
 impl A64FastTlbTable {
@@ -123,6 +126,7 @@ impl A64FastTlbTable {
         recent: A64RecentPages::EMPTY,
         entries: [A64FastTlbEntry::INVALID; A64_FAST_TLB_SIZE],
         tagged: A64TaggedPages::EMPTY,
+        open: A64OpenPages::EMPTY,
     };
 
     /// Distance of the recent pages from [`Self::address`]. The pages end there,
@@ -131,6 +135,8 @@ impl A64FastTlbTable {
     /// Distance of the pages with tags from [`Self::address`]. It is a multiple of
     /// 4096, which an AArch64 `ADD` with an immediate operand can add.
     pub const TAGGED_OFFSET: i32 = (A64_FAST_TLB_SIZE * A64FastTlbEntry::SIZE) as i32;
+    /// Distance of the pages with open granules from [`Self::address`].
+    pub const OPEN_OFFSET: i32 = Self::TAGGED_OFFSET + size_of::<A64TaggedPages>() as i32;
 
     /// `Aarch64GuestRegs::read_tlb_ptr` or `write_tlb_ptr` for this table: the
     /// address of its first entry.
@@ -179,10 +185,21 @@ impl A64FastTlbTable {
         self.tagged.find(va)
     }
 
+    /// Add a page with open granules, whose ordinary stores have no entry.
+    pub fn insert_open(&mut self, entry: A64OpenPage) {
+        self.open.insert(entry);
+    }
+
+    /// The entry for the open granules in the page of `va`.
+    pub fn open_page(&self, va: u64) -> Option<A64OpenPage> {
+        self.open.find(va)
+    }
+
     pub fn clear(&mut self) {
         self.entries.fill(A64FastTlbEntry::INVALID);
         self.recent.clear();
         self.tagged.clear();
+        self.open.clear();
     }
 
     /// Remove the entries for whose page address `keep` does not hold.
@@ -193,6 +210,7 @@ impl A64FastTlbTable {
             }
         }
         self.tagged.retain(&keep);
+        self.open.retain(&keep);
         self.recent.retain(keep);
     }
 
@@ -205,6 +223,7 @@ impl A64FastTlbTable {
         }
         self.recent.retain(|recent| recent != page);
         self.tagged.remove(page);
+        self.open.retain(|open| open != page);
     }
 }
 
@@ -232,6 +251,8 @@ mod tests {
         let tagged = offset_of!(A64FastTlbTable, tagged) as i32;
         assert_eq!(A64FastTlbTable::TAGGED_OFFSET, tagged - entries);
         assert_eq!(A64FastTlbTable::TAGGED_OFFSET % 4096, 0);
+        let open = offset_of!(A64FastTlbTable, open) as i32;
+        assert_eq!(A64FastTlbTable::OPEN_OFFSET, open - entries);
         assert_eq!(offset_of!(A64RecentPages, limits), 0);
         for (bytes, offset) in [
             (1, 0),
@@ -333,6 +354,31 @@ mod tests {
         let mut table = after_native_code();
         table.clear();
         assert_eq!(table, A64FastTlbTable::EMPTY);
+    }
+
+    #[test]
+    fn pages_with_open_granules_are_removed_like_the_others() {
+        let open = |page| A64OpenPage {
+            page,
+            host_addend: 0x7000_0000,
+            granules: 0x1000,
+            reserved: 0,
+        };
+        let removals: [fn(&mut A64FastTlbTable); 3] = [
+            A64FastTlbTable::clear,
+            |table| table.remove(0x1000),
+            |table| table.retain(|page| page != 0x1000),
+        ];
+        for (index, remove) in removals.into_iter().enumerate() {
+            let mut table = A64FastTlbTable::EMPTY;
+            table.insert_open(open(0x1000));
+            table.insert_open(open(0x2000));
+            assert_eq!(table.open_page(0x1ff8), Some(open(0x1000)));
+            assert_eq!(table.entry(0x1000), A64FastTlbEntry::INVALID);
+            remove(&mut table);
+            assert_eq!(table.open_page(0x1000), None, "removal {index}");
+            assert_eq!(table.open_page(0x2000).is_some(), index != 0);
+        }
     }
 
     #[test]

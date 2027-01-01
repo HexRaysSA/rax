@@ -11,7 +11,7 @@
 use super::super::copies::View;
 use super::super::simd::Structures;
 use super::Emitter;
-use super::asm::{RAX, RCX, RDX, Reg, mem};
+use super::asm::{RAX, RDX, Reg, mem};
 use super::copies::UPPER_DOUBLEWORD;
 use super::sse::{Packed, PackedShift};
 use super::vector::{OTHER, UNPACK_HIGH, UNPACK_LOW, WORK, sized};
@@ -186,7 +186,7 @@ impl Emitter {
     fn store_triples(&mut self, layout: Structures, start: u32) {
         if layout.size == WORD {
             for (index, byte) in layout.elements().enumerate() {
-                self.asm.mov(RDX, mem(RCX, u32::from(byte)));
+                self.load_element(RDX, byte, WORD, false);
                 self.order_bytes(RDX, 4);
                 self.asm.store(mem(RAX, start + index as u32 * 4), RDX);
             }

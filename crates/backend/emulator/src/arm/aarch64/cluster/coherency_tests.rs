@@ -8,38 +8,38 @@ use std::time::{Duration, Instant};
 use vm_memory::Bytes;
 
 const RAM_BYTES: u64 = 0x4_0000;
-const CODE: [u64; 2] = [0x1000, 0x2000];
+pub(super) const CODE: [u64; 2] = [0x1000, 0x2000];
 /// The page that both CPUs access.
-const SHARED: u64 = 0x3000;
+pub(super) const SHARED: u64 = 0x3000;
 const TABLES: [u64; 3] = [0x1_0000, 0x1_1000, 0x1_2000];
 /// A virtual page that the tests map to one of `FRAMES`.
-const WINDOW: u64 = 0x10_0000;
-const FRAMES: [u64; 2] = [0x3_0000, 0x3_1000];
+pub(super) const WINDOW: u64 = 0x10_0000;
+pub(super) const FRAMES: [u64; 2] = [0x3_0000, 0x3_1000];
 
 /// Normal memory for EL1, valid, with the access flag.
-const PAGE: u64 = 0b11 | (1 << 10) | (3 << 8);
+pub(super) const PAGE: u64 = 0b11 | (1 << 10) | (3 << 8);
 /// EL1h with all interrupts masked.
 const EL1H: u64 = 0x3c5;
 
-const DSB_ISH: u32 = 0xd503_3b9f;
-const ISB: u32 = 0xd503_3fdf;
-const TLBI_VMALLE1IS: u32 = 0xd508_831f;
+pub(super) const DSB_ISH: u32 = 0xd503_3b9f;
+pub(super) const ISB: u32 = 0xd503_3fdf;
+pub(super) const TLBI_VMALLE1IS: u32 = 0xd508_831f;
 
 /// Longest wait for progress of the other thread.
-const LIMIT: Duration = Duration::from_secs(60);
+pub(super) const LIMIT: Duration = Duration::from_secs(60);
 
-fn write_words(memory: &GuestMemoryMmap, address: u64, words: &[u32]) {
+pub(super) fn write_words(memory: &GuestMemoryMmap, address: u64, words: &[u32]) {
     let bytes: Vec<_> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
     memory.write_slice(&bytes, GuestAddress(address)).unwrap();
 }
 
-fn read(memory: &GuestMemoryMmap, address: u64) -> u64 {
+pub(super) fn read(memory: &GuestMemoryMmap, address: u64) -> u64 {
     memory
         .load(GuestAddress(address), Ordering::Acquire)
         .unwrap()
 }
 
-fn set_registers(cpu: &mut Aarch64Vcpu, registers: &[(usize, u64)]) {
+pub(super) fn set_registers(cpu: &mut Aarch64Vcpu, registers: &[(usize, u64)]) {
     let CpuState::Aarch64(mut state) = cpu.get_state().unwrap() else {
         panic!("not an AArch64 state");
     };
@@ -50,7 +50,7 @@ fn set_registers(cpu: &mut Aarch64Vcpu, registers: &[(usize, u64)]) {
 }
 
 /// Runs `cpu` for `instructions`, also past the requests of the other CPU.
-fn run(cpu: &mut Aarch64Vcpu, instructions: u64) {
+pub(super) fn run(cpu: &mut Aarch64Vcpu, instructions: u64) {
     let mut remaining = instructions;
     while remaining != 0 {
         let result = cpu.run_retirement_budget(remaining).unwrap();
@@ -67,7 +67,7 @@ fn run(cpu: &mut Aarch64Vcpu, instructions: u64) {
 
 /// Two CPUs of a cluster that run `programs` with the MMU on. The pages of the
 /// RAM map to themselves and `WINDOW` maps to the first frame.
-fn machines(programs: [&[u32]; 2]) -> ([Aarch64Vcpu; 2], Arc<GuestMemoryMmap>) {
+pub(super) fn machines(programs: [&[u32]; 2]) -> ([Aarch64Vcpu; 2], Arc<GuestMemoryMmap>) {
     const ENABLE_MMU: [u32; 8] = [
         0xd518_200a, // msr ttbr0_el1, x10
         0xd518_204b, // msr tcr_el1, x11
@@ -116,12 +116,12 @@ fn machines(programs: [&[u32]; 2]) -> ([Aarch64Vcpu; 2], Arc<GuestMemoryMmap>) {
 }
 
 /// Address of the level 3 descriptor of `page`.
-fn descriptor_address(page: u64) -> u64 {
+pub(super) fn descriptor_address(page: u64) -> u64 {
     TABLES[2] + (page >> 12) * 8
 }
 
 /// Runs `cpu` until `stop` or a failed assertion of the other thread.
-fn run_until_stopped(mut cpu: Aarch64Vcpu, stop: &AtomicBool) -> Aarch64Vcpu {
+pub(super) fn run_until_stopped(mut cpu: Aarch64Vcpu, stop: &AtomicBool) -> Aarch64Vcpu {
     while !stop.load(Ordering::Relaxed) {
         run(&mut cpu, 20_000);
     }
@@ -129,7 +129,7 @@ fn run_until_stopped(mut cpu: Aarch64Vcpu, stop: &AtomicBool) -> Aarch64Vcpu {
 }
 
 /// Sets a flag when it is dropped, also by a failed assertion.
-struct Stop<'a>(&'a AtomicBool);
+pub(super) struct Stop<'a>(pub(super) &'a AtomicBool);
 
 impl Drop for Stop<'_> {
     fn drop(&mut self) {
@@ -138,7 +138,7 @@ impl Drop for Stop<'_> {
 }
 
 #[track_caller]
-fn wait_until(context: &str, mut condition: impl FnMut() -> bool) {
+pub(super) fn wait_until(context: &str, mut condition: impl FnMut() -> bool) {
     let start = Instant::now();
     while !condition() {
         assert!(start.elapsed() < LIMIT, "{context}: no progress");
@@ -330,6 +330,83 @@ fn a_store_exclusive_fails_after_another_cpu_stored_an_equal_value() {
         let other = runner.join().unwrap();
         assert!(other.cpu.bounded_native_runs() > 0, "native stores");
     });
+}
+
+/// Two CPUs take elements from a list and put them back. Each exclusive pair has another
+/// access in between, so a monitor that only compares values would not notice that the
+/// other CPU has taken the first element and put it back in front of another one. Both
+/// CPUs would then own the same element.
+#[test]
+fn an_element_of_a_list_has_one_owner() {
+    const ROUNDS: u64 = 40_000;
+    const ELEMENTS: u64 = 4;
+    const END: u64 = 4 * 18;
+    let program = [
+        0xc85f_fc22, // take: ldaxr x2, [x1]
+        0xb4ff_ffe2, // cbz x2, take
+        0xf940_0043, // ldr x3, [x2]
+        0xc804_7c23, // stxr w4, x3, [x1]
+        0x35ff_ff84, // cbnz w4, take
+        0xf940_0446, // ldr x6, [x2, #8]
+        0xb500_01a6, // cbnz x6, shared
+        0xf900_0447, // str x7, [x2, #8]
+        0xf940_0446, // ldr x6, [x2, #8]
+        0xeb07_00df, // cmp x6, x7
+        0x5400_0121, // b.ne shared
+        0xf900_045f, // str xzr, [x2, #8]
+        0xc85f_7c23, // put: ldxr x3, [x1]
+        0xf900_0043, // str x3, [x2]
+        0xc804_fc22, // stlxr w4, x2, [x1]
+        0x35ff_ffa4, // cbnz w4, put
+        0xd100_0400, // sub x0, x0, #1
+        0xb5ff_fde0, // cbnz x0, take
+        0x1400_0000, // b .
+        0x1400_0000, // shared: b .
+    ];
+    for (name, elements) in [
+        ("other pages", SHARED + 0x1000),
+        ("the same page", SHARED + 0x100),
+    ] {
+        let (cpus, memory) = machines([&program, &program]);
+        for index in 0..ELEMENTS {
+            let element = elements + 64 * index;
+            let next = if index == 0 { 0 } else { element - 64 };
+            memory.write_obj([next, 0], GuestAddress(element)).unwrap();
+        }
+        let first = elements + 64 * (ELEMENTS - 1);
+        memory.write_obj(first, GuestAddress(SHARED)).unwrap();
+        std::thread::scope(|scope| {
+            for (id, mut cpu) in cpus.into_iter().enumerate() {
+                let registers = [(0, ROUNDS), (1, SHARED), (7, 1 + id as u64)];
+                set_registers(&mut cpu, &registers);
+                scope.spawn(move || {
+                    let code = CODE[id] + 32;
+                    let start = Instant::now();
+                    while cpu.current_pc() < code + END {
+                        assert!(start.elapsed() < LIMIT, "{name}, CPU {id}: no end");
+                        run(&mut cpu, 10_000);
+                    }
+                    let pc = cpu.current_pc() - code;
+                    assert_eq!(
+                        pc,
+                        END,
+                        "{name}, CPU {id}: two owners of {:#x}",
+                        cpu.cpu.get_x(2)
+                    );
+                    assert!(
+                        cpu.cpu.bounded_native_runs() > 0,
+                        "{name}, CPU {id}: native"
+                    );
+                });
+            }
+        });
+        let mut element = read(&memory, SHARED);
+        for _ in 0..ELEMENTS {
+            assert_ne!(element, 0, "{name}: an element is lost");
+            element = read(&memory, element);
+        }
+        assert_eq!(element, 0, "{name}: end of the list");
+    }
 }
 
 #[test]

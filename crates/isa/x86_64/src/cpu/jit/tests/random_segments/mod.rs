@@ -31,7 +31,7 @@ use vm_memory::{Bytes, GuestAddress, GuestMemory};
 
 use super::batches::repeats_native_code;
 use super::census::differential::{Random, differences};
-use super::census::machine::{Machine, Mode};
+use super::census::machine::{Machine, Mode, set_apx};
 use super::host::{run_alone, run_regions};
 use super::random_operands::{randomize, setting};
 use super::random_programs::{below, pick};
@@ -199,7 +199,7 @@ fn boot(program: &Program, image: &Image) -> Machine {
     }
 
     let cpu = &mut machine.cpu;
-    cpu.set_apx_enabled(false);
+    set_apx(cpu, false);
     #[cfg(target_arch = "x86_64")]
     cpu.set_jit_chained_calls(program.state >> 41 & 3 != 0);
     let sregs = &mut cpu.sregs;

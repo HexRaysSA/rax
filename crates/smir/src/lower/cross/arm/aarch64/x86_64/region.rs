@@ -1,12 +1,13 @@
 //! What the lowerer knows about a whole function before it emits code.
 //!
 //! The analysis finds how often each block runs, which temporaries stay inside
-//! one block, which conditions can be evaluated where they are used, and where
-//! NZCV is still needed.
+//! one block, and which conditions can be evaluated where they are used.
+//! [`super::flag_plan`] finds where NZCV is still needed.
 
 use std::collections::HashMap;
 
 use super::block_registers::BlockRegisters;
+use super::flag_plan::{FlagOptions, FlagPlan};
 use crate::abi::aarch64::A64FallbackBlock;
 use crate::hash::{FastHashMap, FastHashSet};
 use crate::ir::flags::FlagUpdate;
@@ -23,7 +24,7 @@ use crate::optimize::page_loops::PageLoops;
 const LOOP_WEIGHT: u32 = 8;
 const MAX_WEIGHT: u32 = LOOP_WEIGHT * LOOP_WEIGHT * LOOP_WEIGHT;
 
-const NZCV: VReg = VReg::Arch(ArchReg::Arm(ArmReg::Nzcv));
+pub(super) const NZCV: VReg = VReg::Arch(ArchReg::Arm(ArmReg::Nzcv));
 const SYSREG_NZCV: u32 = (3 << 14) | (3 << 11) | (4 << 7) | (2 << 3);
 
 /// A temporary that never reaches a register, because its users can evaluate it.
@@ -126,15 +127,6 @@ pub(super) struct BlockPlan {
     pub(super) registers: BlockRegisters,
     /// Accesses that share a translation.
     pub(super) runs: BlockRuns,
-    /// Whether NZCV is needed before each operation, and before the terminator.
-    nzcv_needed: Vec<bool>,
-}
-
-impl BlockPlan {
-    /// Whether NZCV as it is before operation `index` is still needed.
-    pub(super) fn needs_nzcv_before(&self, index: usize) -> bool {
-        self.nzcv_needed.get(index).copied().unwrap_or(true)
-    }
 }
 
 /// Results for every block that is lowered from its operations.
@@ -143,24 +135,7 @@ pub(super) struct RegionPlan {
     pub(super) blocks: FastHashMap<BlockId, BlockPlan>,
     /// Weight of the blocks that the runtime executes.
     pub(super) interpreted: u32,
-    /// Blocks that need NZCV on entry.
-    nzcv_on_entry: FastHashSet<BlockId>,
-}
-
-/// How a run of operations treats NZCV.
-#[derive(Clone, Copy, Debug, Default)]
-struct NzcvUse {
-    /// The run needs the value from before it.
-    needs: bool,
-    /// The run replaces the value on every path.
-    replaces: bool,
-}
-
-impl NzcvUse {
-    /// Whether NZCV is needed before the run if it is needed after it.
-    fn needed_before(self, after: bool) -> bool {
-        self.needs || (after && !self.replaces)
-    }
+    pub(super) flags: FlagPlan,
 }
 
 /// Blocks and edges that leave the native code.
@@ -179,7 +154,12 @@ impl Exits<'_> {
 
 impl RegionPlan {
     /// The plan for `func`, some of whose loops have the second copies `copies`.
-    pub(super) fn new(func: &SmirFunction, exits: &Exits, copies: Option<&PageLoops>) -> Self {
+    pub(super) fn new(
+        func: &SmirFunction,
+        exits: &Exits,
+        copies: Option<&PageLoops>,
+        flags: FlagOptions,
+    ) -> Self {
         let weights = match copies {
             Some(pages) => {
                 let weight = |id| u32::try_from(pages.weight(id)).unwrap_or(MAX_WEIGHT);
@@ -214,97 +194,12 @@ impl RegionPlan {
                 temporaries,
                 registers,
                 runs: BlockRuns::default(),
-                nzcv_needed: Vec::new(),
             };
             block_plan.extend_fused_sources();
             plan.blocks.insert(block.id, block_plan);
         }
-        plan.find_nzcv_uses(func, exits);
+        plan.flags = FlagPlan::new(func, exits, copies, &plan.blocks, flags);
         plan
-    }
-
-    pub(super) fn needs_nzcv_on_entry(&self, block: BlockId) -> bool {
-        self.nzcv_on_entry.contains(&block)
-    }
-
-    fn find_nzcv_uses(&mut self, func: &SmirFunction, exits: &Exits) {
-        // Every exit publishes NZCV. A fallback block reads it.
-        self.nzcv_on_entry = func
-            .blocks
-            .iter()
-            .map(|block| block.id)
-            .filter(|&id| !exits.has_operations(id))
-            .collect();
-
-        /// NZCV in a block, whose terminator needs it if `at_end` is set.
-        struct Flow {
-            block: BlockId,
-            operations: Vec<NzcvUse>,
-            whole: NzcvUse,
-            at_end: bool,
-            successors: Vec<BlockId>,
-        }
-        let mut flows: Vec<Flow> = func
-            .blocks
-            .iter()
-            .rev()
-            .filter_map(|block| {
-                let plan = self.blocks.get(&block.id)?;
-                let operations: Vec<NzcvUse> = block
-                    .ops
-                    .iter()
-                    .enumerate()
-                    .map(|(index, op)| NzcvUse {
-                        needs: may_exit(&op.kind) || plan.reads_nzcv(index, &op.kind),
-                        replaces: plan.replaces_nzcv(index, &op.kind),
-                    })
-                    .collect();
-                let mut whole = NzcvUse::default();
-                for operation in &operations {
-                    whole.needs |= operation.needs && !whole.replaces;
-                    whole.replaces |= operation.replaces;
-                }
-                let successors = block.terminator.successors();
-                let at_end = terminator_exits(&block.terminator)
-                    || successors
-                        .iter()
-                        .any(|successor| exits.edges.contains_key(&(block.id, *successor)))
-                    || matches!(
-                        &block.terminator,
-                        Terminator::CondBranch { cond, .. } if plan.reads_condition(cond)
-                    );
-                Some(Flow {
-                    block: block.id,
-                    operations,
-                    whole,
-                    at_end,
-                    successors,
-                })
-            })
-            .collect();
-
-        let mut changed = true;
-        while changed {
-            changed = false;
-            for flow in &mut flows {
-                flow.at_end |= flow
-                    .successors
-                    .iter()
-                    .any(|successor| self.nzcv_on_entry.contains(successor));
-                if flow.whole.needed_before(flow.at_end) {
-                    changed |= self.nzcv_on_entry.insert(flow.block);
-                }
-            }
-        }
-        for flow in flows {
-            let mut needed = vec![flow.at_end; flow.operations.len() + 1];
-            for (index, operation) in flow.operations.iter().enumerate().rev() {
-                needed[index] = operation.needed_before(needed[index + 1]);
-            }
-            if let Some(plan) = self.blocks.get_mut(&flow.block) {
-                plan.nzcv_needed = needed;
-            }
-        }
     }
 }
 
@@ -325,19 +220,19 @@ impl BlockPlan {
         }
     }
 
-    fn reads_condition(&self, vreg: &VReg) -> bool {
+    pub(super) fn reads_condition(&self, vreg: &VReg) -> bool {
         matches!(vreg, VReg::Virtual(id) if matches!(self.fused.get(id), Some(Fused::Condition(_))))
     }
 
     /// Whether operation `index`, which is `kind`, replaces all of NZCV on every
     /// path.
-    fn replaces_nzcv(&self, index: usize, kind: &OpKind) -> bool {
+    pub(super) fn replaces_nzcv(&self, index: usize, kind: &OpKind) -> bool {
         !kind.flags_must_write().is_empty()
             || writes_nzcv_directly(kind, self.registers.dests(index))
     }
 
     /// Whether operation `index`, which is `kind`, reads NZCV.
-    fn reads_nzcv(&self, index: usize, kind: &OpKind) -> bool {
+    pub(super) fn reads_nzcv(&self, index: usize, kind: &OpKind) -> bool {
         let fused_definition = matches!(
             kind,
             OpKind::TestCondition { dst: VReg::Virtual(id), .. } if self.fused.contains_key(id)
@@ -362,7 +257,7 @@ impl BlockPlan {
 }
 
 /// Whether an operation that writes `dests` may change NZCV.
-fn changes_nzcv(kind: &OpKind, dests: &[VReg]) -> bool {
+pub(super) fn changes_nzcv(kind: &OpKind, dests: &[VReg]) -> bool {
     !kind.flags_written().is_empty() || writes_nzcv_directly(kind, dests)
 }
 
@@ -447,7 +342,7 @@ pub(super) fn may_exit(kind: &OpKind) -> bool {
     )
 }
 
-fn terminator_exits(terminator: &Terminator) -> bool {
+pub(super) fn terminator_exits(terminator: &Terminator) -> bool {
     !matches!(
         terminator,
         Terminator::Branch { .. } | Terminator::CondBranch { .. } | Terminator::Switch { .. }
@@ -807,7 +702,7 @@ mod tests {
             edges: &HashMap::new(),
             fallbacks: &HashMap::new(),
         };
-        !RegionPlan::new(&function, &exits, None).blocks[&function.entry]
+        !RegionPlan::new(&function, &exits, None, FlagOptions::default()).blocks[&function.entry]
             .fused
             .is_empty()
     }

@@ -9,7 +9,7 @@ use crate::abi::aarch64::Aarch64GuestRegs;
 #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 use crate::abi::riscv::registers::RiscVGuestRegs;
 #[cfg(target_arch = "x86_64")]
-use crate::abi::x86_64::{GuestRegs, X86ChainEntry};
+use crate::abi::x86_64::{GuestRegs, X86ChainEntry, X86LinkedEntry};
 
 /// Executable mapping with guest-specific entry points.
 pub struct ExecMem(ExecutableMemory);
@@ -65,8 +65,8 @@ impl ExecMem {
     }
 
     /// Entry of `GuestRegs::chain_table` for native code that continues here
-    /// when it ends at `guest_pc`. `linked_offset` is the entry for native code
-    /// that keeps its frame, if this code has one (see `abi::x86_64::chain_link`).
+    /// when it ends at `guest_pc`. `linked` has the entries for native code that
+    /// keeps its frame, if this code has any (see `abi::x86_64::chain_link`).
     /// `vector_state` is the value of `GuestRegs::vector_active` that this code
     /// requires. Returns `None` if only the trampoline can load the registers.
     ///
@@ -76,11 +76,11 @@ impl ExecMem {
         &self,
         guest_pc: u64,
         entry_offset: usize,
-        linked_offset: Option<usize>,
+        linked: Option<X86LinkedEntry>,
         vector_state: u64,
     ) -> Option<X86ChainEntry> {
         self.0
-            .x86_chain_entry(guest_pc, entry_offset, linked_offset, vector_state)
+            .x86_chain_entry(guest_pc, entry_offset, linked, vector_state)
     }
 
     /// Execute a state-backed AArch64-on-x86 lowered block.

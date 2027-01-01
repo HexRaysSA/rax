@@ -249,8 +249,10 @@ fn accesses_memory(kind: &Kind) -> bool {
 #[test]
 fn accesses_reach_the_device_once() {
     const SAMPLES: u32 = 2500;
+    const ROUNDS: u64 = 10;
     let mut random = Random::new(0xB0A2D);
     let mut accesses = 0;
+    let mut unchanged_rounds = 0;
     for variant in [CortexMVariant::CortexM0, CortexMVariant::CortexM4] {
         let of_memory = |encoding: &Encoding| accesses_memory(&encoding.kind(CODE, 0, variant));
         let narrow: Vec<_> = narrow_encodings().filter(of_memory).collect();
@@ -271,7 +273,8 @@ fn accesses_reach_the_device_once() {
             boards.pair.code(CODE, &code);
             compile_eagerly(&mut boards.pair.native);
             boards.pair.native.jit.as_mut().unwrap().verify = sample % 8 == 0;
-            for _ in 0..10 {
+            let first_generation = boards.pair.native.code.generation();
+            for round in 1..=ROUNDS {
                 boards.pair.randomize(&mut random);
                 boards.aim(&mut random, 2);
                 let traps = random.below(2) == 0;
@@ -282,14 +285,32 @@ fn accesses_reach_the_device_once() {
                 boards.pair.run_described(4, context);
                 boards.compare(context);
                 boards.pair.both(|cpu| cpu.sleeping = false);
+
+                // Each run starts a generation, and so does a store to compiled
+                // code. An address whose code has changed is compiled again when
+                // it is used for the second time.
+                let native = &mut boards.pair.native;
+                if native.code.generation() == first_generation + round {
+                    unchanged_rounds += 1;
+                } else {
+                    native.jit.as_mut().unwrap().stats.cold = 0;
+                }
+                let counts = stats(native);
+                let without_native_code = (counts.failed, counts.interpreted, counts.cold);
+                assert_eq!(
+                    without_native_code,
+                    (0, 0, 0),
+                    "{} at {:#x}",
+                    context(),
+                    native.pc
+                );
             }
         }
-        let counts = stats(&boards.pair.native);
-        assert_eq!((counts.failed, counts.interpreted, counts.cold), (0, 0, 0));
         accesses += boards.logs[0].lock().unwrap().len();
     }
-    println!("{accesses} accesses of the device");
+    println!("{accesses} accesses of the device, {unchanged_rounds} rounds without changed code");
     assert!(accesses > 5000);
+    assert!(unchanged_rounds > 2 * u64::from(SAMPLES) * ROUNDS * 9 / 10);
 }
 
 /// Random programs whose registers often point to the device.
@@ -380,7 +401,10 @@ fn code_reaches_the_end_of_the_address_space() {
                 }
             }
             boards.compare(context);
-            assert!(stats(&boards.pair.native).native > 0, "{}", context());
+            let counts = stats(&boards.pair.native);
+            assert!(counts.native > 0, "{}", context());
+            // Only the last word of the address space is interpreted.
+            assert_eq!(counts.cold, 0, "{}", context());
         }
     }
 }

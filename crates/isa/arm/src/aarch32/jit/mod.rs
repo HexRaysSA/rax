@@ -69,6 +69,11 @@ mod run;
     feature = "smir-jit",
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
+mod scattered;
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 mod state;
 pub mod system;
 #[cfg(all(
@@ -97,7 +102,7 @@ mod views;
     feature = "smir-jit",
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
-mod tests;
+pub(crate) mod tests;
 
 #[cfg(all(
     feature = "smir-jit",
@@ -381,7 +386,7 @@ pub trait RegionEnv {
 
     /// Whether another thread wants the run to end. The run loop asks each time
     /// native code or a sequence of interpreted instructions has ended, which
-    /// is after at most 65,536 instructions, or 4096 if the RAM is
+    /// is after at most 262,144 instructions, or 4096 if the RAM is
     /// [shared](Self::is_shared).
     fn is_interrupted(&mut self) -> bool {
         false
@@ -533,6 +538,9 @@ pub struct RegionStats {
     pub fills: u64,
     /// Regions removed because their code changed.
     pub invalidated: u64,
+    /// Regions removed because one of their accesses was rarely in the last page of its
+    /// base register, where native code looks first.
+    pub scattered: u64,
     /// Instructions of a region after which `RAX_JIT_VERIFY` found the state
     /// of the interpreter.
     pub verified_instructions: u64,

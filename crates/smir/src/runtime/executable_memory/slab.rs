@@ -282,27 +282,14 @@ impl ExecSlabPool {
 
     #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
     fn map_new_slab(len: usize) -> Option<SlabBacking> {
-        unsafe {
-            let ptr = libc::mmap(
-                core::ptr::null_mut(),
-                len,
-                libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC,
-                libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_JIT,
-                -1,
-                0,
-            );
-            if ptr == libc::MAP_FAILED {
-                return None;
-            }
-            let base = ptr as *mut u8;
-            Some(SlabBacking {
-                rw_base: base,
-                rx_base: base,
-                len,
-                cursor: 0,
-                owner_pid: std::process::id(),
-            })
-        }
+        let base = super::map_jit::map(len)?;
+        Some(SlabBacking {
+            rw_base: base,
+            rx_base: base,
+            len,
+            cursor: 0,
+            owner_pid: std::process::id(),
+        })
     }
 
     #[cfg(target_os = "linux")]

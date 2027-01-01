@@ -71,9 +71,6 @@ impl Builder {
                 lanes: 1,
                 acc: false,
             } => {
-                if !self.features.pmull {
-                    return Err(NoInline);
-                }
                 let left = self.multiplicand(src1)?;
                 let right = self.multiplicand(src2)?;
                 let product = self.graph().v3(PMULL_1Q, left, right);
@@ -91,9 +88,6 @@ impl Builder {
                 op,
                 imm,
             } => {
-                if !self.features.sha2 {
-                    return Err(NoInline);
-                }
                 let first = self.read_vector(*src1)?[0];
                 let second = self.read_vector(*src2)?[0];
                 let result = match op {
@@ -109,24 +103,21 @@ impl Builder {
                 self.write_piece(*dst, &result)?;
             }
             OpKind::X86Sha512Msg1 { dst, src } => {
-                let old = self.sha512_operand(*dst)?;
-                let source = self.sha512_operand(*src)?;
+                let old = self.vector_ids(*dst, 32)?;
+                let source = self.vector_ids(*src, 32)?;
                 let low = self.graph().tied(SHA512SU0, old[0], &[old[1]]);
                 let high = self.graph().tied(SHA512SU0, old[1], &[source[0]]);
                 self.write_ids(*dst, &[low, high], 32, false)?;
             }
             OpKind::X86Sha512Msg2 { dst, src } => {
-                let old = self.sha512_operand(*dst)?;
-                let source = self.sha512_operand(*src)?;
+                let old = self.vector_ids(*dst, 32)?;
+                let source = self.vector_ids(*src, 32)?;
                 let zero = self.graph().zero();
                 let low = self.graph().tied(SHA512SU1, old[0], &[source[1], zero]);
                 let high = self.graph().tied(SHA512SU1, old[1], &[low, zero]);
                 self.write_ids(*dst, &[low, high], 32, false)?;
             }
             OpKind::X86Sha512Rounds2 { dst, state, wk } => {
-                if !self.features.sha512 {
-                    return Err(NoInline);
-                }
                 let cdgh = self.read_vector(*dst)?;
                 let abef = self.read_vector(*state)?;
                 let constants = self.read_vector(*wk)?[0];
@@ -148,13 +139,6 @@ impl Builder {
         self.write_vector(dst, &[*value, ZERO_PIECE, ZERO_PIECE, ZERO_PIECE], false)
     }
 
-    fn sha512_operand(&mut self, reg: VReg) -> Inline<Vec<Id>> {
-        if !self.features.sha512 {
-            return Err(NoInline);
-        }
-        self.vector_ids(reg, 32)
-    }
-
     /// A V register with a 64-bit operand in its low half.
     fn multiplicand(&mut self, operand: &SrcOperand) -> Inline<Id> {
         let bits = self.read_operand(operand)?;
@@ -172,9 +156,6 @@ impl Builder {
         op: X86AesOp,
         imm: u8,
     ) -> Inline<()> {
-        if !self.features.aes {
-            return Err(NoInline);
-        }
         let bytes = width.bytes();
         let state = self.vector_ids(state, bytes)?;
         let keys = match key {

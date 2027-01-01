@@ -2,7 +2,8 @@
 
 use super::super::emit::Label;
 use crate::ir::types::OpWidth;
-use crate::lower::aarch64::Aarch64Lowerer;
+use crate::lower::aarch64::{Aarch64Lowerer, Replacements};
+use rax_core::extensions::aarch64::WordCheck;
 use rax_model_arm::decoder::Condition;
 
 /// A host register number. 31 is the zero register or the stack pointer,
@@ -79,6 +80,16 @@ pub(super) enum Plain {
     AsrvX = 0x9ac0_2800,
     Lslv = 0x1ac0_2000,
     Lsrv = 0x1ac0_2400,
+}
+
+/// Selects between a register and a function of another one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub(super) enum Select {
+    Csel = 0x1a80_0000,
+    Csinc = 0x1a80_0400,
+    Csinv = 0x5a80_0000,
+    Csneg = 0x5a80_0400,
 }
 
 /// Two-register instructions.
@@ -191,6 +202,10 @@ pub(super) enum Pair {
     Ldp = 0x2940_0000,
     StpX = 0xa900_0000,
     LdpX = 0xa940_0000,
+    StpS = 0x2d00_0000,
+    LdpS = 0x2d40_0000,
+    StpD = 0x6d00_0000,
+    LdpD = 0x6d40_0000,
     StpQ = 0xad00_0000,
     LdpQ = 0xad40_0000,
 }
@@ -198,8 +213,8 @@ pub(super) enum Pair {
 impl Pair {
     fn scale(self) -> u32 {
         match self {
-            Pair::Stp | Pair::Ldp => 2,
-            Pair::StpX | Pair::LdpX => 3,
+            Pair::Stp | Pair::Ldp | Pair::StpS | Pair::LdpS => 2,
+            Pair::StpX | Pair::LdpX | Pair::StpD | Pair::LdpD => 3,
             Pair::StpQ | Pair::LdpQ => 4,
         }
     }
@@ -230,10 +245,26 @@ pub(super) struct Assembler {
     words: Vec<u32>,
     labels: Vec<Option<usize>>,
     fixups: Vec<(usize, Label, Field)>,
+    replacements: Replacements,
+    check: WordCheck,
 }
 
 impl Assembler {
+    /// For code with `replacements` in place of the instructions that they are for.
+    pub fn with(replacements: Replacements) -> Self {
+        Self {
+            replacements,
+            ..Self::default()
+        }
+    }
+
+    #[track_caller]
     pub fn word(&mut self, word: u32) {
+        if let Some(code) = self.replacements.code(word) {
+            self.words.extend(code);
+            return;
+        }
+        self.check.check(word);
         self.words.push(word);
     }
 
@@ -249,6 +280,20 @@ impl Assembler {
 
     pub fn bind(&mut self, label: Label) {
         self.labels[label.0] = Some(self.words.len());
+    }
+
+    /// The instructions between two labels, for a copy of them elsewhere. Returns `None`
+    /// if one of them branches to a label.
+    pub fn code_between(&self, start: Label, end: Label) -> Option<Vec<u32>> {
+        let [start, end] = [start, end].map(|label| self.labels[label.0]);
+        let place = start?..end?;
+        let has_branch = self.fixups.iter().any(|(at, _, _)| place.contains(at));
+        (!has_branch).then(|| self.words[place].to_vec())
+    }
+
+    /// Emits instructions from [`Self::code_between`].
+    pub fn repeat(&mut self, code: &[u32]) {
+        self.words.extend(code);
     }
 
     /// Resolves the branches. Every label is bound and the region builder's
@@ -326,8 +371,17 @@ impl Assembler {
         self.word(0xd61f_0000 | u32::from(rn) << 5);
     }
 
+    pub fn bl(&mut self, label: Label) {
+        self.branch(0x9400_0000, label, Field::Jump);
+    }
+
     pub fn blr(&mut self, rn: Reg) {
         self.word(0xd63f_0000 | u32::from(rn) << 5);
+    }
+
+    /// A return to the address in `rn`.
+    pub fn ret_to(&mut self, rn: Reg) {
+        self.word(0xd65f_0000 | u32::from(rn) << 5);
     }
 
     pub fn ret(&mut self) {
@@ -432,11 +486,16 @@ impl Assembler {
 
     /// `rd = condition as u32`.
     pub fn cset(&mut self, rd: Reg, condition: Condition) {
+        self.select(Select::Csinc, rd, ZR, ZR, condition.invert());
+    }
+
+    /// `rd = rn` if the condition holds, and what `op` makes of `rm` otherwise.
+    pub fn select(&mut self, op: Select, rd: Reg, rn: Reg, rm: Reg, condition: Condition) {
         self.word(
-            0x1a80_0400
-                | u32::from(ZR) << 16
-                | (condition.invert() as u32) << 12
-                | u32::from(ZR) << 5
+            op as u32
+                | u32::from(rm) << 16
+                | (condition as u32) << 12
+                | u32::from(rn) << 5
                 | u32::from(rd),
         );
     }
@@ -463,6 +522,14 @@ impl Assembler {
     pub fn logical_constant(&mut self, op: LogicalImmediate, rd: Reg, rn: Reg, value: u32) {
         let field = logical_immediate(value).expect("the constant is a rotated run of ones");
         self.logical_immediate(op, rd, rn, field);
+    }
+
+    /// The 64-bit form of [`Self::logical_constant`].
+    pub fn logical_constant_x(&mut self, op: LogicalImmediate, rd: Reg, rn: Reg, value: u64) {
+        let (n, immr, imms) = Aarch64Lowerer::logical_bitmask_imm(value as i64, OpWidth::W64)
+            .expect("the constant is a rotated run of ones");
+        let field = n << 12 | immr << 6 | imms;
+        self.word(1 << 31 | op as u32 | field << 10 | u32::from(rn) << 5 | u32::from(rd));
     }
 
     /// Loads a 32-bit constant and clears the upper half.
@@ -639,10 +706,12 @@ pub(super) fn logical_immediate(value: u32) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
+    use rax_core::extensions::aarch64 as extensions;
+
     use super::*;
 
     fn assembled(emit: impl FnOnce(&mut Assembler)) -> Vec<u32> {
-        let mut assembler = Assembler::default();
+        let mut assembler = extensions::with_all(Assembler::default);
         emit(&mut assembler);
         assembler
             .finish()
@@ -699,6 +768,10 @@ mod tests {
             a.transfer(Transfer::LdrX, 15, 24, 32760);
             a.pair(Pair::LdpX, 15, 17, 17, 0);
             a.pair(Pair::Stp, 0, 1, 17, 8);
+            a.pair(Pair::StpS, 16, 17, 23, 4);
+            a.pair(Pair::StpD, 16, 17, 23, 8);
+            a.pair(Pair::LdpS, 16, 17, 23, 4);
+            a.pair(Pair::LdpD, 16, 17, 23, 8);
             a.mrs(15, System::Nzcv);
             a.msr(System::Fpcr, 15);
             a.multiply(Multiply::Smaddl, 15, 1, 2, ZR);
@@ -715,6 +788,14 @@ mod tests {
             a.store_exclusive(StoreExclusive::Stlxrb, 26, 3, 17);
             a.store_exclusive(StoreExclusive::Stlxr, 26, 3, 17);
             a.unary(Unary::Rev32X, 15, 17);
+            a.select(Select::Csel, 1, 2, 3, Condition::GT);
+            a.select(Select::Csinc, 0, 0, ZR, Condition::LE);
+            a.select(Select::Csinv, 0, 0, 11, Condition::GE);
+            a.select(Select::Csneg, 14, 14, 5, Condition::EQ);
+            a.logical_constant_x(LogicalImmediate::And, 15, 15, !0xffc);
+            a.logical_constant_x(LogicalImmediate::And, 15, 15, !0xfff);
+            a.pair(Pair::LdpX, 15, 17, 21, 240);
+            a.pair(Pair::StpX, 15, 17, 22, 16);
         });
         let expected = [
             0x6b83_1c41,
@@ -729,6 +810,10 @@ mod tests {
             0xf97f_ff0f,
             0xa940_462f,
             0x2901_0620,
+            0x2d00_c6f0,
+            0x6d00_c6f0,
+            0x2d40_c6f0,
+            0x6d40_c6f0,
             0xd53b_420f,
             0xd51b_440f,
             0x9b22_7c2f,
@@ -745,6 +830,14 @@ mod tests {
             0x081a_fe23,
             0x881a_fe23,
             0xdac0_0a2f,
+            0x1a83_c041,
+            0x1a9f_d400,
+            0x5a8b_a000,
+            0x5a85_05ce,
+            0x9274_d5ef,
+            0x9274_cdef,
+            0xa94f_46af,
+            0xa901_46cf,
         ];
         for (index, (word, expected)) in words.iter().zip(expected).enumerate() {
             assert_eq!(*word, expected, "instruction {index}: {word:#010x}");

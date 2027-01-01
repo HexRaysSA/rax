@@ -8,16 +8,20 @@ use super::super::FPSCR_MODES;
 use super::super::copies::View;
 use super::super::emit::HostEmitter;
 use super::super::op::{Insn, Op};
-use super::super::simd::{LaneTarget, LaneTransfer, SimdOp};
+use super::super::simd::{LaneTarget, LaneTransfer, SimdOp, parts};
 use super::super::vector::Vector;
 use super::asm::{Arith, Cond, RAX, RCX, RDX, Reg, Rm, mem};
 use super::{
-    C, Class, Emitter, Label, N, Strategy, Stub, V, Z, collect_exceptions, guest, product, state,
+    C, Class, Emitter, Label, N, Strategy, Stub, V, Z, collect_exceptions, product, state,
 };
 use crate::abi::aarch32::region::A32NativeState;
 
 /// Holds copied data.
 const DATA: Reg = 0;
+
+/// Lists of more registers go from memory to the register file in memory. They
+/// restore registers more often than others, and there are few copies.
+const LONGEST_LIST: u8 = 4;
 
 /// Where an operation goes on for the cases that the runtime handles.
 #[derive(Clone, Copy, Debug)]
@@ -53,17 +57,38 @@ impl Emitter {
     /// Prepares the special cases of an instruction with the given site.
     fn special(&mut self, site: u32) -> Special {
         let resume = self.asm.new_label();
-        if let Some(entry) = self.route.retreat {
+        if let Some(retreat) = self.route.retreat {
+            self.settled_special = Some(retreat);
+            let entry = self.provide_no_copies(retreat);
             return Special { entry, resume };
         }
         let entry = self.asm.new_label();
+        let settled = self.asm.new_label();
+        self.settled_special = Some(settled);
+        let stores = self.copies.ahead();
         self.stubs.push(Stub::Service {
             entry,
+            stores,
+            settled: Some(settled),
+            flags: self.flags,
+            places: self.places,
             site,
             retry: resume,
             resume,
         });
         Special { entry, resume }
+    }
+
+    /// Goes to `special`, the entry of the special cases of the current
+    /// instruction, if the condition holds. The copies that were ahead of the
+    /// memory at the start of the instruction are still there, or the code has
+    /// stored all of them.
+    pub(super) fn leave_if(&mut self, condition: Cond, special: Label) {
+        let target = match self.settled_special {
+            Some(settled) if self.copies.ahead().is_empty() => settled,
+            _ => special,
+        };
+        self.asm.jcc(condition, target);
     }
 
     /// Emits an operation on the extension registers alone. Its code finds
@@ -107,11 +132,12 @@ impl Emitter {
                 first,
                 words,
                 element,
+                unit,
                 address,
             } => {
                 let access = self.access(&address, u32::from(words) * 4, false, site);
                 self.vector_pointer();
-                self.load_words(View { first, words }, element, access.offset);
+                self.load_words(View { first, words }, unit, element, access.offset);
                 self.write_back(&access);
                 self.finish_access(&access);
             }
@@ -119,19 +145,20 @@ impl Emitter {
                 first,
                 words,
                 element,
+                unit,
                 address,
             } => {
                 let access = self.access(&address, u32::from(words) * 4, true, site);
                 self.vector_pointer();
-                self.store_words(View { first, words }, element, access.offset);
+                self.store_words(View { first, words }, unit, element, access.offset);
                 self.write_back(&access);
                 self.finish_access(&access);
             }
             SimdOp::CoreToWords { first, rt, rt2 } => {
                 self.vector_pointer();
-                self.asm.movd_to_xmm(DATA, guest(rt));
+                self.asm.movd_to_xmm(DATA, self.guest(rt));
                 let words = if let Some(rt2) = rt2 {
-                    self.asm.insert_doubleword(DATA, guest(rt2), 1);
+                    self.asm.insert_doubleword(DATA, self.guest(rt2), 1);
                     2
                 } else {
                     1
@@ -140,10 +167,9 @@ impl Emitter {
             }
             SimdOp::WordsToCore { first, rt, rt2 } => {
                 self.vector_pointer();
-                for (index, register) in [Some(rt), rt2].into_iter().flatten().enumerate() {
-                    self.asm
-                        .mov(RAX, mem(RCX, 4 * (u32::from(first) + index as u32)));
-                    self.asm.store(guest(register), RAX);
+                for (word, register) in (first..).zip([Some(rt), rt2].into_iter().flatten()) {
+                    self.load_element(RAX, word * 4, 2, false);
+                    self.asm.store(self.guest(register), RAX);
                 }
             }
             SimdOp::LoadHalf { first, address } => {
@@ -158,13 +184,13 @@ impl Emitter {
             SimdOp::StoreHalf { first, address } => {
                 let access = self.access(&address, 2, true, site);
                 self.vector_pointer();
-                self.copy_element(RAX, access.offset, RCX, u32::from(first) * 4, 1);
+                self.element_to_memory(access.offset, first * 4, 1);
                 self.write_back(&access);
                 self.finish_access(&access);
             }
             SimdOp::CoreToHalf { first, rt } => {
                 self.vector_pointer();
-                self.asm.zero_extend_16(RAX, guest(rt));
+                self.asm.zero_extend_16(RAX, self.guest(rt));
                 self.store_view_from_core(View { first, words: 1 }, RAX);
             }
             SimdOp::LoadStructures { layout, address } => {
@@ -193,9 +219,9 @@ impl Emitter {
                 self.vector_pointer();
                 if let LaneTarget::One(index) = lane.target {
                     for (stream, register) in lane.registers().enumerate() {
-                        let byte = u32::from(register) * 8 + (u32::from(index) << lane.size);
+                        let byte = register * 8 + (index << lane.size);
                         let offset = access.offset + ((stream as u32) << lane.size);
-                        self.copy_element(RAX, offset, RCX, byte, lane.size);
+                        self.element_to_memory(offset, byte, lane.size);
                     }
                 }
                 self.write_back(&access);
@@ -203,7 +229,7 @@ impl Emitter {
             }
             SimdOp::InsertLane { byte, size, rt } => {
                 self.vector_pointer();
-                self.asm.mov(RAX, guest(rt));
+                self.asm.mov(RAX, self.guest(rt));
                 self.store_element(byte, size.ilog2() as u8, RAX);
             }
             SimdOp::ExtractLane {
@@ -213,18 +239,11 @@ impl Emitter {
                 rt,
             } => {
                 self.vector_pointer();
-                let lane = mem(RCX, u32::from(byte));
-                match (size, signed) {
-                    (1, false) => self.asm.zero_extend_8(RAX, lane),
-                    (1, true) => self.asm.sign_extend_8(RAX, lane),
-                    (2, false) => self.asm.zero_extend_16(RAX, lane),
-                    (2, true) => self.asm.sign_extend_16(RAX, lane),
-                    _ => self.asm.mov(RAX, lane),
-                }
-                self.asm.store(guest(rt), RAX);
+                self.load_element(RAX, byte, size.ilog2() as u8, signed);
+                self.asm.store(self.guest(rt), RAX);
             }
             SimdOp::Duplicate { d, quad, size, rt } => {
-                self.duplicate_element(DATA, guest(rt), size.ilog2() as u8);
+                self.duplicate_element(DATA, self.guest(rt), size.ilog2() as u8);
                 self.vector_pointer();
                 self.store_vector(d, DATA, quad);
             }
@@ -245,7 +264,7 @@ impl Emitter {
                 self.asm.mov(RAX, state(A32NativeState::FPSCR_OFFSET));
                 self.asm
                     .arith(Arith::Or, RAX, state(A32NativeState::FP_RAISED_OFFSET));
-                self.asm.store(guest(rt), RAX);
+                self.asm.store(self.guest(rt), RAX);
             }
             SimdOp::WriteFpscr { rt } => self.write_fpscr(rt, site),
         }
@@ -257,7 +276,7 @@ impl Emitter {
     fn write_fpscr(&mut self, rt: u8, site: u32) {
         let service = self.service_stub(site);
         self.bind(service.retry);
-        self.asm.mov(RDX, guest(rt));
+        self.asm.mov(RDX, self.guest(rt));
         self.asm
             .arith_imm(Arith::And, Rm::Reg(RDX), self.config.fp.writable);
         self.asm.mov(RAX, Rm::Reg(RDX));
@@ -273,22 +292,28 @@ impl Emitter {
         self.bind(service.resume);
     }
 
-    /// Loads the address of the extension registers into RCX.
+    /// Reserves RCX for the address of the extension registers, which
+    /// [`Self::in_file`] loads where the code first needs it.
     pub(super) fn vector_pointer(&mut self) {
-        self.asm.mov_64(RCX, state(A32NativeState::VECTOR_OFFSET));
+        self.pointer_since = None;
     }
 
-    /// Copies one element of `1 << size` bytes between memory and the
-    /// register file. Uses RDX.
-    fn copy_element(&mut self, to: Reg, to_offset: u32, from: Reg, from_offset: u32, size: u8) {
-        let source = mem(from, from_offset);
-        match size {
-            0 => self.asm.zero_extend_8(RDX, source),
-            1 => self.asm.zero_extend_16(RDX, source),
-            _ => self.asm.mov(RDX, source),
+    /// The place of a byte of the register file in memory. Leaves EFLAGS alone.
+    pub(super) fn in_file(&mut self, byte: u32) -> Rm {
+        let labels = self.asm.labels_so_far();
+        if self.pointer_since != Some(labels) {
+            self.asm.mov_64(RCX, state(A32NativeState::VECTOR_OFFSET));
+            self.pointer_since = Some(labels);
         }
+        mem(RCX, byte)
+    }
+
+    /// Copies an element of `1 << size` bytes at a byte offset of the register
+    /// file to the host address `start` bytes after RAX. Uses RDX.
+    fn element_to_memory(&mut self, start: u32, byte: u8, size: u8) {
+        self.load_element(RDX, byte, size, false);
         self.order_bytes(RDX, 1 << size);
-        let destination = mem(to, to_offset);
+        let destination = mem(RAX, start);
         match size {
             0 => self.asm.store_8(destination, RDX),
             1 => self.asm.store_16(destination, RDX),
@@ -340,67 +365,59 @@ impl Emitter {
         self.asm.shuffle_words_32(xmm, xmm, 0);
     }
 
-    /// Loads consecutive words of the register file from the host address
+    /// Loads a list of registers of `unit` words each from the host address
     /// `start` bytes after RAX.
-    fn load_words(&mut self, list: View, element: u8, start: u32) {
-        if list.words > 8 {
-            // The sizes of the registers in a long list are not known.
-            let registers = (RCX, u32::from(list.first) * 4);
-            self.copy_words(registers, (RAX, start), list.words, element);
+    fn load_words(&mut self, list: View, unit: u8, element: u8, start: u32) {
+        if list.words > LONGEST_LIST * unit {
+            self.begin_write(list);
+            self.load_into_file(list, element, start);
             self.written(list);
             return;
         }
-        let mut done = 0;
-        while done < list.words {
-            let source = mem(RAX, start + u32::from(done) * 4);
-            let words = match list.words - done {
-                4.. => {
-                    self.asm.movups_load(DATA, source);
-                    4
-                }
-                2.. => {
-                    self.asm.movq_load(DATA, source);
-                    2
-                }
-                _ => {
-                    self.asm.movd_to_xmm(DATA, source);
-                    1
-                }
-            };
+        for view in parts(list, |_| unit) {
+            let source = mem(RAX, start + u32::from(view.first - list.first) * 4);
+            match view.words {
+                1 => self.asm.movd_to_xmm(DATA, source),
+                2 => self.asm.movq_load(DATA, source),
+                _ => self.asm.movups_load(DATA, source),
+            }
             self.order_elements(DATA, element);
-            let first = list.first + done;
-            self.store_view(View { first, words }, DATA, true);
-            done += words;
+            self.store_view(view, DATA, true);
         }
     }
 
-    /// Stores consecutive words of the register file at the host address
+    /// Stores a list of registers of `unit` words each at the host address
     /// `start` bytes after RAX.
-    fn store_words(&mut self, list: View, element: u8, start: u32) {
-        if !matches!(list.words, 1 | 2 | 4) {
-            let registers = (RCX, u32::from(list.first) * 4);
-            self.copy_words((RAX, start), registers, list.words, element);
-            return;
-        }
-        self.load_low(DATA, list);
-        self.order_elements(DATA, element);
-        let destination = mem(RAX, start);
-        match list.words {
-            1 => self.asm.movd_from_xmm(destination, DATA),
-            2 => self.asm.movq_store(destination, DATA),
-            _ => self.asm.movups_store(destination, DATA),
+    fn store_words(&mut self, list: View, unit: u8, element: u8, start: u32) {
+        // Registers without copies come from memory in larger pieces.
+        let unit_at = |view| {
+            if self.copies.touches(view) { unit } else { 4 }
+        };
+        let parts: Vec<_> = parts(list, unit_at).collect();
+        for view in parts {
+            let mut data = self.low_operand(DATA, view);
+            if element > 0 && self.config.big_endian {
+                self.asm.mov_xmm(DATA, data);
+                self.order_elements(DATA, element);
+                data = DATA;
+            }
+            let destination = mem(RAX, start + u32::from(view.first - list.first) * 4);
+            match view.words {
+                1 => self.asm.movd_from_xmm(destination, data),
+                2 => self.asm.movq_store(destination, data),
+                _ => self.asm.movups_store(destination, data),
+            }
         }
     }
 
-    /// Copies up to 32 words between memory and the register file with the
-    /// largest transfers that fit. Both places are a register and an offset
-    /// from it.
-    fn copy_words(&mut self, to: (Reg, u32), from: (Reg, u32), words: u8, element: u8) {
-        let total = u32::from(words) * 4;
+    /// Copies up to 32 words from the host address `start` bytes after RAX to
+    /// the register file in memory with the largest transfers that fit.
+    fn load_into_file(&mut self, list: View, element: u8, start: u32) {
+        let total = u32::from(list.words) * 4;
         let mut offset = 0;
         while offset < total {
-            let source = mem(from.0, from.1 + offset);
-            let destination = mem(to.0, to.1 + offset);
+            let source = mem(RAX, start + offset);
+            let destination = self.in_file(u32::from(list.first) * 4 + offset);
             let size = match total - offset {
                 16.. => 16,
                 8.. => 8,

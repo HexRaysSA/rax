@@ -1200,7 +1200,7 @@ fn writing_to_a_widowed_pipe_raises_sigpipe() {
         let fds = h.scratch;
         h.ok(Sysno::Pipe2, &[fds, 0]);
         let (rd, wr) = (u32_at(&h, fds) as u64, u32_at(&h, fds + 4) as u64);
-        h.ok(Sysno::Close, &[rd]);
+        h.hang_up(rd, wr);
         assert_eq!(h.err(Sysno::Write, &[wr, fds, 1]), EPIPE);
         // send_sig is PIDTYPE_PID: the writing thread's own queue.
         assert!(h.proc.state.shared_pending.dequeue(0).is_none());

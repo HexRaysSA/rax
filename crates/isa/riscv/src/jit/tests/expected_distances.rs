@@ -5,6 +5,7 @@
 
 use super::super::runtime::verify_enabled;
 use super::asm::*;
+use super::scatter_accesses;
 use super::translation::{Hart, KERNEL, PROGRAM, VALUE, VALUES, entry, leaf, xor};
 
 const COUNT: u8 = 5;
@@ -19,6 +20,8 @@ const FRAMES: [(u64, bool); 2] = [(VALUES[0] + 3 * PAGE, true), (VALUES[0] + PAG
 
 /// A hart with a loop over values that are in two pages by turns. A branch
 /// depends on each. The second page is at `other` in the physical memory.
+///
+/// Only accesses that do not look at their last page first expect a distance.
 fn alternating(other: u64) -> Hart {
     let program = [
         ld(16, 13, 0),
@@ -30,6 +33,8 @@ fn alternating(other: u64) -> Hart {
         ECALL,
     ];
     let mut hart = Hart::new(&program);
+    let end = PROGRAM + 4 * program.len() as u64;
+    scatter_accesses(&mut hart.cpu, PROGRAM..end);
     hart.double(leaf(0, VALUE + PAGE), entry(other, KERNEL));
     hart.double(VALUES[0], 1);
     hart.double(other, 7);

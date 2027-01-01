@@ -90,13 +90,15 @@ fn scalar_results_keep_other_elements_with_nep() {
     on_every_host(compare_elements_above_scalar_results);
 }
 
+/// NEP has no effect in streaming mode (`IsMerging`, shared pseudocode of 2025-12).
 fn compare_elements_above_scalar_results() {
     let mut sides = [true, false].map(|jit| Side::with_every_extension(Setup::at(1).sctlr, jit));
     for &(word, bits, upper, name) in SCALARS {
-        for nep in [0, FPCR_NEP] {
+        for (nep, streaming) in [(0, 0), (FPCR_NEP, 0), (FPCR_NEP, 1)] {
             for side in &mut sides {
                 side.prepare(word, 1, 0);
                 let cpu = &mut side.cpu;
+                cpu.restore_streaming_state(streaming, [0; 16]);
                 cpu.fpcr = nep;
                 cpu.set_x(1, 5);
                 for register in 0..4 {
@@ -107,10 +109,13 @@ fn compare_elements_above_scalar_results() {
                 }
             }
             let [native, direct] = &mut sides;
+            if direct.cpu.forbids_while_streaming(word) {
+                continue;
+            }
             let before = direct.cpu.v;
-            let context = format!("{name}, FPCR {nep:#x}");
+            let context = format!("{name}, FPCR {nep:#x}, SVCR {streaming}");
             let source = match upper {
-                _ if nep == 0 => None,
+                _ if nep == 0 || streaming != 0 => None,
                 Upper::Destination => Some(0),
                 Upper::First => Some(1),
                 Upper::Second => Some(2),

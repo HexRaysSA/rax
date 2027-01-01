@@ -22,7 +22,7 @@ const PASS: u64 = 11;
 
 /// A loop that calls one function directly, one through a register and one
 /// through memory, `passes` times.
-fn calls(mode: Mode, passes: u64) -> Machine {
+pub(super) fn calls(mode: Mode, passes: u64) -> Machine {
     let mut machine = Machine::new(mode);
     let mut code = vec![0xE8]; // CALL to the first function
     code.extend_from_slice(&((FUNCTIONS[0] - RETURNS[0]) as u32).to_le_bytes());

@@ -13,7 +13,7 @@ pub use atomic::{
 pub use chain_link::{
     X86_LINK_END_AT_RBP, X86_LINK_ENTRY_AT_RBP, X86_LINK_FLAGS_AT_RBP, X86_LINK_FLAGS_KIND,
     X86_LINK_OPERANDS_AT_RBP, X86_LINK_PC_AT_RBP, X86_LINK_RETURN_AT_RBP, X86_LINK_SAVED_AT_RBP,
-    X86_LINK_SETTLE_AT_RBP, X86_LINK_TARGET_AT_RBP, X86FlagRecipe,
+    X86_LINK_SETTLE_AT_RBP, X86_LINK_TARGET_AT_RBP, X86FlagRecipe, X86LinkedEntry,
 };
 pub use level_change::{X86LevelChange, X86LevelChangeFn};
 pub use registers::{
@@ -327,6 +327,8 @@ pub const X86_GUEST_NEAR_TARGET_LIMIT_OFFSET: i32 = offset_of!(GuestRegs, near_t
 /// Append-only CPL of code that can set RFLAGS.IF without a helper.
 pub const X86_GUEST_INTERRUPT_ENABLE_CPL_OFFSET: i32 =
     offset_of!(GuestRegs, interrupt_enable_cpl) as i32;
+/// Append-only word that is zero if a repeated comparison can read blocks.
+pub const X86_GUEST_READS_IN_ORDER_OFFSET: i32 = offset_of!(GuestRegs, reads_in_order) as i32;
 /// Append-only spill slots of the vector sequences for a host without AVX2.
 pub const X86_GUEST_VECTOR_SPILL_OFFSET: i32 = offset_of!(GuestRegs, vector_spill) as i32;
 /// Internal `vec_load_fn` destination namespace for

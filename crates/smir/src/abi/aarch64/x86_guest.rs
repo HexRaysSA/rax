@@ -171,7 +171,10 @@ pub struct X86A64ExtState {
     pub debug_registers: [u64; 8],
     /// Selectors of the LDT and the task.
     pub system_selectors: [u16; 2],
-    end_reserved: [u16; 6],
+    end_reserved: [u16; 2],
+    /// Loads that expected a wrong distance between guest and host addresses since
+    /// the runtime has cleared this count, see [`Aarch64GuestRegs::distances`].
+    pub distance_mistakes: u64,
 }
 
 /// What native code needs at a privilege level. A SYSCALL, SYSRET or IRETQ copies
@@ -460,7 +463,8 @@ impl Default for X86A64ExtState {
             descriptor_tables: [[0; 2]; 2],
             debug_registers: [0; 8],
             system_selectors: [0; 2],
-            end_reserved: [0; 6],
+            end_reserved: [0; 2],
+            distance_mistakes: 0,
         };
         state.set_x87(&X86X87State::default());
         state
@@ -529,6 +533,7 @@ impl X86A64ExtState {
     pub const DESCRIPTOR_TABLES_OFFSET: i32 = 3424;
     pub const DEBUG_REGISTERS_OFFSET: i32 = 3456;
     pub const SYSTEM_SELECTORS_OFFSET: i32 = 3520;
+    pub const DISTANCE_MISTAKES_OFFSET: i32 = 3528;
     pub const SIZE: usize = 3536;
 
     /// Index of the supervisor level in [`Self::levels`].
@@ -848,6 +853,7 @@ mod tests {
             descriptor_tables => DESCRIPTOR_TABLES_OFFSET,
             debug_registers => DEBUG_REGISTERS_OFFSET,
             system_selectors => SYSTEM_SELECTORS_OFFSET,
+            distance_mistakes => DISTANCE_MISTAKES_OFFSET,
         );
         assert_eq!(size_of::<X86A64ExtState>(), X86A64ExtState::SIZE);
         assert_eq!(align_of::<X86A64ExtState>(), 16);

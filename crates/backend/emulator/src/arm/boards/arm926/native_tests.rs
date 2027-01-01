@@ -155,7 +155,7 @@ fn timer_interrupts_and_counter_reads_keep_their_instruction() {
 
 #[test]
 #[ignore = "measurement"]
-fn driver_loop_time() {
+fn measure_driver_loops() {
     const TIMER: u32 = 0x101e_2004;
     const UART_FLAGS: u32 = 0x101f_1018;
     const NOWHERE: u32 = 0x3000_0000;

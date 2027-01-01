@@ -215,6 +215,8 @@ SVE instructions execute only on a CPU that code configures with an SVE or SME f
 
 On a CPU with SME, `PSTATE.SM` selects the controls that permit an SVE instruction: those of SME in streaming mode, and those of SVE otherwise. An SVE instruction whose description calls `CheckNonStreamingSVEEnabled` traps in streaming mode. [Tables of masks](../../../crates/isa/arm/src/aarch64/execute/sve/streaming.rs) list these instructions. So do [most Advanced SIMD instructions and a few floating-point ones](../../specifications/arm/a64-neon/README.md#instructions-that-are-illegal-in-streaming-mode), whose description calls `AArch64_CheckFPAdvSIMDEnabled`. An instruction that uses ZA traps, and is not undefined, outside of the mode that it needs. A CPU with SME and without SVE has only the SVE instructions that are legal in streaming mode, and only in that mode.
 
+Two controls of `FPCR` have no effect in streaming mode, as `IsMerging` and `FPProcessException` of the [pseudocode](../../specifications/arm/pauth/shared_pseudocode-2025-12.xml) say for a CPU without `FEAT_SME_FA64`: `NEP`, so scalar results clear the other elements, and the trap enable bits, so exceptions only accumulate in `FPSR`. In both modes, the SVE conversions between half precision and other formats have the IEEE format whatever `AHP` is (`FPConvertSVE`).
+
 The current high-level implementation inventory claims broad SVE, SVE2, and SVE2.1 register execution at vector length 128, including:
 
 - predicate generation and predicate logical operations;
@@ -277,11 +279,25 @@ These facilities have different levels of machine integration. An instruction en
 
 `SCTLR_ELx.A` and Device memory require the natural alignment of each element, which is 16 bytes for `LDR` and `STR` of a `Z` register and 2 bytes for those of a `P` register. [Atomic, exclusive and ordered accesses](../../../crates/isa/arm/src/aarch64/memory/atomic.rs) are always aligned on a CPU without `FEAT_LSE2`. With it, they may be misaligned within a block of 16 bytes, and loads with acquire and stores with release semantics may also leave the block while `SCTLR_ELx.nAA` is set. Each register of `LDIAPP` and `STILP` counts for itself. Store-exclusives follow the pseudocode of 2025-12, in which they have the same rules as the other atomic accesses.
 
+`FEAT_LSE2` also makes [loads and stores of two general-purpose or two `S` registers](../../../crates/isa/arm/src/aarch64/memory/pair.rs) one access if all their bytes are in one aligned block of 16 bytes: `LDP`, `STP`, `LDPSW`, `LDNP`, `STNP`, `LDTP`, `STTP`, `LDIAPP` and `STILP`. Other CPUs and threads then see both registers of a store or neither. Two `D` or `Q` registers and an `LDXP` of two doublewords stay two or more accesses, as the architecture has them. An access of 16 bytes needs an AArch64 host with `FEAT_LSE2` or an x86-64 host with AVX. On other hosts and for big-endian data, it is two accesses of 8 bytes. Native code of an AArch64 host without `FEAT_LSE2` also loads and stores two words one after the other.
+
 ## AArch32 and Thumb
 
 The 32-bit core includes A32 plus T16/T32 decode and execution, VFP/NEON surfaces, and hardware-exception routing. Generated differential cases compare selected 32-bit execution against `qemu-arm`. In user mode, `rax-user` runs static ARM EABI programs, built as A32 and as Thumb-2 code, against results recorded on Linux 6.19 for arm64 (`tests/fixtures/user/linux/`).
 
 `CPSR.E`, which `SETEND`, `MSR` and exception entry write, selects the byte order of data in the interpreter, in native code and on all 32-bit Arm boards. On cores before ARMv7, `SCTLR.B` also selects big-endian data. Instructions and translation tables are always little-endian. In user mode data is little-endian, `SETEND` is undefined and `CPSR.E` stays clear.
+
+Every exception sets `CPSR.I`. An abort, a breakpoint and an IRQ also set `CPSR.A`, and an FIQ sets `CPSR.A` and `CPSR.F`. Cores before ARMv6 have no `CPSR.A`. In Non-secure state without the Virtualization Extensions, `SCR.AW` and `SCR.FW` decide whether these two masks change. An exception in Monitor mode that another mode than Hyp takes clears `SCR.NS`.
+
+`SCTLR.A` requires the natural alignment of each access, and that of each element or of the alignment that the instruction names for `VLD1` to `VLD4` and `VST1` to `VST4`. A T32 `BLX` to an address whose bit 1 is set by its `H` bit is UNDEFINED.
+
+An AArch64 CPU [executes 32-bit code](../../../crates/isa/arm/src/aarch64/execute/aarch32/mod.rs) at EL0 below a kernel in AArch64 state. The exceptions go to the AArch64 level that `HCR_EL2` and `SCR_EL3` select, with the syndrome of that level: the class of the 32-bit instruction, its length in `IL`, and the condition and the IT state where the syndrome has them. These rules differ from those of a 32-bit core:
+
+- `SCTLR_EL1.SED`, `CP15BEN` and `ITD` decide whether `SETEND`, the barriers in CP15 and IT blocks with more than one instruction exist.
+- `CNTKCTL_EL1` and `MDSCR_EL1.TDCC` trap accesses to the timers and to the debug channel. `HSTR_EL2` and `HCR_EL2` trap CP15 by register.
+- An access compares no allocation tag, whatever `SCTLR_EL1.TCF0` selects.
+- A breakpoint that the kernel sets in `DBGBVR` selects one halfword of a T32 instruction through `DBGBCR.BAS`.
+- Levels above EL0 execute AArch32 state only without address translation.
 
 Machine-level status is more limited than instruction status:
 
@@ -307,7 +323,7 @@ With `smir-jit`, `rax-user` programs and the S3C64xx, ARM926 and S5L8900 boards 
 
 The S3C64xx and the S5L8900 report each data abort in `DFSR` and `DFAR`. An address that the instruction requires to be aligned gives the status `0b0001`, and one with a translation at which nothing answers `0b1000`, also for an exclusive access to a device.
 
-The AArch32 engines of the [C API](../../../capi/README.md) and the vCPUs of its `rax_vm` have the same native code when the library is built with the feature `jit`. [AArch32 and Thumb regions](../smir.md#aarch32-and-thumb-regions) describes how several vCPUs share memory and code.
+The AArch32 engines of the [C API](../../../capi/README.md) and the vCPUs of its `rax_vm` have the same native code when the library is built with the feature `jit`. [AArch32 and Thumb regions](../smir.md#aarch32-and-thumb-regions) describes how several vCPUs share memory and code. The [32-bit programs of an AArch64 machine](../smir.md#32-bit-programs-on-an-aarch64-cpu) run in the same code, too.
 
 ## Cortex-M and Cortex-R
 
@@ -321,7 +337,7 @@ Board support must be documented independently. A generic Cortex-M profile does 
 
 With `smir-jit`, Cortex-M code runs natively on AArch64 and x86-64 hosts. [Regions](../smir.md#cortex-m-regions) start at jump targets that were reached 16 times. An address whose code keeps changing needs more arrivals.
 
-- Loads and stores of RAM use an inline TLB of 4 KiB pages. The memory object executes all other accesses, and stores to pages with compiled code or a reservation. [Helpers](../../../crates/isa/arm/src/cortex_m/jit/helpers.rs) call it for accesses to devices, in the order of the instruction, and native code goes on after them. This includes sign-extending and paired loads and register lists. An access that faults ends the region before its instruction, and the fault is reported without the interpreter.
+- Loads and stores of RAM use an inline TLB of 4 KiB pages. An access first compares its page with [the last one of its base register](../../specifications/smir/09-optimization.md#27-the-last-page-of-each-base-register), unless it [changes its page often](../../../crates/isa/arm/src/cortex_m/jit/scattered.rs). The registers of a list have one lookup. The memory object executes all other accesses, and stores to pages with compiled code or a reservation. [Helpers](../../../crates/isa/arm/src/cortex_m/jit/helpers.rs) call it for accesses to devices, in the order of the instruction, and native code goes on after them. This includes sign-extending and paired loads and register lists. An access that faults ends the region before its instruction, and the fault is reported without the interpreter.
 - The runtime [executes](../../../crates/isa/arm/src/cortex_m/jit/call.rs) an `LDREX` of a device, a load of the PC from a device in handler mode, which can be a return from an exception, and stores that change compiled code. It uses what the compiler decoded and does not fetch the instruction again.
 - An `LDREX` and its `STREX` become a load and a [compare-and-swap](../../../crates/isa/arm/src/cortex_m/jit/exclusive.rs) if only register instructions and branches of the same region execute between them. In other sequences, and close to the end of the instruction budget, a helper uses the exclusive monitor.
 - After a store that changes compiled code, or a change by the host between two runs, a region is compared with memory before it runs again. Stores to variables beside the code and stores of the same bytes stay in native code.
@@ -395,7 +411,7 @@ AArch64 has lifters for scalar integer, control-flow, scalar floating-point, and
 
 - x86 guest regions lowered to AArch64, with every instruction except `HLT`;
 - AArch64 guest regions executed natively on AArch64 and x86-64 hosts, promoted automatically by the software vCPU and by `rax-user`;
-- [A32 and Thumb regions](#native-execution-of-a32-and-thumb-code) of 32-bit programs in `rax-user` and of the 32-bit Arm boards in `rax` on x86-64 and AArch64 hosts;
+- [A32 and Thumb regions](#native-execution-of-a32-and-thumb-code) of 32-bit programs in `rax-user` and below an AArch64 kernel, and of the 32-bit Arm boards in `rax`, on x86-64 and AArch64 hosts;
 - [Cortex-M regions](#native-execution-of-cortex-m-code) on x86-64 and AArch64 hosts;
 - RISC-V state-backed regions lowered to AArch64;
 - dedicated lift/lower tests for selected AArch64 scalar, FP, NEON, and memory cases.
@@ -404,7 +420,7 @@ AArch64 regions contain every instruction that the interpreter implements, excep
 
 ## Known limitations and non-claims
 
-- AArch32 Linux has reached an interactive shell only with the bundled ARMv6 image on the S3C64xx board.
+- An AArch32 Linux kernel has reached an interactive shell only with the bundled ARMv6 image on the S3C64xx board.
 - A profile selector does not imply every optional architectural extension is implemented.
 - Register-only generated sweeps do not validate every memory, exception, privilege, or machine interaction.
 - SME and other streaming/matrix facilities should not be inferred from SVE/SVE2 coverage.

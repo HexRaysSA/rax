@@ -78,9 +78,13 @@ fn limit(value: i128, bits: u8, signed: bool) -> u64 {
     value.clamp(low, high) as u64
 }
 
-/// The instruction sets of this host, one for each block size.
+/// The instruction sets of this host, one for each block size, and that of a host
+/// without AVX.
 pub(super) fn machines() -> Vec<Machine> {
     let mut machines = Vec::new();
+    if cfg!(target_arch = "x86_64") && Machine::select(None).is_some() {
+        machines.push(Machine::Sse);
+    }
     for blocks in [128, 256, 512] {
         if let Some(machine) = Machine::select(Some(blocks))
             && !machines.contains(&machine)

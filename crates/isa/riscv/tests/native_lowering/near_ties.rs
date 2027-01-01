@@ -191,7 +191,8 @@ fn operands_near_a_change_reach_every_kind_of_result() {
     const NX: u32 = 1;
     const UF: u32 = 2;
     const OF: u32 = 4;
-    let mut random = Random::seeded(0x7135_0004);
+    // Always these operands: a tie of a quotient is so rare that others can have none.
+    let mut random = Random(0x7135_0004);
     for bits in [16, 32, 64] {
         let format = Format::new(bits);
         let least = 1 << format.significand;

@@ -17,12 +17,15 @@ struct Form {
     compact: bool,
     /// The region uses the registers that it does not name.
     borrows: bool,
+    /// The region keeps registers in the state.
+    spares: SparedRegisters,
 }
 
 const GENERAL: Form = Form {
     host: false,
     compact: false,
     borrows: false,
+    spares: SparedRegisters::Never,
 };
 
 struct Lowered {
@@ -30,6 +33,8 @@ struct Lowered {
     entry: usize,
     /// Number of borrowed registers.
     borrowed: usize,
+    /// Bits of the registers from R8 to R15 in the state.
+    spared: u8,
 }
 
 fn lift(code: &[u8], mode: X86LiftMode) -> SmirFunction {
@@ -70,6 +75,10 @@ fn try_lower(code: &[u8], mode: X86LiftMode, form: Form) -> Result<Lowered, Lowe
     lowerer.set_host_operands(form.host);
     lowerer.set_compact_code(form.compact);
     lowerer.set_borrowed_registers(form.borrows);
+    lowerer.set_spared_registers(form.spares);
+    // With more registers for probes, shared lookups find accesses to two pages for
+    // which the general forms call a helper. The tests count these calls.
+    lowerer.set_shared_pages(form.spares == SparedRegisters::Never);
     lowerer.set_mem_helpers(true);
     lowerer.set_jit_fault_deopt_guards(true);
     lowerer.set_native_exits(exits);
@@ -79,7 +88,41 @@ fn try_lower(code: &[u8], mode: X86LiftMode, form: Form) -> Result<Lowered, Lowe
         code: lowerer.finalize()?,
         entry: result.entry_offset,
         borrowed: lowerer.borrowed_registers(),
+        spared: lowerer.spared_registers(),
     })
+}
+
+/// A program names more of R8 to R15 than a region can without lending too few, if it is
+/// worth it: the least used ones go to the state. Only an x86-64 host with LAHF in 64-bit
+/// mode lends registers.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn the_least_used_registers_go_to_the_state() {
+    // A loop that names R8 to R13, where R12 and R13 have one use in front of it.
+    let lowered = |accesses: usize, spares| {
+        let mut code = vec![0x4D, 0x01, 0xEC]; // add r12, r13
+        let start = code.len();
+        code.extend([0x4D, 0x01, 0xC8].repeat(2)); // add r8, r9
+        code.extend([0x4D, 0x01, 0xDA].repeat(2)); // add r10, r11
+        code.extend([0x4C, 0x03, 0x07].repeat(accesses)); // add r8, [rdi]
+        code.extend([0xFF, 0xC9, 0x75]); // dec ecx and jnz
+        let distance = code.len() + 1 - start;
+        code.push((distance as u8).wrapping_neg());
+        code.push(0xF4); // hlt
+        let form = Form {
+            host: true,
+            compact: false,
+            borrows: true,
+            spares,
+        };
+        let lowered = lower(&code, X86LiftMode::Mode64, form);
+        (lowered.spared, lowered.borrowed)
+    };
+    assert_eq!(lowered(3, SparedRegisters::Never), (0, 2));
+    assert_eq!(lowered(3, SparedRegisters::IfUseful), (0x30, 4));
+    assert_eq!(lowered(3, SparedRegisters::Always), (0x30, 4));
+    // Nothing gains time without an access.
+    assert_eq!(lowered(0, SparedRegisters::IfUseful), (0, 0));
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -104,6 +147,7 @@ fn an_instruction_with_a_memory_operand_takes_fewer_bytes() {
                     host,
                     compact,
                     borrows: true,
+                    spares: SparedRegisters::Never,
                 };
                 (size(form, 12) - size(form, 4)) / 8
             };
@@ -156,10 +200,12 @@ mod native {
     }
 
     impl Roles {
-        /// `free` registers from R8 to R15 have no role.
-        fn new(random: &mut Random, mode: X86LiftMode, free: usize) -> Self {
+        /// `free` registers from R8 to R15 have no role, and those above R15 have one if
+        /// the guest has APX.
+        fn new(random: &mut Random, mode: X86LiftMode, free: usize, apx: bool) -> Self {
             let mut registers: Vec<u8> = match mode {
-                X86LiftMode::Mode64 => (0..=31).collect(),
+                X86LiftMode::Mode64 if apx => (0..=31).collect(),
+                X86LiftMode::Mode64 => (0..=15).collect(),
                 _ => (0..=7).collect(),
             };
             for position in (1..registers.len()).rev() {
@@ -480,10 +526,11 @@ mod native {
     }
 
     /// Run a random program in both forms, which `free` registers from R8 to R15
-    /// have no part in. Returns the number of borrowed registers.
-    fn compare(mode: X86LiftMode, free: usize, seed: u64) -> usize {
+    /// have no part in. Without APX, the region keeps registers in the state. Returns
+    /// the number of borrowed registers.
+    fn compare(mode: X86LiftMode, free: usize, apx: bool, seed: u64) -> usize {
         let mut random = Random(seed);
-        let roles = Roles::new(&mut random, mode, free);
+        let roles = Roles::new(&mut random, mode, free, apx);
         let mut start = state();
         start.fs_base = 0x40;
         if mode != X86LiftMode::Mode64 {
@@ -536,10 +583,17 @@ mod native {
                     host,
                     compact,
                     borrows: host,
+                    spares: if host && !apx {
+                        SparedRegisters::Always
+                    } else {
+                        SparedRegisters::Never
+                    },
                 };
                 lower(&code, mode, form)
             });
             borrowed = host.borrowed;
+            let in_state = host.spared.count_ones() as usize;
+            assert!(apx || in_state == borrowed.saturating_sub(free));
             let executables =
                 [&general, &host].map(|lowered| ExecMem::new(&lowered.code).expect("memory"));
             let mut calls = 0;
@@ -548,9 +602,13 @@ mod native {
                 let expected = run(&executables[0], general.entry, &start, refused);
                 let actual = run(&executables[1], host.entry, &start, refused);
                 let context = format!(
-                    "seed={seed:#x} free={free} compact={compact} refused={refused} {mode:?} {code:02X?}"
+                    "seed={seed:#x} free={free} apx={apx} compact={compact} refused={refused} \
+                     {mode:?} {code:02X?}"
                 );
-                assert_eq!(actual.state.gpr, expected.state.gpr, "{context}");
+                // The words behind R15 belong to the region if the guest has no APX.
+                let count = if apx { 32 } else { 16 };
+                let registers = |outcome: &Outcome| outcome.state.gpr[..count].to_vec();
+                assert_eq!(registers(&actual), registers(&expected), "{context}");
                 assert_eq!(actual.state.exit_pc, expected.state.exit_pc, "{context}");
                 assert_eq!(
                     actual.state.retired_count, expected.state.retired_count,
@@ -592,10 +650,25 @@ mod native {
         ] {
             let least = free.min(4);
             let borrowing = (0..PROGRAMS)
-                .filter(|&index| compare(mode, free, index << 16 | free as u64) >= least)
+                .filter(|&index| compare(mode, free, true, index << 16 | free as u64) >= least)
                 .count();
             // The other programs have fewer than three such accesses.
             assert!(borrowing > 200, "{mode:?} {free}: {borrowing}");
+        }
+    }
+
+    #[test]
+    fn random_programs_with_registers_in_the_state_match_the_general_forms() {
+        const PROGRAMS: u64 = 600;
+        for free in 0..4 {
+            let lending = (0..PROGRAMS)
+                .filter(|&index| {
+                    let seed = index << 16 | 0x5A00 | free as u64;
+                    compare(X86LiftMode::Mode64, free, false, seed) == 4
+                })
+                .count();
+            // The other programs have an operation whose registers have to stay in the host.
+            assert!(lending > 200, "{free}: {lending}");
         }
     }
 }

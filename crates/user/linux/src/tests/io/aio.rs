@@ -640,7 +640,7 @@ fn pipes_and_sockets_complete_with_their_transfers_result() {
         handle(&mut h, SIGPIPE);
         let pending = |h: &Harness| h.proc.threads[0].pending.contains(SIGPIPE);
         let (q, qw) = pipe(&mut h, 0);
-        h.ok(Sysno::Close, &[q]);
+        h.hang_up(q, qw);
         let (s, _peer) = socketpair(&mut h);
         h.ok(Sysno::Shutdown, &[s, 1]);
         for fd in [qw, s] {
@@ -718,7 +718,7 @@ fn polls_complete_with_the_waking_key_or_the_events_polled() {
         // A hang-up wakes without a key: the pipe is polled again.
         let (hr, hw) = pipe(&mut h, 0);
         assert_eq!(submit(&mut h, ctx, poll(hr, POLLIN, 6)), 1);
-        h.ok(Sysno::Close, &[hw]);
+        h.hang_up(hw, hr);
         assert_eq!(take(&mut h, ctx)[0].res, POLLHUP);
         // A file without a poll operation reports DEFAULT_POLLMASK, and
         // cannot wait for anything else.

@@ -483,7 +483,17 @@ impl Builder {
                             });
                         }
                         if word != USDOT {
-                            return Err(NoInline);
+                            let (multiply, widen) = if word == SDOT {
+                                (SMULL, SADDLP)
+                            } else {
+                                (UMULL, UADDLP)
+                            };
+                            let low = graph.v3s(multiply, 1, left, right);
+                            let high = graph.v3s(multiply | UPPER, 1, left, right);
+                            let low = graph.v2s(widen, 2, low);
+                            let high = graph.v2s(widen, 2, high);
+                            let sum = graph.v3s(ADDP, 4, low, high);
+                            return Ok(accumulate(graph, sum));
                         }
                         let (even, odd) = graph.mixed_byte_products(left, right);
                         let even = graph.v2s(SADDLP, 2, even);

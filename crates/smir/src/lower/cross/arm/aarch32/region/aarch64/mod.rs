@@ -9,33 +9,49 @@ mod alu;
 mod asm;
 mod byte_order;
 mod copies;
+mod crossings;
+mod distances;
 mod exceptions;
 mod jumps;
 mod media;
 mod memory;
 mod modes;
 mod multiply;
+mod page_loops;
+mod recent_pages;
 mod scalar;
+mod select;
 mod simd;
 mod sync;
 mod system;
 mod vector;
 mod vfp11;
 
-use super::copies::{Access, BlockCopies};
-use super::emit::{FloatControl, HostEmitter, Label, Route, RuntimeUse};
+use super::calls::{Flow, HostCalls};
+use super::copies::{Access, BlockCopies, HostCopies};
+use super::copy_state::{Store, Transition};
+use super::emit::{FloatControl, HostEmitter, Label, LiveFlags, Route, RuntimeUse};
+use super::fast_copy::Refusals;
 use super::op::{CalloutFlow, Exclusive, Insn, Op};
+use super::page_loops::{AddressCosts, PageLoop};
+use super::recent_pages::Lookup;
 use super::simd::SimdOp;
 use super::windows::Window;
 use super::{Class, RegionConfig, RuntimeCode};
 use crate::abi::aarch32::region::{
     A32_SERVICE_JUMP, A32_SITE_FIND, A32_WINDOWS, A32JumpTable, A32NativeState,
 };
+use crate::lower::aarch64::Replacements;
 use asm::{
     AddImmediate, Assembler, Pair, Reg, SP, Shift, Shifted, System, Transfer, ZR, add_immediate,
 };
 use copies::Copies;
+use crossings::{Crossing, Lookups};
+use distances::OtherDistance;
+use page_loops::ShortBudget;
+use rax_core::extensions::aarch64::{self as extensions, Extensions};
 use rax_model_arm::decoder::Condition;
+use recent_pages::OtherPage;
 
 pub(super) use exceptions::take_exceptions;
 
@@ -61,6 +77,9 @@ const WINDOWS: [Reg; A32_WINDOWS] = [28, 30, 29];
 /// Out-of-line code distance after which stubs have to be placed. The
 /// budget check reaches 32 KiB, and one block stays far below the rest.
 const STUB_DISTANCE: usize = 12 << 10;
+/// The same for code with [`Replacements`], of which a block has up to 32.
+const SHORT_STUB_DISTANCE: usize = 6 << 10;
+const _: () = assert!(SHORT_STUB_DISTANCE + 32 * 4 * Replacements::LONGEST <= 20 << 10);
 
 /// Code placed after the block that needs it.
 enum Stub {
@@ -69,6 +88,7 @@ enum Stub {
         entry: Label,
         instructions: u32,
         start: u64,
+        stores: Vec<Store>,
     },
     /// Calls the runtime with the address in [`T1`].
     Service {
@@ -78,49 +98,58 @@ enum Stub {
         resume: Label,
         /// The code at the labels runs with the Advanced SIMD control bits.
         standard_fp: bool,
+        stores: Vec<Store>,
     },
-    /// Extends the reach of a branch.
-    Jump { entry: Label, target: Label },
+    /// Changes the copies on the way to another place, or extends the reach of
+    /// a branch.
+    Jump {
+        entry: Label,
+        target: Label,
+        transition: Transition,
+    },
+    ShortBudget(ShortBudget),
+    /// Looks for the target in [`T1`] of a call in the second part of the jump
+    /// cache.
+    FarCall {
+        entry: Label,
+        call: Label,
+    },
+    OtherDistance(OtherDistance),
+    Crossing(Crossing),
+    OtherPage(OtherPage),
 }
 
-/// Optional instructions of the host.
-#[derive(Clone, Copy, Debug, Default)]
+/// Optional instructions that code can have. Without them, the runtime executes the
+/// guest instruction, or the code is longer.
+#[derive(Clone, Copy, Debug)]
 struct HostFeatures {
     flagm: bool,
+    /// Arithmetic with half precision, on the host or with its [`Replacements`].
     fp16: bool,
+    /// Products of halves in single precision, also with both.
     fhm: bool,
-    aes: bool,
-    sha2: bool,
-    rdm: bool,
-    dotprod: bool,
-    i8mm: bool,
-    fcma: bool,
+    /// Other operations with Brain numbers than BFMLALB and BFMLALT.
     bf16: bool,
     lse: bool,
 }
 
 impl HostFeatures {
-    /// Those that code for `config` can use.
-    fn of(config: &RegionConfig) -> Self {
-        use std::arch::is_aarch64_feature_detected as detected;
-        if config.baseline_host {
-            return HostFeatures::default();
-        }
+    /// Those that code for `config` can use on a host with the extensions `host`.
+    fn of(config: &RegionConfig, host: Extensions) -> Self {
+        let has_plain_halves = config.fp.control & HALF_CONTROL == 0;
         HostFeatures {
-            flagm: detected!("flagm"),
-            fp16: detected!("fp16"),
-            fhm: detected!("fhm"),
-            aes: detected!("aes") && detected!("pmull"),
-            sha2: detected!("sha2"),
-            rdm: detected!("rdm"),
-            dotprod: detected!("dotprod"),
-            i8mm: detected!("i8mm"),
-            fcma: detected!("fcma"),
-            bf16: detected!("bf16"),
-            lse: detected!("lse"),
+            flagm: host.contains(Extensions::FLAGM),
+            fp16: has_plain_halves || host.contains(Extensions::FP16),
+            fhm: has_plain_halves || host.contains(Extensions::FHM),
+            bf16: host.contains(Extensions::BF16),
+            lse: host.contains(Extensions::LSE),
         }
     }
 }
+
+/// FPSCR.AHP and FPSCR.FZ16. The [`Replacements`] for half precision are for a guest
+/// that has both clear.
+const HALF_CONTROL: u32 = 1 << 26 | 1 << 19;
 
 pub(super) struct Emitter {
     asm: Assembler,
@@ -128,9 +157,13 @@ pub(super) struct Emitter {
     stubs: Vec<Stub>,
     /// Position of the first instruction that refers to a pending stub.
     stubs_from: usize,
+    stub_distance: usize,
+    lookups: Lookups,
     exit: Label,
     /// Asks the runtime for the block at the address in [`T1`].
     miss: Label,
+    /// The same for a [return](Flow::Return), if the region has one.
+    return_miss: Option<Label>,
     features: HostFeatures,
     /// FPCR holds the control bits of Advanced SIMD arithmetic at this
     /// point of the code, and not those of the FPSCR.
@@ -144,6 +177,8 @@ pub(super) struct Emitter {
     route: Route,
     /// The number for the service call of the current instruction.
     site: u32,
+    /// What the current instruction does if it branches.
+    flow: Flow,
 }
 
 /// Every AArch64 host runs regions.
@@ -152,10 +187,24 @@ pub(super) fn supported() -> bool {
 }
 
 impl HostEmitter for Emitter {
-    const COPIES: usize = copies::COUNT;
+    const COPIES: HostCopies = copies::HOST;
+    /// A load or store can add a register.
+    const ADDRESS_COSTS: AddressCosts = AddressCosts {
+        last_sum: 0,
+        step: 1,
+    };
+    const HOST_CALLS: HostCalls = HostCalls::All;
+    const EXPECTS_DISTANCES: bool = true;
+    const DELAYS_FLAGS: bool = false;
 
     fn new(config: &RegionConfig) -> Self {
-        let mut asm = Assembler::default();
+        let host = if config.baseline_host {
+            Extensions::NONE
+        } else {
+            extensions::host()
+        };
+        let replacements = Replacements::without(host);
+        let mut asm = Assembler::with(replacements);
         let exit = asm.new_label();
         let miss = asm.new_label();
         Emitter {
@@ -163,15 +212,23 @@ impl HostEmitter for Emitter {
             config: *config,
             stubs: Vec::new(),
             stubs_from: 0,
+            stub_distance: if replacements.are_empty() {
+                STUB_DISTANCE
+            } else {
+                SHORT_STUB_DISTANCE
+            },
+            lookups: Lookups::default(),
             exit,
             miss,
-            features: HostFeatures::of(config),
+            return_miss: None,
+            features: HostFeatures::of(config, host),
             standard_fp: false,
             label_controls: Vec::new(),
             falls_through: false,
             copies: Copies::new(),
             route: Route::default(),
             site: 0,
+            flow: Flow::Jump,
         }
     }
 
@@ -211,10 +268,12 @@ impl HostEmitter for Emitter {
             T0
         };
         self.asm.tbnz(left, 31, entry);
+        let stores = self.copies.ahead();
         self.push_stub(Stub::Budget {
             entry,
             instructions,
             start,
+            stores,
         });
     }
 
@@ -223,14 +282,19 @@ impl HostEmitter for Emitter {
             .add_immediate(AddImmediate::Sub, BUDGET, BUDGET, instructions);
     }
 
+    fn refund(&mut self, instructions: u32) {
+        self.asm
+            .add_immediate(AddImmediate::Add, BUDGET, BUDGET, instructions);
+    }
+
     fn jump(&mut self, label: Label) {
-        self.prepare_jump(label);
+        let label = self.prepare_jump(label);
         self.asm.b(label);
         self.falls_through = false;
     }
 
     fn jump_if(&mut self, condition: Condition, label: Label) {
-        self.prepare_jump(label);
+        let label = self.prepare_branch(label);
         self.asm.b_cond(condition, label);
     }
 
@@ -238,10 +302,9 @@ impl HostEmitter for Emitter {
         self.label_controls[label.0] == Some(true) || self.copies.relies_on_copies(label)
     }
 
-    fn enter_from_outside(&mut self, label: Label) {
+    fn arrive_from_outside(&mut self) {
         self.standard_fp = false;
-        self.lose_copies();
-        self.jump(label);
+        self.copies.start_over();
     }
 
     fn register_accesses(&mut self) -> Vec<Access> {
@@ -249,7 +312,7 @@ impl HostEmitter for Emitter {
     }
 
     fn jump_if_register(&mut self, rn: u8, nonzero: bool, label: Label) {
-        self.prepare_jump(label);
+        let label = self.prepare_branch(label);
         if nonzero {
             self.asm.cbnz(rn, label);
         } else {
@@ -258,30 +321,86 @@ impl HostEmitter for Emitter {
     }
 
     fn leave(&mut self, target: u64) {
-        self.use_guest_fp();
-        let slot = A32JumpTable::index(target as u32) as u32 * 16;
-        self.asm.constant_x(T1, target);
-        self.asm.transfer(Transfer::LdrX, T0, JUMP_TABLE, slot);
-        self.asm.transfer(Transfer::LdrX, T2, JUMP_TABLE, slot + 8);
-        self.jump_to_match(self.miss);
+        self.leave_to_constant(target, Flow::Jump);
+    }
+
+    fn call(&mut self, label: Label) {
+        let label = self.prepare_jump(label);
+        self.asm.bl(label);
+        self.falls_through = false;
+    }
+
+    fn leave_to_function(&mut self, target: u64) {
+        self.leave_to_constant(target, Flow::Call);
+    }
+
+    fn set_flow(&mut self, flow: Flow) {
+        self.flow = flow;
     }
 
     fn set_route(&mut self, route: Route) {
         self.route = route;
     }
 
-    fn open_window(&mut self, window: &Window, miss: Label) {
-        self.translate_window(window, miss);
+    fn open_window(&mut self, window: &Window, lookup: Lookup, miss: Label) {
+        self.translate_window(window, lookup, miss);
+    }
+
+    fn guard(&mut self, page_loop: &PageLoop, refusals: &Refusals) {
+        self.translate_streams(page_loop, refusals);
+    }
+
+    fn enter_iteration(&mut self, instructions: u32, end: Label) {
+        self.charge(instructions);
+        let end = self.prepare_jump(end);
+        let end = self.jump_stub(end);
+        self.asm.tbnz(BUDGET, 31, end);
+    }
+
+    fn enter_round(&mut self, instructions: u32, round: Label) {
+        self.refund(instructions);
+        let round = self.prepare_branch(round);
+        self.asm.tbz(BUDGET, 31, round);
+    }
+
+    fn move_host_address(&mut self, slot: usize, step: i32) {
+        self.move_address(WINDOWS[slot], step);
+    }
+
+    fn leave_loop(&mut self, refund: u32) {
+        self.return_reserved_budget(refund);
+    }
+
+    fn set_wait(&mut self, iterations: u32) {
+        let register = if iterations == 0 {
+            ZR
+        } else {
+            self.asm.constant(T0, iterations);
+            T0
+        };
+        let offset = A32NativeState::SLOW_ITERATIONS_OFFSET;
+        self.asm.transfer(Transfer::Str, register, STATE, offset);
+    }
+
+    fn wait(&mut self, guard: Label) {
+        let offset = A32NativeState::SLOW_ITERATIONS_OFFSET;
+        let guard = self.prepare_branch(guard);
+        self.asm.transfer(Transfer::Ldr, T0, STATE, offset);
+        self.asm.cbz(T0, guard);
+        self.asm.add_immediate(AddImmediate::Sub, T0, T0, 1);
+        self.asm.transfer(Transfer::Str, T0, STATE, offset);
     }
 
     fn set_register(&mut self, rd: u8, value: u32) {
         self.asm.constant(rd, value);
     }
 
-    fn instruction(&mut self, insn: &Insn, site: u32, live: u8) -> Class {
+    fn instruction(&mut self, insn: &Insn, site: u32, live: LiveFlags) -> Class {
+        let live = live.all();
         self.site = site;
         if insn.op.is_control() {
             self.use_guest_fp();
+            self.settle_all();
         }
         if let Some(class) = self
             .alu(insn, live)
@@ -294,6 +413,14 @@ impl HostEmitter for Emitter {
             return class;
         }
         self.control(insn, site)
+    }
+
+    fn cost_of_select(&self, op: &Op) -> Option<u32> {
+        Self::instructions_of_select(op)
+    }
+
+    fn select(&mut self, insn: &Insn, condition: Condition) {
+        self.select_result(insn, condition);
     }
 
     fn paired_load(&mut self, access: &Exclusive, load: u32, site: u32) {
@@ -345,21 +472,25 @@ impl HostEmitter for Emitter {
     }
 
     fn stubs_due(&self) -> bool {
-        !self.stubs.is_empty() && self.asm.position() - self.stubs_from > STUB_DISTANCE
+        !self.stubs.is_empty() && self.asm.position() - self.stubs_from > self.stub_distance
     }
 
     fn flush_stubs(&mut self) {
         // TBZ and TBNZ lead to the short stubs, which so come first.
-        let (services, near): (Vec<_>, Vec<_>) = std::mem::take(&mut self.stubs)
-            .into_iter()
-            .partition(|stub| matches!(stub, Stub::Service { .. }));
-        for stub in near.into_iter().chain(services) {
+        let is_near = |stub: &Stub| match stub {
+            Stub::Service { .. } | Stub::Crossing(_) | Stub::OtherPage(_) => false,
+            _ => true,
+        };
+        let stubs = std::mem::take(&mut self.stubs).into_iter();
+        let (near, far): (Vec<_>, Vec<_>) = stubs.partition(is_near);
+        for stub in near.into_iter().chain(far) {
             self.stub(stub);
         }
     }
 
     fn finish(mut self) -> Vec<u8> {
         self.flush_stubs();
+        self.emit_lookups();
         self.find_target();
         self.asm.bind(self.exit);
         self.asm
@@ -472,10 +603,11 @@ impl Emitter {
                 entry,
                 instructions,
                 start,
+                stores,
             } => {
                 self.asm.bind(entry);
-                self.asm
-                    .add_immediate(AddImmediate::Add, BUDGET, BUDGET, instructions);
+                self.store_copies(&stores);
+                self.refund(instructions);
                 self.asm.constant_x(T1, start);
                 self.asm.b(self.exit);
             }
@@ -485,18 +617,30 @@ impl Emitter {
                 retry,
                 resume,
                 standard_fp,
+                stores,
             } => {
                 self.asm.bind(entry);
+                self.store_copies(&stores);
                 self.call_service(site);
                 if standard_fp {
                     self.set_fp_control(self.standard_control());
                 }
                 self.reload_after_service(T2, retry, resume);
             }
-            Stub::Jump { entry, target } => {
+            Stub::Jump {
+                entry,
+                target,
+                transition,
+            } => {
                 self.asm.bind(entry);
+                self.change_copies(&transition);
                 self.asm.b(target);
             }
+            Stub::ShortBudget(short) => self.count_with_short_budget(short),
+            Stub::FarCall { entry, call } => self.call_far(entry, call),
+            Stub::OtherDistance(other) => self.replace_distance(other),
+            Stub::Crossing(crossing) => self.cross(crossing),
+            Stub::OtherPage(other) => self.change_page(other),
         }
     }
 
@@ -520,20 +664,28 @@ impl Emitter {
         }
     }
 
-    /// Emits what the code at `label` relies on, before a jump to it.
-    fn prepare_jump(&mut self, label: Label) {
+    /// Emits what the code at `label` relies on, before a jump to it. The jump
+    /// goes to the label that this returns.
+    fn prepare_jump(&mut self, label: Label) -> Label {
         self.switch_control_for(label);
-        self.provide_copies(label);
+        self.provide_copies(label)
+    }
+
+    /// Like [`Self::prepare_jump`] for a jump that depends on a condition.
+    fn prepare_branch(&mut self, label: Label) -> Label {
+        self.switch_control_for(label);
+        self.provide_copies_aside(label)
     }
 
     /// Decides that the code at `label`, which nothing else has jumped to
     /// under other control bits, runs with FPCR as it is here. It has no
-    /// copies of extension registers.
-    fn expect_control(&mut self, label: Label) {
+    /// copies of extension registers. Jumps from here go to the label that this
+    /// returns.
+    fn expect_control(&mut self, label: Label) -> Label {
         let current = self.standard_fp;
         let control = *self.label_control(label).get_or_insert(current);
         debug_assert_eq!(control, current);
-        self.copies.provide_nothing(label);
+        self.provide_no_copies(label)
     }
 
     /// Places a label of a [`memory::Service`].
@@ -544,6 +696,7 @@ impl Emitter {
 
     /// Has the runtime run the instruction, which goes on afterwards.
     fn serve(&mut self, site: u32) {
+        self.settle_all();
         self.call_service(site);
         self.standard_fp = false;
         self.lose_copies();
@@ -594,27 +747,15 @@ impl Emitter {
         self.asm.blr(T0);
     }
 
-    /// Jumps to the code in [`T2`] if the jump cache entry in [`T0`] is for
-    /// the address in [`T1`], and to `miss` otherwise.
-    fn jump_to_match(&mut self, miss: Label) {
-        jumps::jump_to_match(&mut self.asm, miss);
-        self.falls_through = false;
-    }
-
-    /// Goes on at the guest address in [`T1`], with the T bit in bit 0.
-    fn leave_to_register(&mut self) {
-        jumps::jump_near(&mut self.asm, self.miss);
-        self.falls_through = false;
-    }
-
-    /// The code at [`Self::miss`], for a target that another one has replaced
-    /// in the first part of the jump cache.
-    fn find_target(&mut self) {
-        let unknown = self.asm.new_label();
-        self.asm.bind(self.miss);
-        jumps::jump_far(&mut self.asm, unknown);
-        self.asm.bind(unknown);
-        self.call_service(A32_SITE_FIND);
+    /// Goes on at a constant target.
+    fn leave_to_constant(&mut self, target: u64, flow: Flow) {
+        self.use_guest_fp();
+        self.settle_all();
+        let slot = A32JumpTable::index(target as u32) as u32 * 16;
+        self.asm.constant_x(T1, target);
+        self.asm.transfer(Transfer::LdrX, T0, JUMP_TABLE, slot);
+        self.asm.transfer(Transfer::LdrX, T2, JUMP_TABLE, slot + 8);
+        self.leave_to_entry(flow);
     }
 
     /// Goes on at the value in [`T1`], which `write` turns into an address.
@@ -626,7 +767,7 @@ impl Emitter {
             PcWrite::Thumb => self.logical_constant(asm::LogicalImmediate::Orr, T1, T1, 1),
             PcWrite::Return => return self.exception_return(),
         }
-        self.leave_to_register();
+        self.leave_to_target(self.flow);
     }
 
     /// A logical operation with a constant that has an immediate form.
@@ -750,19 +891,29 @@ fn collect_exceptions(asm: &mut Assembler, a: Reg, b: Reg) {
     asm.transfer(Transfer::Str, b, STATE, A32NativeState::FP_RAISED_OFFSET);
 }
 
-/// Emits the entry, exit and service code. Host X19-X30 are saved in the
-/// frame of the entry; region code uses no other callee-saved register. The
-/// service code leaves the raised exceptions in FPSR.
+/// Emits the entry, exit and service code. All callee-saved registers of the
+/// host are saved in the frame of the entry. The service code leaves the raised
+/// exceptions in FPSR.
 pub(super) fn compile_runtime() -> RuntimeCode {
-    const FRAME: i32 = 96;
+    const FRAME: i32 = 160;
     let mut asm = Assembler::default();
     let restore_host = asm.new_label();
+    // X19-X30, and D8-D15, which have copies of extension registers.
+    let host_registers = (19..30)
+        .step_by(2)
+        .map(|register| (Pair::StpX, Pair::LdpX, register))
+        .chain(
+            (8..16)
+                .step_by(2)
+                .map(|register| (Pair::StpD, Pair::LdpD, register)),
+        )
+        .zip((0..FRAME).step_by(16));
 
     let enter = asm.position();
     let frame_down = add_immediate(FRAME as u32).expect("the frame size fits");
     asm.add_immediate_x(AddImmediate::Sub, SP, SP, frame_down);
-    for (index, register) in (19..30).step_by(2).enumerate() {
-        asm.pair(Pair::StpX, register, register + 1, SP, index as i32 * 16);
+    for ((store, _, register), offset) in host_registers.clone() {
+        asm.pair(store, register, register + 1, SP, offset);
     }
     asm.mov_x(STATE, 0);
     asm.mov_x(T1, 1);
@@ -786,8 +937,8 @@ pub(super) fn compile_runtime() -> RuntimeCode {
     collect_exceptions(&mut asm, T0, T2);
     store_guest_status(&mut asm, T0, T2);
     asm.bind(restore_host);
-    for (index, register) in (19..30).step_by(2).enumerate() {
-        asm.pair(Pair::LdpX, register, register + 1, SP, index as i32 * 16);
+    for ((_, load, register), offset) in host_registers {
+        asm.pair(load, register, register + 1, SP, offset);
     }
     asm.add_immediate_x(AddImmediate::Add, SP, SP, frame_down);
     asm.ret();
@@ -817,11 +968,15 @@ pub(super) fn compile_runtime() -> RuntimeCode {
     asm.br(T3);
 
     let modes = modes::compile_modes(&mut asm, service_label);
+    let load_crossing = crossings::compile_copy(&mut asm, false);
+    let store_crossing = crossings::compile_copy(&mut asm, true);
     RuntimeCode {
         code: asm.finish(),
         enter,
         exit,
         service,
+        load_crossing,
+        store_crossing,
         modes,
     }
 }

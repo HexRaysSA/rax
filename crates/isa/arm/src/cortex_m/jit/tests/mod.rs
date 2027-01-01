@@ -15,13 +15,14 @@ mod frames;
 mod links;
 mod memory;
 mod runtime;
+mod scattered;
 mod semantics;
 pub(in crate::cortex_m) mod stress;
 
 use rax_model_arm::common::cpu::ArmCpu;
 use rax_model_arm::common::memory::{ArmMemory, FlatMemory};
 
-use super::{Jit, Stats};
+use super::{CHANGES_PER_REPORT, Jit, Stats};
 use crate::cortex_m::cpu::run::Progress;
 use crate::cortex_m::exception::number;
 use crate::cortex_m::execute::XPSR_T;

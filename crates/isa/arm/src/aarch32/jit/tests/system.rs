@@ -209,6 +209,71 @@ fn critical_sections_run_natively() {
     }
 }
 
+/// The handler of each exception reads the masks that AArch32.EnterMode sets for
+/// its mode, and a return restores those of the program.
+#[test]
+fn handlers_read_the_masks_of_their_mode() {
+    const ABORT: u32 = 1 << 8;
+    // The instruction, its vector, the return and the masks.
+    let exceptions = [
+        ("SVC", 0xef00_0000, 0x08, 0xe1b0_f00e, IRQ),
+        ("UDF", 0xe7f0_00f0, 0x04, 0xe1b0_f00e, IRQ),
+        ("BKPT", 0xe120_0070, 0x0c, 0xe1b0_f00e, ABORT | IRQ),
+        // ldr r0, [r8] without memory; subs pc, lr, #4
+        ("data abort", 0xe598_0000, 0x10, 0xe25e_f004, ABORT | IRQ),
+    ];
+    for profile in profiles() {
+        for (name, word, vector, end, masks) in exceptions {
+            if name == "BKPT" && profile.isa == Aarch32Isa::V4T {
+                continue;
+            }
+            for mode in [ProcessorMode::User, ProcessorMode::System] {
+                for before in [0, FIQ, ABORT] {
+                    let mut env = TestEnv::with_profile(profile);
+                    env.move_ram(0);
+                    env.takes_exceptions = true;
+                    env.cpu.cp15.sctlr.set_v(false);
+                    env.set_mode(mode);
+                    let implemented = profile.psr_implemented_mask();
+                    let before = before & implemented;
+                    env.cpu.cpsr = Psr::from_u32(mode as u32 | before);
+                    env.cpu.regs[6] = 100;
+                    env.cpu.regs[8] = 0x5000_0000;
+                    env.cpu.regs[15] = 0x100;
+                    // b 0x200
+                    env.load_words(vector, &[0xea00_0000 | (0x200 - vector - 8) / 4]);
+                    env.load_words(
+                        0x100,
+                        &[
+                            word,
+                            0xe10f_5000, // mrs r5, cpsr
+                            0xe256_6001, // subs r6, r6, #1
+                            0x1aff_fffb, // bne 0x100
+                            0xeaff_fffe, // b .
+                        ],
+                    );
+                    // mrs r7, cpsr
+                    env.load_words(0x200, &[0xe10f_7000, end]);
+                    let label = || format!("{name} in {mode:?} on {:?}, {before:#x}", profile.isa);
+                    let stats = check(&env, 7 * 90, &label);
+                    if RegionJit::supported() {
+                        assert_eq!(stats.callouts, 0, "{}: {stats:?}", label());
+                    }
+                    let mut jit = RegionJit::new();
+                    jit.set_threshold(1);
+                    env.run(&mut jit, 7 * 90);
+                    let expected = before | masks & implemented;
+                    assert_eq!(env.cpu.regs[7] & 0x1c0, expected, "{}", label());
+                    let is_readable = mode != ProcessorMode::User;
+                    if is_readable {
+                        assert_eq!(env.cpu.regs[5] & 0x1c0, before, "{}", label());
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn a_pending_interrupt_ends_the_run_where_it_is_unmasked() {
     let v6 = Aarch32CoreProfile::for_isa(Aarch32Isa::V6K);

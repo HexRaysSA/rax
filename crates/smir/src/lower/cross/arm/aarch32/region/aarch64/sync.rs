@@ -2,10 +2,11 @@
 //!
 //! The native exclusive monitor is [`A32NativeState::reservation`]. A load
 //! makes a reservation only in a page that the table for stores covers, and
-//! that table covers only pages that no other observer uses. So nothing but
-//! this code can end the reservation: it replaces the table for stores with
-//! an empty one, and the runtime, which every other store then calls, hands
-//! the reservation to the interpreter's monitor first.
+//! that table covers only pages that no other CPU uses. It replaces the table
+//! for stores with an empty one, and the runtime, which every other store then
+//! calls, hands the reservation to the interpreter's monitor first. A device
+//! can still store to the page from another thread. So the load also keeps
+//! the bytes, and the store compares them with the memory.
 //!
 //! In shared memory there is no native reservation, and only the pairs of
 //! [`pairs`](super::super::pairs) run natively, as well as stores that find
@@ -111,24 +112,39 @@ impl Emitter {
             A32NativeState::RESERVATION_OFFSET as i32,
         );
         self.use_store_table(A32NativeState::CLOSED_TABLE_OFFSET);
-        match access.rt2 {
-            Some(rt2) => {
-                self.asm.transfer_indexed(Transfer::LdrX, T0, T2, T1);
-                self.order_loaded(T0, size);
-                self.split(T0, access.rt, rt2);
-            }
-            None => {
-                let op = match size {
-                    1 => Transfer::Ldrb,
-                    2 => Transfer::Ldrh,
-                    _ => Transfer::Ldr,
-                };
-                self.asm.transfer_indexed(op, access.rt, T2, T1);
-                self.order_loaded(access.rt, size);
-            }
-        }
+        self.load_and_keep(access);
         if access.ordered {
             self.asm.dmb();
+        }
+    }
+
+    /// Loads the bytes at the address that [`probe`](Self::probe) left, and
+    /// keeps them as they are in memory for the store to compare.
+    fn load_and_keep(&mut self, access: &Exclusive) {
+        let size = u32::from(access.size);
+        let op = match size {
+            1 => Transfer::Ldrb,
+            2 => Transfer::Ldrh,
+            4 => Transfer::Ldr,
+            _ => Transfer::LdrX,
+        };
+        self.asm.transfer_indexed(op, T0, T2, T1);
+        self.keep_loaded(access);
+    }
+
+    /// Keeps the bytes in [`T0`] for the store of an exclusive access and
+    /// writes the registers of the load.
+    fn keep_loaded(&mut self, access: &Exclusive) {
+        self.asm.transfer(
+            Transfer::StrX,
+            T0,
+            STATE,
+            A32NativeState::PAIRED_VALUE_OFFSET,
+        );
+        self.order_loaded(T0, u32::from(access.size));
+        match access.rt2 {
+            Some(rt2) => self.split(T0, access.rt, rt2),
+            None => self.asm.mov(access.rt, T0),
         }
     }
 
@@ -156,27 +172,8 @@ impl Emitter {
             A32NativeState::EXCLUSIVE_TABLE_OFFSET,
         );
         self.probe(size, 0, T4, slow);
-        if access.ordered {
-            self.asm.dmb();
-        }
-        match access.rt2 {
-            Some(rt2) => {
-                self.join(T0, access.rt, rt2);
-                let pair = self.order_stored(T0, T0, size);
-                self.asm.transfer_indexed(Transfer::StrX, pair, T2, T1);
-            }
-            None => {
-                let op = match size {
-                    1 => Transfer::Strb,
-                    2 => Transfer::Strh,
-                    _ => Transfer::Str,
-                };
-                let value = self.order_stored(access.rt, T0, size);
-                self.asm.transfer_indexed(op, value, T2, T1);
-            }
-        }
+        self.store_if_unchanged(rd, access);
         self.end_reservation();
-        self.asm.constant(rd, 0);
         self.asm.b(resume);
 
         self.asm.bind(unreserved);
@@ -251,35 +248,17 @@ impl Emitter {
         if access.ordered {
             self.host_address();
             self.asm.load_acquire(size, T0, T2);
+            self.keep_loaded(access);
         } else {
-            let op = match size {
-                1 => Transfer::Ldrb,
-                2 => Transfer::Ldrh,
-                4 => Transfer::Ldr,
-                _ => Transfer::LdrX,
-            };
-            self.asm.transfer_indexed(op, T0, T2, T1);
+            self.load_and_keep(access);
         }
-        self.asm.transfer(
-            Transfer::StrX,
-            T0,
-            STATE,
-            A32NativeState::PAIRED_VALUE_OFFSET,
-        );
         self.asm.constant(T3, load);
         self.asm
             .transfer(Transfer::Str, T3, STATE, A32NativeState::PAIRED_LOAD_OFFSET);
-        self.order_loaded(T0, size);
-        match access.rt2 {
-            Some(rt2) => self.split(T0, access.rt, rt2),
-            None => self.asm.mov(access.rt, T0),
-        }
         self.bind_service(resume);
     }
 
-    /// The store of an exclusive pair. The access acquires in every case:
-    /// what depends on the loaded value must not see memory from before the
-    /// time at which the pair takes effect.
+    /// The store of an exclusive pair.
     pub(super) fn store_of_pair(&mut self, rd: u8, access: &Exclusive, site: u32) {
         let size = u32::from(access.size);
         let Service {
@@ -291,6 +270,18 @@ impl Emitter {
         self.add_constant(T1, access.rn, access.offset);
         // The load has checked the alignment.
         self.probe(size, 0, WRITE_TABLE, slow);
+        self.store_if_unchanged(rd, access);
+        self.asm
+            .transfer(Transfer::Str, ZR, STATE, A32NativeState::PAIRED_LOAD_OFFSET);
+        self.bind_service(resume);
+    }
+
+    /// Stores at the address that [`probe`](Self::probe) left if the memory
+    /// has the bytes of the load, and writes the status to `rd`. The access
+    /// acquires in every case: what depends on the loaded value must not see
+    /// memory from before the time at which load and store take effect.
+    fn store_if_unchanged(&mut self, rd: u8, access: &Exclusive) {
+        let size = u32::from(access.size);
         self.host_address();
         let value = match access.rt2 {
             Some(rt2) => {
@@ -327,9 +318,6 @@ impl Emitter {
         self.asm.shifted_x(Shifted::Sub, T4, ZR, T3, Shift::Lsl, 0);
         self.asm.shifted_x(Shifted::Orr, T3, T3, T4, Shift::Lsl, 0);
         self.asm.lsr_x(rd, T3, 63);
-        self.asm
-            .transfer(Transfer::Str, ZR, STATE, A32NativeState::PAIRED_LOAD_OFFSET);
-        self.bind_service(resume);
     }
 
     fn end_reservation(&mut self) {

@@ -21,7 +21,6 @@ use super::asm::{Arith, Cond, RAX, RDX, Reg, Rm};
 use super::float::{LIMIT, SPECIAL, WORK};
 use super::half::FLUSH_HALVES;
 use super::product::multiplied_parts;
-use super::scalar::word;
 use super::sse::{FloatOp, Format, Fused, Packed, PackedShift};
 use super::vector::{FIRST, RESULT, SECOND};
 use super::{Emitter, Label};
@@ -84,7 +83,7 @@ fn is_comparison(op: Float) -> bool {
 impl Emitter {
     /// Whether the host computes with half-precision numbers.
     pub(super) fn computes_halves(&self) -> bool {
-        self.features.f16c && self.config.fp.control & FLUSH_HALVES == 0
+        self.config.fp.control & FLUSH_HALVES == 0
     }
 
     /// Emits a scalar operation on halves. `special` is the entry for the
@@ -264,7 +263,7 @@ impl Emitter {
     /// Loads the half of a register to EAX and widens it. The other elements
     /// become zeros.
     fn load_half(&mut self, xmm: Reg, first: u8) {
-        self.asm.zero_extend_16(RAX, word(first));
+        self.load_element(RAX, first * 4, HALFWORD, false);
         self.asm.movd_to_xmm(xmm, Rm::Reg(RAX));
         self.asm.halves_to_singles(xmm, xmm);
     }
@@ -283,7 +282,7 @@ impl Emitter {
             self.asm.arith_imm(Arith::And, VALUE, MAGNITUDE);
         }
         self.asm.arith_imm(Arith::Cmp, VALUE, limit);
-        self.asm.jcc(Cond::AboveEqual, special);
+        self.leave_if(Cond::AboveEqual, special);
     }
 
     /// Goes to `special` if rounding the single in [`RESULT`] to a half might
@@ -296,13 +295,13 @@ impl Emitter {
             self.asm.mov(RDX, VALUE);
             self.asm.arith_imm(Arith::And, REMOVED, REMOVED_BITS);
             self.asm.arith_imm(Arith::Cmp, REMOVED, HALFWAY);
-            self.asm.jcc(Cond::Equal, special);
+            self.leave_if(Cond::Equal, special);
         }
         // Twice the number has no sign, and zero wraps around.
         self.asm.arith(Arith::Add, RAX, VALUE);
         self.asm.arith_imm(Arith::Sub, VALUE, 1);
         self.asm.arith_imm(Arith::Cmp, VALUE, LEAST_NORMAL * 2 - 1);
-        self.asm.jcc(Cond::Below, special);
+        self.leave_if(Cond::Below, special);
     }
 
     /// Emits an Advanced SIMD operation on halves. `special` is the entry for

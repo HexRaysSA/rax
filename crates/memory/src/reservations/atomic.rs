@@ -163,6 +163,8 @@ impl Monitor {
         let mut wakes = Vec::new();
         let old = {
             let mut guards = self.domain.lock();
+            // Compiled code could store between the exchange and its report.
+            guards.close_granules_at(address, length);
             // SAFETY: As above.
             let (old, stored) = unsafe { exchange(host, size, operation) };
             if stored {
@@ -192,6 +194,7 @@ impl Monitor {
         let mut wakes = Vec::new();
         let old = {
             let mut guards = self.domain.lock_reporting(Some(&self.slot), &pages);
+            guards.close_pages_of(&pages);
             let _excluded = self.domain.exclude_stores(pages);
             let mut bytes = [0; 16];
             super::atomic_ram::read_bytes_relaxed(memory, address, &mut bytes[..length]).ok()?;

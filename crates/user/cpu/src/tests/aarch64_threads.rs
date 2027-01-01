@@ -125,6 +125,81 @@ fn ordinary_stores_of_parallel_threads_are_not_lost() {
     }
 }
 
+/// Threads take the first element of a list and put it back. The next element is read
+/// between the load-exclusive and the store-exclusive, so a store-exclusive that ignores a
+/// store of the same address gives an element to two threads.
+#[test]
+fn an_element_of_a_list_has_one_owner() {
+    const THREADS: u64 = 3;
+    const ELEMENTS: u64 = 4;
+    const ROUNDS: u64 = if cfg!(feature = "smir-jit") {
+        30_000
+    } else {
+        3000
+    };
+    let program = [
+        0xc85f_fda5, // ldaxr x5, [x13]
+        0xb4ff_ffe5, // cbz x5, .-4
+        0xf940_00a6, // ldr x6, [x5]
+        0xc807_7da6, // stxr w7, x6, [x13]
+        0x35ff_ff87, // cbnz w7, .-16
+        0xb940_08a8, // ldr w8, [x5, #8]
+        0x1100_0508, // add w8, w8, #1
+        0xb900_08a8, // str w8, [x5, #8]
+        0xc85f_7da6, // ldxr x6, [x13]
+        0xf900_00a6, // str x6, [x5]
+        0xc807_fda5, // stlxr w7, x5, [x13]
+        0x35ff_ffa7, // cbnz w7, .-12
+        0xf100_058c, // subs x12, x12, #1
+        0x54ff_fe61, // b.ne .-52
+        A64_SVC_0,
+    ];
+    let space = space(&program, 2);
+    let pointer = |address: u64| {
+        let mut bytes = [0; 8];
+        space.read(address, &mut bytes).unwrap();
+        u64::from_le_bytes(bytes)
+    };
+    let element = |index: u64| match index {
+        ELEMENTS => 0,
+        _ => STORAGE + PAGE_SIZE + 192 * index,
+    };
+    space.write(STORAGE, &element(0).to_le_bytes()).unwrap();
+    for index in 0..ELEMENTS {
+        let next = element(index + 1).to_le_bytes();
+        space.write(element(index), &next).unwrap();
+    }
+    std::thread::scope(|scope| {
+        for _ in 0..THREADS {
+            let mut cpu = thread(&space);
+            cpu.core_mut().set_x(12, ROUNDS);
+            cpu.core_mut().set_x(13, STORAGE);
+            let participant = space.ebr_domain().register();
+            scope.spawn(move || {
+                // A list with a loop can make the threads run forever.
+                let exit = (0..ROUNDS).find_map(|_| {
+                    let _pin = participant.pin();
+                    let exit = cpu.run(10_000);
+                    (exit != A64Exit::Yield).then_some(exit)
+                });
+                let pc = CODE + 4 * (program.len() as u64 - 1);
+                assert_eq!(exit, Some(A64Exit::Svc { imm: 0, pc }));
+            });
+        }
+    });
+    let mut elements = Vec::new();
+    let mut next = pointer(STORAGE);
+    while next != 0 && elements.len() <= ELEMENTS as usize {
+        elements.push(next);
+        next = pointer(next);
+    }
+    elements.sort_unstable();
+    let expected: Vec<_> = (0..ELEMENTS).map(element).collect();
+    assert_eq!(elements, expected, "elements of the list");
+    let uses = elements.iter().map(|&element| word(&space, element + 8));
+    assert_eq!(u64::from(uses.sum::<u32>()), THREADS * ROUNDS, "uses");
+}
+
 /// Changes of the page at [`STORAGE`], which starts with the word 1. The page
 /// that replaces it starts with 0.
 fn replacements() -> [(&'static str, fn(&AddressSpace)); 5] {

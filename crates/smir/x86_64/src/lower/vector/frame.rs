@@ -9,7 +9,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::super::jit::SharedCode;
+use super::super::jit::{Boundary, SharedCode};
 use super::{X86_64Lowerer, X86Emitter};
 use crate::regalloc::PhysReg;
 use rax_smir::ir::SmirFunction;
@@ -271,21 +271,24 @@ impl X86_64Lowerer {
         self.vector_frame.is_none_or(|frame| frame.mxcsr)
     }
 
-    /// Load the registers of the frame at an entry, or store them at an exit.
-    /// No general register and no flag changes.
-    pub(in super::super) fn emit_vector_frame(&mut self, store: bool) {
+    /// Load the registers of the frame at an entry, or store them where the region
+    /// ends. No general register and no flag changes. The code between two regions
+    /// takes care of MXCSR (see `jit/chain.rs`).
+    pub(in super::super) fn emit_vector_frame(&mut self, boundary: Boundary) {
         let Some(frame) = self.vector_frame else {
             return;
         };
+        let store = boundary != Boundary::Entry;
+        let mxcsr = frame.mxcsr && (boundary == Boundary::Exit || !self.links_with_mxcsr());
         let count = self.transferred_registers(store).len();
-        if count == 0 && !frame.mxcsr {
+        if count == 0 && !mxcsr {
             if store {
                 self.emit_clear_upper_halves();
             }
-        } else if count <= INLINE_REGISTERS && !frame.mxcsr {
-            self.emit_vector_frame_transfer(store);
+        } else if count <= INLINE_REGISTERS && !mxcsr {
+            self.emit_vector_frame_transfer(store, false);
         } else {
-            self.emit_shared_call(SharedCode::VectorFrame { store });
+            self.emit_shared_call(SharedCode::VectorFrame { store, mxcsr });
         }
     }
 
@@ -298,10 +301,13 @@ impl X86_64Lowerer {
     }
 
     /// Body of [`SharedCode::VectorFrame`].
-    pub(in super::super) fn emit_vector_frame_transfer(&mut self, store: bool) {
+    pub(in super::super) fn emit_vector_frame_transfer(&mut self, store: bool, mxcsr: bool) {
         X86Emitter::new(&mut self.code).emit_push(PhysReg::Rax);
         self.emit_load_state_ptr_rax();
-        self.emit_helper_vector_state(PhysReg::Rax, store);
+        self.emit_vector_register_state(PhysReg::Rax, store);
+        if mxcsr {
+            self.emit_mxcsr_state(PhysReg::Rax, store);
+        }
         if store {
             self.emit_clear_upper_halves();
         }
@@ -434,7 +440,7 @@ mod tests {
             let mut lowerer = X86_64Lowerer::new();
             lowerer.set_narrow_vector_opmask_helpers(narrow);
             lowerer.set_vector_frame(Some(frame));
-            lowerer.emit_vector_frame_transfer(store);
+            lowerer.emit_vector_frame_transfer(store, false);
             let code = lowerer.code.as_slice();
             let set = if store { frame.changed } else { frame.used };
             // VMOVDQU64 with an 8-bit displacement, KMOVW or KMOVQ.

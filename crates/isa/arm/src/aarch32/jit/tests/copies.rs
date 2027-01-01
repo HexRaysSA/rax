@@ -3,10 +3,11 @@
 //! The programs work on a few extension registers through all of their S, D
 //! and Q views, so that almost every write ends the copy of another view.
 //! They have a loop in a loop, a path around a block, conditional
-//! instructions, accesses that call the runtime and callouts.
+//! instructions, accesses that call the runtime or fault, and callouts. The
+//! budget ends at any instruction.
 
-use super::differential::{Random, check, grow_block, profiles, start};
-use super::env::{CODE, RAM_BASE};
+use super::differential::{Random, check, grow_block, interpret, profiles, start};
+use super::env::{CODE, RAM_BASE, RAM_SIZE, READ_ONLY};
 
 const SELF: u32 = 0xeaff_fffe; // b .
 
@@ -162,10 +163,12 @@ fn vector(random: &mut Random) -> u32 {
         | second_operand(random, false, is_quad)
 }
 
-/// A transfer between extension registers and memory at R8 or R9.
+/// A transfer between extension registers and memory at R8 or R9, which some of
+/// them move.
 fn transfer(random: &mut Random) -> u32 {
     let load = random.below(2);
     let rn = random.pick(&[8, 9]) << 16;
+    let moves = random.one_in(3);
     match random.below(4) {
         0 | 1 => {
             let is_single = random.one_in(2);
@@ -177,7 +180,7 @@ fn transfer(random: &mut Random) -> u32 {
                 // VLDM and VSTM of lists that also start with an odd word
                 let words = 1 + random.below(9);
                 let words = if is_single { words } else { words * 2 };
-                (0xec80_0000, words)
+                (0xec80_0000 | u32::from(moves) << 21, words)
             };
             kind | size | load << 20 | rn | destination(random, is_single, false) | words
         }
@@ -194,7 +197,7 @@ fn transfer(random: &mut Random) -> u32 {
                 | destination(random, false, false)
                 | layout << 8
                 | random.below(3) << 6
-                | 15
+                | if moves { 13 } else { 15 }
         }
         // of one lane or all lanes
         _ => {
@@ -273,6 +276,8 @@ fn structures_of_every_layout_match_the_interpreter() {
             for (load, case) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
                 let mut env = start(profile, &mut random);
                 env.enable_extensions();
+                // The addresses are not aligned.
+                env.cpu.cp15.sctlr.set_a(false);
                 env.cpu.regs[8] = RAM_BASE + 0x2000 + random.below(64);
                 env.cpu.regs[9] = RAM_BASE + 0x3000;
                 let first = case << 22 | random.below(8) << 12;
@@ -297,6 +302,45 @@ fn structures_of_every_layout_match_the_interpreter() {
             }
         }
     }
+}
+
+/// With SCTLR.A, an element has to be aligned to its size, also where the
+/// encoding asks for no alignment.
+#[test]
+fn elements_with_alignment_checks_match_the_interpreter() {
+    const SEED: u64 = 0xa32_a119;
+    println!("seed {SEED:#x}");
+    let mut random = Random::new(SEED);
+    // vld or vst {..}, [r8]!, of D8 and the registers behind it
+    let mut words = Vec::new();
+    for load in 0..2 {
+        let layouts = STRUCTURES.iter().chain(&[0b0111, 0b1010, 0b0110, 0b0010]);
+        for (&layout, fields) in layouts.flat_map(|layout| (0..16).map(move |f| (layout, f))) {
+            words.push(0xf408_800d | load << 21 | layout << 8 | fields << 4);
+        }
+        for (streams, fields) in (0..12).flat_map(|s| (0..16).map(move |f| (s, f))) {
+            words.push(0xf488_800d | load << 21 | streams << 8 | fields << 4);
+        }
+    }
+    for (streams, fields) in (0..4).flat_map(|s| (0..16).map(move |f| (s, f))) {
+        words.push(0xf4a8_8c0d | streams << 8 | fields << 4);
+    }
+    let (mut native, mut faults) = (0, 0);
+    for word in words {
+        for offset in [0, 1, 2, 4, 8] {
+            let mut env = start(profiles()[random.below(2) as usize], &mut random);
+            env.cpu.cp15.sctlr.set_a(true);
+            env.cpu.regs[8] = RAM_BASE + 0x2000 + offset;
+            env.load_words(CODE, &[word, SELF]);
+            let stats = check(&env, 2, &|| format!("{word:#010x} at {offset}"));
+            native += stats.native_instructions;
+            interpret(&mut env, 1);
+            let event = env.event.as_deref().unwrap_or_default();
+            faults += u32::from(event.contains("Unaligned"));
+        }
+    }
+    println!("{native} instructions ran natively, {faults} accesses faulted");
+    assert!(native > 2_000 && faults > 800, "{native} {faults}");
 }
 
 #[test]
@@ -324,6 +368,11 @@ fn overlapping_registers_in_loops_match_the_interpreter() {
             .collect();
         let code = with_loops(&body, &mut random);
         env.load_words(CODE, &code);
+        if random.one_in(4) {
+            // The base gets to a page that has no memory or is read-only.
+            let page = random.pick(&[READ_ONLY, RAM_BASE + RAM_SIZE]);
+            env.cpu.regs[random.pick(&[8, 9])] = page - random.below(192) * 4;
+        }
         let budget = 1 + random.below(8 * count as u32);
         let stats = check(&env, budget, &|| {
             format!(

@@ -6,6 +6,7 @@ mod evex_memory;
 mod legacy;
 mod multi_encoding;
 mod non_memory_prefix;
+mod register_names;
 mod rex2;
 mod vex;
 

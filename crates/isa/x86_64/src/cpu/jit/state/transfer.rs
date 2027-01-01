@@ -7,6 +7,7 @@
 use super::{jit_mxcsr_masks_all_exceptions, load_native_rflags};
 use crate::cpu::{LazyFlagOp, LazyFlags, X86_64Vcpu};
 use crate::flags;
+use rax_memory::ordering::HostOrdering;
 use rax_smir::abi::x86_64::{GuestRegs, X86_VECTORS_IN_STATE};
 use rax_smir_x86_64::admission::x86_native_unmasked_mxcsr_supported;
 use rax_state::snapshot::Registers;
@@ -56,15 +57,17 @@ pub(in crate::cpu::jit) fn has_vector_registers(gr: &GuestRegs) -> bool {
 }
 
 impl X86_64Vcpu {
-    /// Number of general registers that instructions can reach. XSAVE and XRSTOR
-    /// need no more than the bit of XCR0 for R16 to R31.
-    fn general_register_count(&self) -> usize {
+    /// Whether instructions can reach R16 to R31. XSAVE and XRSTOR need no more than
+    /// the bit of XCR0 for them. Otherwise the words of `GuestRegs` for these registers
+    /// belong to the native code.
+    pub(in crate::cpu::jit) fn has_upper_registers(&self) -> bool {
         const APX_STATE: u64 = 1 << 19;
-        if self.apx_enabled() || self.xcr0 & APX_STATE != 0 {
-            32
-        } else {
-            16
-        }
+        self.apx_enabled() || self.xcr0 & APX_STATE != 0
+    }
+
+    /// Number of general registers that instructions can reach.
+    fn general_register_count(&self) -> usize {
+        if self.has_upper_registers() { 32 } else { 16 }
     }
 
     /// Copy the general registers of the CPU that instructions can reach into
@@ -102,6 +105,15 @@ impl X86_64Vcpu {
             gr.near_target_limit = u64::from(self.jit_near_target_limit());
         }
         self.load_privilege_level(gr);
+    }
+
+    /// Set the addresses and counters of `gr` for a run of native code by the calling
+    /// thread.
+    pub(in crate::cpu::jit) fn start_native_run(&mut self, gr: &mut GuestRegs) {
+        gr.retired_count = self.insn_count;
+        gr.retirement_active = 1;
+        gr.ctx = self as *mut X86_64Vcpu as u64;
+        gr.reads_in_order = u64::from(self.mmu.host_ordering() != HostOrdering::Relaxed);
     }
 
     /// Copy the privilege level into `gr`. While the owner of the CPU waits for

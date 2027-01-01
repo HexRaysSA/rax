@@ -1,9 +1,8 @@
 //! Instructions that are functions of vector registers alone.
 //!
 //! Most of them have host code, which needs these functions for special operands or
-//! on a host that lacks an extension: SM4 needs instructions for AES, the permutations
-//! of bits need `PEXT` on x86-64, and the rounds of SHA-1 and SHA-256 need their own
-//! instructions on AArch64.
+//! on a host that lacks an extension, such as the products of BF16 numbers on an
+//! AArch64 host without instructions for them.
 //! [`rax_a64_instruction_helper`](super::helper::rax_a64_instruction_helper)
 //! computes them from the registers of the region. The CPU neither decodes the
 //! instruction nor receives the registers.
@@ -15,10 +14,7 @@ use crate::aarch64::execute::math::{
     bf16_dot_products, bf16_matrix_product, permute_bits, same_words, unsigned_recip_estimate,
     unsigned_rsqrt_estimate,
 };
-use crate::simd::crypto::{
-    sha_choose, sha_majority, sha_parity, sha1_hash, sha256_hash, sm3_partw1, sm3_partw2, sm3_ss1,
-    sm3_tt, sm4_rounds,
-};
+use crate::simd::crypto::{sm3_partw1, sm3_partw2, sm3_ss1, sm3_tt, sm4_rounds};
 use rax_smir::abi::aarch64::Aarch64GuestRegs;
 
 /// The value that `word` writes to its register `Vd` if it is such a function on
@@ -29,29 +25,9 @@ fn vector_function(
     fpcr: u32,
     vector: impl Fn(u32) -> u128,
 ) -> Option<u128> {
-    hash_rounds(word, &vector)
-        .or_else(|| bit_function(word, features, &vector))
+    bit_function(word, features, &vector)
         .or_else(|| bf16_product(word, features, fpcr, &vector))
         .or_else(|| unsigned_estimates(word, &vector))
-}
-
-/// Four rounds of SHA-1 or SHA-256.
-fn hash_rounds(word: u32, vector: impl Fn(u32) -> u128) -> Option<u128> {
-    let [first, second, schedule] = [0, 5, 16].map(|shift| word >> shift & 31);
-    let sha1 = |function| {
-        let e = vector(second) as u32;
-        sha1_hash(vector(first), e, vector(schedule), function)
-    };
-    let sha256 =
-        |abcd, efgh, is_first| sha256_hash(vector(abcd), vector(efgh), vector(schedule), is_first);
-    Some(match word & 0xffe0_fc00 {
-        0x5e00_0000 => sha1(sha_choose),
-        0x5e00_1000 => sha1(sha_parity),
-        0x5e00_2000 => sha1(sha_majority),
-        0x5e00_4000 => sha256(first, second, true),
-        0x5e00_5000 => sha256(second, first, false),
-        _ => return None,
-    })
 }
 
 /// `BFDOT` and `BFMMLA` of Advanced SIMD and SVE.
@@ -210,11 +186,6 @@ mod tests {
             assert!(!is_vector_function(word, ArmFeatures::BF16), "{word:#010x}");
         }
         for word in [
-            0x5e03_0041, // sha1c q1, s2, v3.4s
-            0x5e03_1041, // sha1p q1, s2, v3.4s
-            0x5e03_2041, // sha1m q1, s2, v3.4s
-            0x5e03_4041, // sha256h q1, q2, v3.4s
-            0x5e03_5041, // sha256h2 q1, q2, v3.4s
             0x0ea1_c841, // urecpe v1.2s, v2.2s
             0x6ea1_c841, // ursqrte v1.4s, v2.4s
             0xce43_1041, // sm3ss1 v1.4s, v2.4s, v3.4s, v4.4s
@@ -235,6 +206,8 @@ mod tests {
     fn other_instructions_are_none() {
         let features = SVE2 | ArmFeatures::SVE2_SM4 | ArmFeatures::SVE2_BITPERM | ArmFeatures::BF16;
         for word in [
+            0x5e03_0041, // sha1c q1, s2, v3.4s
+            0x5e03_4041, // sha256h q1, q2, v3.4s
             0x5e03_3041, // sha1su0 v1.4s, v2.4s, v3.4s
             0x5e03_6041, // sha256su1 v1.4s, v2.4s, v3.4s
             0x5e03_7041, // unallocated

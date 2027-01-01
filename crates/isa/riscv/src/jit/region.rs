@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, OnceLock};
 
 use rax_model_riscv::{Insn, RiscVConfig, Xlen};
-use rax_smir::ir::types::{BlockId, FunctionId, OpId};
+use rax_smir::ir::types::{ArchReg, BlockId, FunctionId, OpId, RiscVReg, VReg};
 use rax_smir::ir::{CallingConv, SmirBlock, SmirFunction, Terminator};
 use rax_smir::lift::{ControlFlow, LiftResult};
 #[cfg(target_arch = "aarch64")]
@@ -16,8 +16,10 @@ use rax_smir::lower::cross::riscv::region::{RiscVCallout, RiscVRegionExits};
 #[cfg(target_arch = "x86_64")]
 use rax_smir::lower::cross::riscv::x86_64::RiscVX86_64Lowerer as HostLowerer;
 use rax_smir::lower::{LowerError, SmirLowerer};
+use rax_smir::optimize::moving_objects::accesses_through;
 use rax_smir::optimize::{OptLevel, RegionContract, arrange_blocks, optimize_region};
 use rax_smir::runtime::executable_memory::ExecutableMemory;
+use rax_smir::runtime::page_changes::{ChangeCosts, ComparedPages, ScatteredAccesses};
 
 use super::executed::Executed;
 use super::helpers::Callout;
@@ -27,6 +29,17 @@ use super::{calls, csr, plan};
 
 /// Not a legal `vtype`: the code of a region does not expect a value.
 const ANY_VTYPE: u64 = u64::MAX;
+
+/// What a change of the page costs a hart on an AArch64 host. To compile an instruction
+/// takes 3 to 4 us there, the time of about 1024 changes.
+const CHANGE_COSTS: ChangeCosts = ChangeCosts {
+    insns_per_change: 512,
+    changes_per_compiled_insn: 1024,
+};
+
+fn integer_register(number: usize) -> VReg {
+    VReg::Arch(ArchReg::RiscV(RiscVReg::X(number as u8)))
+}
 
 /// What a region can contain.
 #[derive(Clone, Copy, Debug)]
@@ -150,6 +163,8 @@ pub(super) struct Code {
     /// The instructions that access memory, by PC. Native code can leave before
     /// them, and the runtime then executes them without another decode.
     accesses: Box<[(u64, Insn)]>,
+    /// The accesses that look at the last page of their base register first.
+    pub compared_pages: ComparedPages,
     /// Generated code refers to these by address.
     #[allow(clippy::redundant_allocation)]
     _callouts: Box<[Box<Callout>]>,
@@ -413,6 +428,18 @@ pub(super) struct RegionCompiler {
     unknown_floats: bool,
     /// Whether loads of the next regions expect their host address.
     expects_distances: bool,
+    /// Whether accesses look at the last page of their base register before they use
+    /// the fast TLB.
+    ///
+    /// Only AArch64 hosts gain from that. An x86-64 host compares the tag of an entry
+    /// in memory, so that both ways differ by two instructions, and programs took 1 to
+    /// 4 % more cycles. That was measured below Rosetta only.
+    looks_at_recent_pages: bool,
+    /// Accesses that change their page too often to look at the last one first.
+    pub scattered: ScatteredAccesses,
+    /// Numbers of the integer registers whose page changed at many arrivals at the
+    /// entry of the next region.
+    moving: Vec<usize>,
     /// Earlier compilations of the next region for other values.
     specializations: u32,
     /// Instructions the host lowerer refused. The runtime executes them.
@@ -432,6 +459,9 @@ impl RegionCompiler {
             entry_vtype: ANY_VTYPE,
             unknown_floats: false,
             expects_distances: false,
+            looks_at_recent_pages: cfg!(target_arch = "aarch64"),
+            scattered: ScatteredAccesses::new(CHANGE_COSTS),
+            moving: Vec::new(),
             specializations: 0,
             unlowerable: HashSet::new(),
             large_procedures: HashSet::new(),
@@ -460,6 +490,20 @@ impl RegionCompiler {
     /// addresses of the last access through their base register, or not.
     pub fn set_expected_distances(&mut self, on: bool) {
         self.expects_distances = on;
+    }
+
+    /// Look at the last page on this host in any case, except for the accesses of the
+    /// instructions at `scattered`.
+    #[cfg(test)]
+    pub fn use_recent_pages(&mut self, scattered: impl IntoIterator<Item = u64>) {
+        self.looks_at_recent_pages = true;
+        self.scattered.add(scattered.into_iter().collect());
+    }
+
+    /// Tell which integer registers had an address in another page at many arrivals
+    /// at the entry of the next region.
+    pub fn set_moving_registers(&mut self, numbers: Vec<usize>) {
+        self.moving = numbers;
     }
 
     /// The code that [`compile`](Self::compile) produces next.
@@ -754,7 +798,7 @@ impl RegionCompiler {
     }
 
     fn lower(
-        &self,
+        &mut self,
         graph: Graph,
         source: Source,
         level: OptLevel,
@@ -818,6 +862,11 @@ impl RegionCompiler {
         lowerer.set_return_pcs(return_pcs);
         lowerer.set_fast_tlb(true);
         lowerer.set_expected_distances(variant.expects_distances);
+        if self.looks_at_recent_pages {
+            let moving: Vec<_> = self.moving.drain(..).map(integer_register).collect();
+            self.scattered.add(accesses_through(&function, &moving));
+            lowerer.set_recent_pages(self.scattered.known());
+        }
         // A page has a write entry only while its stores need no report, and
         // LR evicts the entry of its page, so AMOs may use the entries too.
         lowerer.set_inline_atomics(true);
@@ -849,8 +898,10 @@ impl RegionCompiler {
             })?;
         positions.sort_unstable_by_key(|position| position.pc);
         accesses.sort_unstable_by_key(|(pc, _)| *pc);
+        let compared_pages = lowerer.compared_pages().to_vec();
         Ok(Code {
             executable,
+            compared_pages: ComparedPages::new(compared_pages, positions.len() as u64),
             size: bytes.len(),
             entry_offset: lowered.entry_offset,
             entry_pc,

@@ -1,6 +1,6 @@
 //! Exclusive accesses in native code. A CPU without peers has a monitor of its own
-//! there. One with peers uses that of the host on AArch64, and on x86-64 its own until
-//! it accesses other memory.
+//! there. One with peers uses that of the host on AArch64, and on x86-64 its own if it
+//! accesses no other memory before the store.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -10,18 +10,18 @@ use super::*;
 use crate::aarch64::jit::host::general_access;
 use rax_model_arm::common::memory::{MemResult, MmioHandler};
 
-const ADDRESS: u64 = USER_DATA + 0x80;
+pub(super) const ADDRESS: u64 = USER_DATA + 0x80;
 /// Rounds of the loops. Slow paths may only execute a few of them.
-const ROUNDS: u64 = 60;
+pub(super) const ROUNDS: u64 = 60;
 /// The most instructions of a loop that the CPU executes for native code.
-const FEW: u64 = 4;
+pub(super) const FEW: u64 = 4;
 
 const SUBS_X3_1: u32 = 0xf100_0463;
-const CLREX: u32 = 0xd503_3f5f;
-const LDXR_X9: u32 = 0xc85f_7c29; // ldxr x9, [x1]
-const STXR_X12: u32 = 0xc80b_7c2c; // stxr w11, x12, [x1]
+pub(super) const CLREX: u32 = 0xd503_3f5f;
+pub(super) const LDXR_X9: u32 = 0xc85f_7c29; // ldxr x9, [x1]
+pub(super) const STXR_X12: u32 = 0xc80b_7c2c; // stxr w11, x12, [x1]
 const STORE_X10: u32 = 0xf900_002a; // str x10, [x1]
-const ADD_X12_X9: u32 = 0x9100_052c; // add x12, x9, #1
+pub(super) const ADD_X12_X9: u32 = 0x9100_052c; // add x12, x9, #1
 /// `add x13, x13, w11, uxtw` counts the stores that failed.
 const COUNT_FAILURES: u32 = 0x8b2b_41ad;
 
@@ -37,14 +37,14 @@ fn back(branch: u32, distance: usize) -> u32 {
 }
 
 /// `body` in a loop that runs `ROUNDS` times and adds the status in W11 to X13.
-fn repeated(body: &[u32]) -> Vec<u32> {
+pub(super) fn repeated(body: &[u32]) -> Vec<u32> {
     let mut program = body.to_vec();
     program.extend([COUNT_FAILURES, SUBS_X3_1]);
     program.push(back(0x5400_0001, program.len()));
     program
 }
 
-fn configure(cpu: &mut AArch64Cpu) {
+pub(super) fn configure(cpu: &mut AArch64Cpu) {
     cpu.set_x(1, ADDRESS);
     cpu.set_x(2, ADDRESS + 0x20);
     cpu.set_x(3, ROUNDS);
@@ -466,6 +466,48 @@ fn a_store_exclusive_compares_the_tag_of_its_own_address() {
     }
 }
 
+/// A load-exclusive with SP as its base compares no tags, so its monitor may be passed on
+/// from a granule with another tag than SP.
+#[test]
+fn a_monitor_of_the_stack_needs_no_tag_to_be_passed_on() {
+    for (name, word) in [
+        ("load", 0xf940_0045),                      // ldr x5, [x2]
+        ("system register", 0xd538_c000),           // mrs x0, vbar_el1
+        ("cache maintenance", 0xd50b_7b22),         // dc cvau, x2
+        ("MRS that the CPU executes", 0xd53b_e020), // mrs x0, cntpct_el0
+    ] {
+        for (load, store, value) in [
+            (0xc85f_7fe9, 0xc80b_7fec, "register"), // ldxr x9, [sp]; stxr w11, x12, [sp]
+            // ldxp x9, x10, [sp]; stxp w11, x12, x10, [sp]
+            (0xc87f_2be9, 0xc82b_2bec, "doublewords"),
+        ] {
+            let program = repeated(&[
+                load,
+                word,
+                ADD_X12_X9,
+                store,
+                back(0x3500_000b, 4), // cbnz w11, <the load>
+            ]);
+            for is_shared in [false, true] {
+                let context = format!("{name}, {value}, other writers {is_shared}");
+                let configure = |cpu: &mut AArch64Cpu| {
+                    configure_tags(cpu, is_shared, true);
+                    cpu.set_current_sp(ADDRESS);
+                };
+                if is_shared && has_native_monitor() {
+                    // The host loses its monitor in callbacks, and the program repeats.
+                    let mut cpu = Setup::at(1).cpu(&program, true);
+                    configure(&mut cpu);
+                    run_until(&mut cpu, CODE + 4 * program.len() as u64, &context);
+                    assert!(!took_exception(&cpu), "{context}: exception");
+                } else {
+                    compare(&context, Setup::at(1), &program, configure);
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn a_store_exclusive_needs_the_address_and_the_size_of_the_load() {
     for (name, body) in [
@@ -668,6 +710,10 @@ struct ReservingMemory {
 }
 
 impl ArmMemory for ReservingMemory {
+    fn has_allocation_tags(&self) -> bool {
+        self.ram.has_allocation_tags()
+    }
+
     fn read(&self, address: u64, bytes: &mut [u8]) -> MemResult<()> {
         self.ram.read(address, bytes)
     }
@@ -781,7 +827,8 @@ fn a_process_has_other_code_for_its_second_thread() {
 }
 
 /// Native code for x86-64 compares values, which is not enough if the CPU accesses
-/// memory between both exclusive accesses.
+/// memory between both exclusive accesses. This memory cannot open granules for it, see
+/// `open_granules`.
 #[test]
 fn only_other_accesses_need_the_monitor_of_the_memory_system() {
     const LOAD: u32 = 0xf940_0045; // ldr x5, [x2]
@@ -963,6 +1010,116 @@ fn a_store_exclusive_fails_after_another_thread_has_stored_the_same_value() {
         } else {
             assert!(successes > ATTEMPTS / 2, "{successes} successes");
         }
+    }
+}
+
+/// Native code replaces the value of a load-exclusive with `CAS` if no other CPU can
+/// store to the memory. Without `FEAT_LSE`, that and `CASP` are loops.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn a_host_without_compare_and_swap_has_the_same_monitor() {
+    rax_smir::lower::aarch64::without_lse_for_test(|| {
+        atomic_increments_of_every_size_stay_in_native_code();
+        exclusive_pairs_match_the_interpreter();
+        the_status_register_can_be_an_operand();
+        compare_and_swap_accepts_every_pair_of_registers();
+        exclusive_accesses_use_any_register();
+        exclusive_accesses_with_tags_stay_in_native_code();
+        a_store_exclusive_fails_after_a_store_of_another_value();
+    });
+}
+
+/// A host without `FEAT_LSE` has loops for these instructions. Another thread adds to
+/// the high half of the operand meanwhile. All additions count.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn atomic_instructions_of_a_host_without_them_are_atomic() {
+    const ADDITIONS: u64 = 100_000;
+    const CMP_X10_X9: u32 = 0xeb09_015f;
+    let programs: [(&str, bool, Vec<u32>); 3] = [
+        ("LDADDAL", false, vec![0xf8e4_0025]), // ldaddal x4, x5, [x1]
+        (
+            "CASAL",
+            false,
+            vec![
+                0xf940_0029, // ldr x9, [x1]
+                0xaa09_03ea, // mov x10, x9
+                ADD_X12_X9,
+                0xc8ea_fc2c, // casal x10, x12, [x1]
+                CMP_X10_X9,
+                back(0x5400_0001, 5), // b.ne <the load>
+            ],
+        ),
+        (
+            "CASPAL",
+            true,
+            vec![
+                0xa940_2c2a,          // ldp x10, x11, [x1]
+                0xaa0a_03e6,          // mov x6, x10
+                0xaa0b_03e7,          // mov x7, x11
+                0x9100_0548,          // add x8, x10, #1
+                0xaa0b_03e9,          // mov x9, x11
+                0x486a_fc28,          // caspal x10, x11, x8, x9, [x1]
+                0xeb06_015f,          // cmp x10, x6
+                0xfa47_0160,          // ccmp x11, x7, #0, eq
+                back(0x5400_0001, 8), // b.ne <the load>
+            ],
+        ),
+    ];
+    for (name, is_pair, body) in programs {
+        let mut program = body;
+        program.push(SUBS_X3_1);
+        program.push(back(0x5400_0001, program.len()));
+        let run = |cpu: &mut AArch64Cpu, additions| {
+            cpu.set_pc(CODE);
+            cpu.set_x(3, additions);
+            while cpu.get_pc() != CODE + 4 * program.len() as u64 {
+                compile_here(cpu);
+                cpu.jit.next_entry = NextEntry::At(cpu.get_pc());
+                cpu.step_system_accelerated(1 << 24).0.unwrap();
+            }
+        };
+        let mut cpu = shared_cpu(&program);
+        cpu.set_x(4, 1);
+        let page = cpu
+            .memory
+            .jit_ram_page_host_ptr(PHYSICAL + USER_DATA, true)
+            .unwrap();
+        // SAFETY: The page belongs to the memory of `cpu`, which the scope keeps, and
+        // both threads use atomic or guest accesses for these bytes.
+        let cells = [0, 8].map(|offset| unsafe {
+            let address = page.add((ADDRESS - USER_DATA + offset) as usize);
+            &*address.cast::<AtomicU64>()
+        });
+        let (other, step) = if is_pair {
+            (cells[1], 1)
+        } else {
+            (cells[0], 1 << 32)
+        };
+        rax_smir::lower::aarch64::without_lse_for_test(|| {
+            // The page is not in the TLB yet, and the memory of this test makes an
+            // atomic instruction a load and a store. The other thread starts later.
+            run(&mut cpu, 1);
+            let slow = slow_instructions(&cpu);
+            cells.map(|cell| cell.store(0, Ordering::Relaxed));
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    for _ in 0..ADDITIONS {
+                        other.fetch_add(step, Ordering::Relaxed);
+                    }
+                });
+                run(&mut cpu, ADDITIONS);
+            });
+            assert_eq!(slow_instructions(&cpu), slow, "{name}: slow instructions");
+        });
+        let sums = cells.map(|cell| cell.load(Ordering::Relaxed));
+        let expected = if is_pair {
+            [ADDITIONS; 2]
+        } else {
+            [ADDITIONS << 32 | ADDITIONS, 0]
+        };
+        assert_eq!(sums, expected, "{name}");
+        assert!(native_instructions(&cpu) > ADDITIONS, "{name}: native code");
     }
 }
 

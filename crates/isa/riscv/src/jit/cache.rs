@@ -9,7 +9,9 @@ use rax_smir::abi::riscv::RvChainEntry;
 use rax_smir::abi::riscv::address_space::RvAddressSpace;
 use rax_smir::abi::riscv::registers::RiscVGuestRegs;
 use rax_smir::optimize::OptLevel;
+use rax_smir::runtime::arrivals::ArrivalTable;
 use rax_smir::runtime::distances::ExpectedDistances;
+use rax_smir::runtime::page_changes::CHANGES_PER_REPORT;
 
 use super::calls::is_return;
 use super::chains::ChainTable;
@@ -150,7 +152,7 @@ impl FetchedPages {
 /// Native code of one hart and what is needed to run it.
 pub(crate) struct RiscVJitCache {
     pub(super) singles: NumberMap<SingleKey, Option<Box<Region>>>,
-    regions: NumberMap<RegionKey, Box<Region>>,
+    pub(super) regions: NumberMap<RegionKey, Box<Region>>,
     /// PCs at which `regions` start, and some of removed regions.
     entries: NumberSet<u64>,
     pub(super) compiler: Option<RegionCompiler>,
@@ -193,6 +195,8 @@ pub(crate) struct RiscVJitCache {
     pub(super) unsampled: u64,
     /// How well the host addresses of loads can be expected.
     pub(super) distances: ExpectedDistances,
+    /// The integer registers at PCs that can get a region soon.
+    pub(super) arrivals: ArrivalTable<32>,
     /// The part of `stops` that does not change from run to run.
     lasting_stops: RunStops,
     /// PCs of instructions that are never part of a region.
@@ -229,6 +233,7 @@ impl Default for RiscVJitCache {
             left: None,
             unsampled: 0,
             distances: ExpectedDistances::new(INSNS_PER_MISTAKE),
+            arrivals: ArrivalTable::default(),
             lasting_stops: RunStops::default(),
             stops: Arc::default(),
             stats: RiscVJitStats::default(),
@@ -466,6 +471,45 @@ impl RiscVJitCache {
             // Chained exits would still enter them.
             self.renew_contexts();
         }
+    }
+
+    /// Look at the accesses that changed the page of their base register, which native
+    /// code has counted up to the instruction `instret`. The hart compiles the regions
+    /// with too many of them again when it reaches them.
+    #[inline]
+    pub(super) fn look_at_page_changes(&mut self, instret: u64) {
+        let Some(registers) = &mut self.registers else {
+            return;
+        };
+        // Native code goes on counting after its report.
+        let changes = CHANGES_PER_REPORT.wrapping_sub(registers.page_changes_left);
+        if changes >= CHANGES_PER_REPORT {
+            registers.page_changes_left = CHANGES_PER_REPORT;
+            let access = registers.page_change_pc;
+            self.take_page_report(access, changes, instret);
+        }
+    }
+
+    #[cold]
+    fn take_page_report(&mut self, access: u64, changes: u64, instret: u64) {
+        let Some(compiler) = &mut self.compiler else {
+            return;
+        };
+        let compared = self
+            .regions
+            .values()
+            .map(|region| &region.code.compared_pages);
+        let scattered = &mut compiler.scattered;
+        if !scattered.report(access, changes, instret, compared) {
+            return;
+        }
+        for region in self.regions.values() {
+            if region.code.compared_pages.has(access) {
+                region.outdate();
+            }
+        }
+        // Chained exits would still enter them.
+        self.renew_contexts();
     }
 
     /// Drop all regions but keep single instructions and counters.

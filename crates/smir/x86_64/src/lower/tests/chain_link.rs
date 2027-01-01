@@ -6,7 +6,9 @@ use super::compact::native::{BASE, Memory, STATUS, state};
 use super::*;
 use crate::SmirLowerer;
 use crate::admission::{ExecMem, GuestRegs, X86_VECTOR_STATE_INACTIVE, X86_VECTOR_STATE_XMM16};
-use rax_smir::abi::x86_64::{X86_CHAIN_ENTRIES, X86_LINK_PC_AT_RBP, X86ChainEntry, x86_chain_slot};
+use rax_smir::abi::x86_64::{
+    X86_CHAIN_ENTRIES, X86_LINK_PC_AT_RBP, X86ChainEntry, X86LinkedEntry, x86_chain_slot,
+};
 use rax_smir::ir::X86LiftMode;
 
 const PC: u64 = 0x40_1000;
@@ -77,11 +79,27 @@ impl Form {
     };
 }
 
+/// Whether an operation names no vector register.
+fn is_scalar(kind: &OpKind) -> bool {
+    let is_vector = |register: VReg| {
+        matches!(
+            register,
+            VReg::Arch(ArchReg::X86(
+                X86Reg::Xmm(_) | X86Reg::Ymm(_) | X86Reg::Zmm(_)
+            ))
+        )
+    };
+    let registers = kind.dests().into_iter().chain(kind.source_vregs());
+    !registers.into_iter().any(is_vector)
+}
+
 /// Native code of the instructions at a guest PC.
 pub(super) struct Region {
     pub(super) code: Vec<u8>,
     exec: ExecMem,
     entry: usize,
+    /// The entries for a region that keeps its frame, from each entry on.
+    linked_entry: X86LinkedEntry,
     /// Address and entry behind each CALL.
     pub(super) continuations: Vec<(u64, usize)>,
     /// A host register has a copy of the guest RSP.
@@ -144,7 +162,6 @@ impl Region {
             lowerer.set_native_exit_edges(HashMap::from([((entry, entry), guest_pc)]));
             lowerer.set_budgeted_native_exit_edges(true);
         }
-        let is_scalar = |kind: &OpKind| !matches!(kind, OpKind::VAdd { .. });
         let mut ops = function.blocks.iter().flat_map(|block| &block.ops);
         if ops.any(|op| !is_scalar(&op.kind)) {
             let split_blocks = HashSet::new();
@@ -160,11 +177,12 @@ impl Region {
             .lower_function(&function)
             .unwrap_or_else(|error| panic!("{code:02X?}: {error:?}"));
         assert!(result.relocations.is_empty());
-        assert!(lowerer.has_links());
+        let linked_entry = lowerer.linked_entry().expect("a region with links");
         assert_eq!(lowerer.allowance.is_some(), form.counts_in_frame);
         let code = lowerer.finalize().expect("finalize");
         Self {
             entry: result.entry_offset,
+            linked_entry,
             continuations: lowerer.continuation_entries().to_vec(),
             has_stack_home: lowerer.has_stack_home(),
             exec: ExecMem::new(&code).expect("map the code"),
@@ -191,9 +209,9 @@ impl Region {
     }
 
     pub(super) fn chain_entry_at(&self, guest_pc: u64, offset: usize) -> X86ChainEntry {
-        let linked = Some(offset + X86_LINKED_ENTRY_DISTANCE);
+        let linked = self.linked_entry.behind(offset);
         self.exec
-            .chain_entry(guest_pc, offset, linked, X86_VECTOR_STATE_INACTIVE)
+            .chain_entry(guest_pc, offset, Some(linked), X86_VECTOR_STATE_INACTIVE)
             .expect("a region without vector registers")
     }
 
@@ -228,6 +246,11 @@ impl Region {
         state.chain_stop = &raw const stop as u64;
         state.ctx = &raw mut *memory as u64;
         self.exec.run(offset, state);
+    }
+
+    /// Whether the entries have another one for a host with the guest MXCSR.
+    pub(super) fn has_mxcsr_entry(&self) -> bool {
+        self.linked_entry.with_mxcsr.is_some()
     }
 
     /// Offset of the entry for `guest_pc`.

@@ -351,7 +351,8 @@ impl X86_64Vcpu {
     /// Copy the pages of a normalized address range unless the log has them.
     fn jit_log_pages(&mut self, address: u64, size: usize) -> bool {
         let first = address & !(PAGE_SIZE as u64 - 1);
-        let last = (address + size as u64 - 1) & !(PAGE_SIZE as u64 - 1);
+        // The range can end with the address space.
+        let last = (address + (size as u64 - 1)) & !(PAGE_SIZE as u64 - 1);
         for page in [first, last] {
             let Some(log) = &self.jit_host.write_log else {
                 return true;
