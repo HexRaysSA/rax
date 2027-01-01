@@ -961,6 +961,43 @@ fn mask_reductions_reject_nonzero_vstart() {
 }
 
 #[test]
+fn vcompress_rejects_misaligned_vd() {
+    // vcompress.vm vd, vs2, vs1: funct6=0b010111, vm=1, funct3=0b010.
+    // vd is an LMUL-sized group and must be group-aligned (RVV 3.4.2).
+    let op_vc = |vm: u32, vs2: u32, vs1: u32, vd: u32| -> u32 {
+        (0b010111u32 << 26)
+            | (vm << 25)
+            | (vs2 << 20)
+            | (vs1 << 15)
+            | (0b010 << 12)
+            | (vd << 7)
+            | 0x57
+    };
+    // e32,m2 (vtype=0x11): vd must be a multiple of 2.
+    let mut c = cpu_e8m1();
+    c.set_vl_vtype(4, 0x11); // e32, m2
+    assert!(matches!(
+        run_one(&mut c, op_vc(1, 4, 0, 1)), // vd=v1 misaligned
+        RiscVExit::Trap(_)
+    ));
+    // A source group has the same LMUL alignment requirement.
+    let mut c = cpu_e8m1();
+    c.set_vl_vtype(4, 0x11); // e32,m2
+    assert!(matches!(
+        run_one(&mut c, op_vc(1, 1, 0, 4)), // vs2=v1 misaligned
+        RiscVExit::Trap(_)
+    ));
+    // Aligned control: vd=v4, vs2=v8.
+    let mut c = cpu_e8m1();
+    c.set_vl_vtype(4, 0x11); // e32, m2
+    c.set_vreg(4, &[0xaa; 16]);
+    assert!(matches!(
+        run_one(&mut c, op_vc(1, 8, 0, 4)),
+        RiscVExit::Continue
+    ));
+}
+
+#[test]
 fn vmvr_rejects_reserved_encodings() {
     // vmv<nr>r.v: funct6=0b100111, funct3=0b011, OP-V (0x57). Only nr in
     // {1,2,4,8} (simm 0/1/3/7), unmasked, with vd/vs2 aligned to nr are
